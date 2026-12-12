@@ -19,11 +19,22 @@ export interface EphemeralLiveDraw {
   updatedAt: number;
 }
 
+export interface EphemeralScroll {
+  docId: string;
+  scrollRatioY: number;
+  scrollRatioX: number;
+  zoom?: number;
+  updatedAt: number;
+}
+
 const cursorsMap = new Map<string, EphemeralCursor>();
 const cursorListListeners = new Set<() => void>();
 
 const liveDrawsMap = new Map<string, EphemeralLiveDraw>();
 const movingOpListeners = new Set<() => void>();
+
+const scrollMap = new Map<string, EphemeralScroll>();
+const scrollListeners = new Map<string, Set<(scroll: EphemeralScroll) => void>>();
 
 function notifyCursorList() {
   for (const fn of cursorListListeners) fn();
@@ -115,9 +126,40 @@ export function subscribeRemoteMovingOps(listener: () => void): () => void {
   };
 }
 
+export function upsertEphemeralScroll(panelId: string, scroll: EphemeralScroll): void {
+  scrollMap.set(panelId, scroll);
+  const listeners = scrollListeners.get(panelId);
+  if (listeners) {
+    for (const fn of listeners) fn(scroll);
+  }
+}
+
+export function getEphemeralScroll(panelId: string): EphemeralScroll | undefined {
+  return scrollMap.get(panelId);
+}
+
+export function subscribeEphemeralScroll(
+  panelId: string,
+  listener: (scroll: EphemeralScroll) => void
+): () => void {
+  let set = scrollListeners.get(panelId);
+  if (!set) {
+    set = new Set();
+    scrollListeners.set(panelId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) {
+      scrollListeners.delete(panelId);
+    }
+  };
+}
+
 export function resetEphemeralPresence(): void {
   cursorsMap.clear();
   liveDrawsMap.clear();
+  scrollMap.clear();
   notifyCursorList();
   notifyMovingOps();
 }

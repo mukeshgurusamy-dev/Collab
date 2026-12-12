@@ -167,6 +167,8 @@ function PanelBodyScrollContainer({
     containerRef: bodyRef,
     isCreator: delegateInnerScroll ? false : isCreator,
     followPresenter: delegateInnerScroll ? false : followPresenter,
+    panelId: delegateInnerScroll ? undefined : panelId,
+    docId,
     syncedScroll:
       !delegateInnerScroll && syncedScroll && syncedScroll.docId === docId
         ? syncedScroll
@@ -813,6 +815,8 @@ export default function PanelGrid({
                             ? presenterScrolls[`${panel.panelId}:inner`]
                             : undefined
                         }
+                        scrollPanelId={`${panel.panelId}:inner`}
+                        docId={doc.id}
                         onSendScroll={
                           isScrollLeader && onPresenterScroll
                             ? (ratioY, ratioX) =>

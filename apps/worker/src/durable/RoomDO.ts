@@ -52,6 +52,11 @@ export class RoomDO extends DurableObject<Env> {
     } | null
   >();
   private admittedIdsCache: Set<string> | null = null;
+  private presenterScrollsMap: Record<
+    string,
+    { docId: string; scrollRatioY: number; scrollRatioX: number; zoom?: number; updatedAt: number }
+  > = {};
+  private lastScrollPersistAt = 0;
 
   private invalidateParticipantsCache() {
     this.participantCache.clear();
@@ -99,6 +104,12 @@ export class RoomDO extends DurableObject<Env> {
       Array<{ participantId: string; displayName: string; skipped: boolean }>
     >('state:speakingQueue', []);
     this.mutedSenders = new Set(this.loadJsonMeta<string[]>('state:mutedSenders', []));
+    this.presenterScrollsMap = this.loadJsonMeta<
+      Record<
+        string,
+        { docId: string; scrollRatioY: number; scrollRatioX: number; zoom?: number; updatedAt: number }
+      >
+    >('state:presenterScrolls', {});
     const flagsObj = this.loadJsonMeta<Record<string, string[]>>('state:questionFlags', {});
     this.questionFlags = new Map(
       Object.entries(flagsObj).map(([k, arr]) => [k, new Set(arr)])
@@ -1246,21 +1257,22 @@ export class RoomDO extends DurableObject<Env> {
           ? curCollab.holderId === sender.id
           : sender.role === 'creator';
         if (!allowedScroller) return;
-        let scrollsMap: Record<string, unknown> = {};
-        try {
-          const raw = this.getMeta('state:presenterScrolls');
-          if (raw) scrollsMap = JSON.parse(raw);
-        } catch {
-          // ignore
-        }
-        scrollsMap[msg.panelId] = {
+        const now = Date.now();
+        const prevEntry = this.presenterScrollsMap[msg.panelId];
+        const zoomChanged =
+          typeof msg.zoom === 'number' && msg.zoom !== prevEntry?.zoom;
+        this.presenterScrollsMap[msg.panelId] = {
           docId: msg.docId,
           scrollRatioY: msg.scrollRatioY,
           scrollRatioX: msg.scrollRatioX,
-          ...(typeof msg.zoom === 'number' ? { zoom: msg.zoom } : {}),
-          updatedAt: Date.now(),
+          ...(typeof msg.zoom === 'number'
+            ? { zoom: msg.zoom }
+            : prevEntry?.docId === msg.docId && typeof prevEntry?.zoom === 'number'
+            ? { zoom: prevEntry.zoom }
+            : {}),
+          updatedAt: now,
         };
-        this.setMeta('state:presenterScrolls', JSON.stringify(scrollsMap));
+        // Broadcast IMMEDIATELY FIRST (0ms hot-path relay, zero SQLite I/O blocking!)
         this.broadcastAdmitted(
           {
             type: 'PRESENTER_SCROLLED',
@@ -1272,6 +1284,11 @@ export class RoomDO extends DurableObject<Env> {
           },
           sender.id
         );
+        // Persist lazily (only on zoom change or every 600ms) so late joiners still get latest scroll without slowing live frames
+        if (zoomChanged || now - this.lastScrollPersistAt >= 600) {
+          this.lastScrollPersistAt = now;
+          this.setMeta('state:presenterScrolls', JSON.stringify(this.presenterScrollsMap));
+        }
         break;
       }
       case 'VIDEO_SYNC': {

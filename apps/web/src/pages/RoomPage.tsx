@@ -62,6 +62,7 @@ import {
   resetEphemeralPresence,
   upsertEphemeralCursor,
   upsertEphemeralLiveDraw,
+  upsertEphemeralScroll,
 } from '../engine/live-presence';
 import { createScreenShareWithMixedAudio, SessionRecorder } from '../engine/recorder';
 import ScreenShareSurface from '../engine/ScreenShareSurface';
@@ -270,6 +271,13 @@ export default function RoomPage() {
               wasDisconnectedRef.current = false;
             }
             s.hydrateRoomState(msg.state);
+            if (msg.state.presenterScrolls && typeof msg.state.presenterScrolls === 'object') {
+              for (const [pid, sc] of Object.entries(msg.state.presenterScrolls)) {
+                if (sc && typeof sc === 'object') {
+                  upsertEphemeralScroll(pid, sc as any);
+                }
+              }
+            }
             if (typeof msg.state.title === 'string') {
               setRoomTitle(msg.state.title);
             }
@@ -427,20 +435,37 @@ export default function RoomPage() {
           case 'PRESENTER_NAVIGATED':
             s.applyPresenterNavigate(msg.presenter.docId, msg.presenter.page);
             break;
-          case 'PRESENTER_SCROLLED':
-            s.setPresenterScroll(msg.panelId, {
+          case 'PRESENTER_SCROLLED': {
+            const prevScroll = s.presenterScrolls[msg.panelId];
+            const nextZoom =
+              typeof msg.zoom === 'number'
+                ? msg.zoom
+                : prevScroll?.docId === msg.docId
+                ? prevScroll?.zoom
+                : undefined;
+            // Push straight into zero-React-render 120-240fps scroll bus!
+            upsertEphemeralScroll(msg.panelId, {
               docId: msg.docId,
               scrollRatioY: msg.scrollRatioY,
               scrollRatioX: msg.scrollRatioX,
-              zoom:
-                typeof msg.zoom === 'number'
-                  ? msg.zoom
-                  : s.presenterScrolls[msg.panelId]?.docId === msg.docId
-                  ? s.presenterScrolls[msg.panelId]?.zoom
-                  : undefined,
+              zoom: nextZoom,
               updatedAt: Date.now(),
             });
+            // Only touch Zustand (React state) when zoom actually changes, NEVER on continuous scroll frames!
+            if (
+              typeof msg.zoom === 'number' &&
+              (prevScroll?.docId !== msg.docId || prevScroll?.zoom !== msg.zoom)
+            ) {
+              s.setPresenterScroll(msg.panelId, {
+                docId: msg.docId,
+                scrollRatioY: msg.scrollRatioY,
+                scrollRatioX: msg.scrollRatioX,
+                zoom: msg.zoom,
+                updatedAt: Date.now(),
+              });
+            }
             break;
+          }
           case 'LAYOUT_UPDATED':
             s.applyPresenterLayout(msg.layout);
             break;
@@ -2601,29 +2626,41 @@ export default function RoomPage() {
                 onPresenterScroll={(panelId, docId, scrollRatioY, scrollRatioX, zoom) => {
                   // Only 1st Grid (p1 / p1:inner) is the Shared Live Board broadcast to followers
                   if (!panelId.startsWith('p1')) return;
-                  store.setPresenterScroll(panelId, {
+                  const liveScrolls = useRoomStore.getState().presenterScrolls;
+                  const prevScroll = liveScrolls[panelId];
+                  const resolvedZoom =
+                    typeof zoom === 'number'
+                      ? zoom
+                      : prevScroll?.docId === docId
+                      ? prevScroll?.zoom
+                      : undefined;
+                  upsertEphemeralScroll(panelId, {
                     docId,
                     scrollRatioY,
                     scrollRatioX,
-                    zoom:
-                      typeof zoom === 'number'
-                        ? zoom
-                        : store.presenterScrolls[panelId]?.docId === docId
-                        ? store.presenterScrolls[panelId]?.zoom
-                        : undefined,
+                    zoom: resolvedZoom,
                     updatedAt: Date.now(),
                   });
+                  // Only update Zustand when zoom changes (0 React re-renders while scrolling!)
+                  if (
+                    typeof zoom === 'number' &&
+                    (prevScroll?.docId !== docId || prevScroll?.zoom !== zoom)
+                  ) {
+                    store.setPresenterScroll(panelId, {
+                      docId,
+                      scrollRatioY,
+                      scrollRatioX,
+                      zoom,
+                      updatedAt: Date.now(),
+                    });
+                  }
                   sendWs({
                     type: 'PRESENTER_SCROLL',
                     panelId,
                     docId,
                     scrollRatioY,
                     scrollRatioX,
-                    ...(typeof zoom === 'number'
-                      ? { zoom }
-                      : typeof store.presenterScrolls[panelId]?.zoom === 'number'
-                      ? { zoom: store.presenterScrolls[panelId]?.zoom }
-                      : {}),
+                    ...(typeof resolvedZoom === 'number' ? { zoom: resolvedZoom } : {}),
                   });
                 }}
                 renderMediaPanel={(_panel, doc) =>

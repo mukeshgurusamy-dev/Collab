@@ -66,6 +66,8 @@ interface UniversalFileSurfaceProps {
   hasEditRole?: boolean;
   onRequestFollow?: () => void;
   syncedScroll?: ScrollSyncTarget;
+  scrollPanelId?: string;
+  docId?: string;
   onSendScroll?: (ratioY: number, ratioX: number) => void;
   syncedEdit?: SyncedFileEditPayload;
   onSyncEdit?: (edit: Omit<SyncedFileEditPayload, 'updatedAt'>) => void;
@@ -248,6 +250,8 @@ export default function UniversalFileSurface({
   hasEditRole = false,
   onRequestFollow,
   syncedScroll,
+  scrollPanelId,
+  docId,
   onSendScroll,
   syncedEdit,
   onSyncEdit,
@@ -372,6 +376,8 @@ export default function UniversalFileSurface({
     containerRef: scrollRef,
     isCreator: shouldSendScroll,
     followPresenter: shouldReceiveScroll,
+    panelId: scrollPanelId,
+    docId,
     syncedScroll,
     onSendScroll,
     bindKey: scrollBindKey,
@@ -379,8 +385,10 @@ export default function UniversalFileSurface({
 
   useSmoothScrollSync({
     containerRef: textareaRef,
-    isCreator: shouldSendScroll,
-    followPresenter: shouldReceiveScroll,
+    isCreator: kind === 'docx' ? shouldSendScroll : false,
+    followPresenter: kind === 'docx' ? shouldReceiveScroll : false,
+    panelId: kind === 'docx' ? scrollPanelId : undefined,
+    docId,
     syncedScroll,
     onSendScroll,
     bindKey: scrollBindKey,

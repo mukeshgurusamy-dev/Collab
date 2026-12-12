@@ -523,8 +523,10 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
     set((state) => {
       const hasStaged =
         state.stagedOps.length > 0 || Object.keys(state.stagedDocEdits).length > 0;
+      const iJustTookTurn = Boolean(collab.holderId && collab.holderId === state.me?.id);
       const shouldSwitchToLive =
-        collab.mode === 'concurrent' && !hasStaged && state.activeDocId === docId;
+        iJustTookTurn ||
+        (collab.mode === 'concurrent' && !hasStaged && state.activeDocId === docId);
       return {
         docCollab: {
           ...state.docCollab,

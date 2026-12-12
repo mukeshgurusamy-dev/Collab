@@ -182,9 +182,9 @@ export default function AnnotationCanvas({
     const opMap = new Map<string, RoomOperation>();
     const resolvedOps = resolveDrawableOperations(pageOps);
 
-    const isDarkWb = boardTheme === 'dark' && docId.startsWith('wb-');
+    const isDarkSurface = boardTheme === 'dark';
     const adaptColor = (c: string) =>
-      isDarkWb && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
+      isDarkSurface && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
     // Canonical 900px virtual reference width so strokes, arrowheads & text scale identically across monitors/phones/zoom
     const stageScale = Math.max(0.35, rect.width / 900);
 
@@ -314,7 +314,7 @@ export default function AnnotationCanvas({
       ctx.clearRect(0, 0, r.width, r.height);
 
       const { color, strokeSize, tool, boardTheme: curBoardTheme } = useRoomStore.getState();
-      const liveDark = curBoardTheme === 'dark' && docId.startsWith('wb-');
+      const liveDark = curBoardTheme === 'dark';
       const adaptLive = (c: string) =>
         liveDark && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
       const liveScale = Math.max(0.35, r.width / 900);

@@ -1,5 +1,10 @@
 import { getStroke } from 'perfect-freehand';
-import { getBookmarksForRoom, getPrivateNotesForRoom } from '../lib/offline-db';
+import {
+  getBookmarksForRoom,
+  getPrivateNotesForRoom,
+  type BookmarkRecord,
+  type PrivateNoteRecord,
+} from '../lib/offline-db';
 import { getSvgPathFromStroke, type NormalizedPoint } from './ink-utils';
 import { resolveDrawableOperations } from './op-resolver';
 
@@ -16,6 +21,15 @@ export interface ExportSnapshot {
     r2_key: string | null;
     page_count: number;
   }>;
+  docEdits?: Record<
+    string,
+    {
+      isTable?: boolean;
+      textContent?: string;
+      tableRows?: string[][];
+      updatedAt?: number;
+    }
+  >;
   operations: Array<{
     seq: number;
     op_id: string;
@@ -41,6 +55,7 @@ export interface ExportSnapshot {
   replies: Array<{
     id: string;
     question_id: string;
+    parent_reply_id?: string | null;
     author_display: string;
     body: string;
     attachment_r2_key?: string | null;
@@ -78,30 +93,77 @@ function sanitizePdfText(text: string): string {
     .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
 }
 
+function notesForDocument(notes: PrivateNoteRecord[], docId: string): PrivateNoteRecord[] {
+  return notes.filter((n) => {
+    if (!n.text.trim()) return false;
+    const links = n.linkedDocIds && n.linkedDocIds.length > 0 ? n.linkedDocIds : [n.docId];
+    return links.includes(docId);
+  });
+}
+
+function wrapTextLines(text: string, maxChars = 88): string[] {
+  const out: string[] = [];
+  for (const rawLine of text.split('\n')) {
+    if (rawLine.length <= maxChars) {
+      out.push(rawLine);
+    } else {
+      for (let i = 0; i < rawLine.length; i += maxChars) {
+        out.push(rawLine.slice(i, i + maxChars));
+      }
+    }
+  }
+  return out;
+}
+
 export async function buildAnnotatedNotesPdf(
   roomId: string,
   snapshot: ExportSnapshot
 ): Promise<Uint8Array> {
-  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+  const [{ PDFDocument, StandardFonts, rgb }, privateNotes] = await Promise.all([
+    import('pdf-lib'),
+    getPrivateNotesForRoom(roomId),
+  ]);
   const outPdf = await PDFDocument.create();
   const font = await outPdf.embedFont(StandardFonts.Helvetica);
   const boldFont = await outPdf.embedFont(StandardFonts.HelveticaBold);
+  const monoFont = await outPdf.embedFont(StandardFonts.Courier);
 
   // Title / Summary cover page
   const cover = outPdf.addPage([595, 842]);
   cover.drawText(sanitizePdfText(snapshot.roomTitle), { x: 48, y: 770, size: 22, font: boldFont, color: rgb(0.09, 0.09, 0.11) });
-  cover.drawText(sanitizePdfText(`StudyTogether Session Notes (Snapshot seq #${snapshot.snapshotSeq})`), {
+  cover.drawText(sanitizePdfText(`StudyTogether Complete Study Notes (Snapshot #${snapshot.snapshotSeq})`), {
     x: 48,
     y: 742,
     size: 11,
     font,
     color: rgb(0.32, 0.32, 0.36),
   });
+  let coverY = 700;
+  cover.drawText('Included Materials & Linked Private Notes:', {
+    x: 48,
+    y: coverY,
+    size: 12,
+    font: boldFont,
+    color: rgb(0.09, 0.09, 0.11),
+  });
+  coverY -= 20;
+  for (const doc of snapshot.documents) {
+    if (coverY < 90) break;
+    const docNotesCount = notesForDocument(privateNotes, doc.id).length;
+    const docCommentsCount = snapshot.questions.filter((q) => q.doc_id === doc.id).length;
+    const label = doc.kind === 'whiteboard' ? 'Shared Whiteboard' : `${doc.kind.toUpperCase()}: ${doc.title}`;
+    cover.drawText(
+      sanitizePdfText(`- ${label}  (${docNotesCount} private note(s), ${docCommentsCount} comment(s))`),
+      { x: 56, y: coverY, size: 10, font, color: rgb(0.24, 0.24, 0.28) }
+    );
+    coverY -= 16;
+  }
 
-  // Render Whiteboard & PDF documents with baked strokes
+  // Render Whiteboard, PDFs, Images, and Code/Other documents with baked strokes + per-file Private Notes + Comments
   for (const doc of snapshot.documents) {
     let sourcePagesCount = doc.page_count || 1;
     let embeddedSource: Awaited<ReturnType<typeof PDFDocument.load>> | null = null;
+    let embeddedImage: Awaited<ReturnType<typeof outPdf.embedPng>> | null = null;
 
     if (doc.kind === 'pdf' && doc.r2_key) {
       try {
@@ -116,6 +178,27 @@ export async function buildAnnotatedNotesPdf(
       } catch {
         // Fallback to blank summary pages if media unavailable
       }
+    } else if (doc.kind === 'image' && doc.r2_key) {
+      try {
+        const res = await fetch(`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`, {
+          credentials: 'include',
+        });
+        if (res.ok) {
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('png') || doc.title.toLowerCase().endsWith('.png')) {
+            embeddedImage = await outPdf.embedPng(bytes);
+          } else if (
+            ct.includes('jpeg') ||
+            ct.includes('jpg') ||
+            /\.(jpe?g)$/i.test(doc.title)
+          ) {
+            embeddedImage = await outPdf.embedJpg(bytes);
+          }
+        }
+      } catch {
+        // Ignore unsupported image format (still included raw in 02-images/)
+      }
     }
 
     for (let p = 1; p <= sourcePagesCount; p++) {
@@ -124,6 +207,57 @@ export async function buildAnnotatedNotesPdf(
         const [copied] = await outPdf.copyPages(embeddedSource, [p - 1]);
         outPdf.removePage(outPdf.getPageCount() - 1);
         page = outPdf.addPage(copied);
+      } else if (embeddedImage && p === 1) {
+        const { width, height } = page.getSize();
+        const scale = Math.min((width - 64) / embeddedImage.width, (height - 120) / embeddedImage.height, 1);
+        const drawW = embeddedImage.width * scale;
+        const drawH = embeddedImage.height * scale;
+        page.drawText(sanitizePdfText(doc.title), { x: 32, y: height - 34, size: 12, font: boldFont });
+        page.drawImage(embeddedImage, {
+          x: (width - drawW) / 2,
+          y: height - 56 - drawH,
+          width: drawW,
+          height: drawH,
+        });
+      } else if (doc.kind === 'other' && p === 1) {
+        const { height } = page.getSize();
+        page.drawText(sanitizePdfText(`File: ${doc.title}`), {
+          x: 40,
+          y: height - 40,
+          size: 13,
+          font: boldFont,
+          color: rgb(0.09, 0.09, 0.11),
+        });
+        const liveEdit = snapshot.docEdits?.[doc.id];
+        let previewText = liveEdit?.textContent ?? '';
+        if (!previewText && liveEdit?.isTable && Array.isArray(liveEdit.tableRows)) {
+          previewText = liveEdit.tableRows
+            .slice(0, 45)
+            .map((r) => r.join(' | '))
+            .join('\n');
+        }
+        if (previewText) {
+          let y = height - 64;
+          for (const line of wrapTextLines(previewText, 86).slice(0, 56)) {
+            if (y < 48) break;
+            page.drawText(sanitizePdfText(line), {
+              x: 40,
+              y,
+              size: 8.5,
+              font: monoFont,
+              color: rgb(0.18, 0.18, 0.22),
+            });
+            y -= 12;
+          }
+        } else {
+          page.drawText('Full file bundled in 05-shared-files-others/ inside the ZIP Study Pack.', {
+            x: 40,
+            y: height - 66,
+            size: 10,
+            font,
+            color: rgb(0.4, 0.4, 0.45),
+          });
+        }
       }
 
       const { width, height } = page.getSize();
@@ -228,42 +362,77 @@ export async function buildAnnotatedNotesPdf(
         }
       }
 
-      // Append Q&A page if this document page has questions
+      // Append Comments & Private Notes directly underneath each respective file!
       const pageQuestions = snapshot.questions.filter(
         (q) => q.doc_id === doc.id && q.doc_version === doc.version && q.page === p
       );
-      if (pageQuestions.length > 0) {
-        const qaPage = outPdf.addPage([595, 842]);
+      const docPrivateNotes = p === sourcePagesCount ? notesForDocument(privateNotes, doc.id) : [];
+      if (pageQuestions.length > 0 || docPrivateNotes.length > 0) {
+        const notesPage = outPdf.addPage([595, 842]);
         let cursorY = 790;
-        qaPage.drawText(sanitizePdfText(`${doc.title} (v${doc.version}) - Page ${p} Questions`), {
-          x: 48,
-          y: cursorY,
-          size: 14,
-          font: boldFont,
-        });
-        cursorY -= 28;
+        const docLabel = doc.kind === 'whiteboard' ? 'Whiteboard' : doc.title;
 
-        for (const q of pageQuestions) {
-          if (cursorY < 80) break;
-          qaPage.drawText(
-            sanitizePdfText(`[${q.author_display}] (${q.resolution_status}, +${q.supporter_count}): ${q.body.slice(0, 95)}`),
-            { x: 48, y: cursorY, size: 10, font: boldFont }
-          );
-          cursorY -= 16;
-
-          const qReplies = snapshot.replies.filter((r) => r.question_id === q.id);
-          for (const rep of qReplies) {
-            if (cursorY < 60) break;
-            qaPage.drawText(sanitizePdfText(`   -> ${rep.author_display}: ${rep.body.slice(0, 90)}`), {
-              x: 56,
-              y: cursorY,
-              size: 9.5,
-              font,
-              color: rgb(0.32, 0.32, 0.36),
-            });
-            cursorY -= 14;
+        if (docPrivateNotes.length > 0) {
+          notesPage.drawText(sanitizePdfText(`Your Private Notes for ${docLabel}`), {
+            x: 48,
+            y: cursorY,
+            size: 14,
+            font: boldFont,
+            color: rgb(0.14, 0.38, 0.92),
+          });
+          cursorY -= 24;
+          for (const note of docPrivateNotes) {
+            for (const line of wrapTextLines(note.text, 84)) {
+              if (cursorY < 80) break;
+              notesPage.drawText(sanitizePdfText(line), {
+                x: 52,
+                y: cursorY,
+                size: 10,
+                font,
+                color: rgb(0.12, 0.12, 0.15),
+              });
+              cursorY -= 14;
+            }
+            cursorY -= 10;
           }
-          cursorY -= 10;
+          cursorY -= 12;
+        }
+
+        if (pageQuestions.length > 0 && cursorY > 120) {
+          notesPage.drawText(sanitizePdfText(`${docLabel} (Page ${p}) - Comments`), {
+            x: 48,
+            y: cursorY,
+            size: 13,
+            font: boldFont,
+          });
+          cursorY -= 24;
+
+          for (const q of pageQuestions) {
+            if (cursorY < 80) break;
+            notesPage.drawText(
+              sanitizePdfText(`[${q.author_display}] (${q.resolution_status}, +${q.supporter_count}): ${q.body.slice(0, 95)}`),
+              { x: 48, y: cursorY, size: 10, font: boldFont }
+            );
+            cursorY -= 16;
+
+            const qReplies = snapshot.replies.filter((r) => r.question_id === q.id);
+            for (const rep of qReplies) {
+              if (cursorY < 60) break;
+              const parentRep = rep.parent_reply_id
+                ? qReplies.find((x) => x.id === rep.parent_reply_id)
+                : null;
+              const prefix = parentRep ? `     |-- (to ${parentRep.author_display}) ` : '   |-- ';
+              notesPage.drawText(sanitizePdfText(`${prefix}${rep.author_display}: ${rep.body.slice(0, 82)}`), {
+                x: 54,
+                y: cursorY,
+                size: 9.5,
+                font,
+                color: rgb(0.32, 0.32, 0.36),
+              });
+              cursorY -= 14;
+            }
+            cursorY -= 10;
+          }
         }
       }
     }
@@ -285,71 +454,170 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildReadableIndexHtml(snapshot: ExportSnapshot): string {
-  const qaHtml = snapshot.questions
-    .map((q) => {
-      const replies = snapshot.replies
-        .filter((r) => r.question_id === q.id)
-        .map(
-          (r) =>
-            `<li><strong>${escapeHtml(r.author_display)}:</strong> ${escapeHtml(r.body)}${
-              r.attachment_r2_key
-                ? ` <em>(Attachment: 04-qa-attachments/${escapeHtml(cleanFilename(r.attachment_r2_key, 'file'))})</em>`
-                : ''
-            }</li>`
-        )
-        .join('');
-      return `
-        <div class="qa">
-          <div class="meta"><strong>${escapeHtml(q.author_display)}</strong> · Page ${q.page} · Status: ${escapeHtml(q.resolution_status)} · +${q.supporter_count}</div>
-          <p>${escapeHtml(q.body)}</p>
-          ${
-            q.attachment_r2_key
-              ? `<p class="att">Attachment: <code>04-qa-attachments/${escapeHtml(cleanFilename(q.attachment_r2_key, 'file'))}</code></p>`
-              : ''
-          }
-          ${replies ? `<ul class="answers">${replies}</ul>` : ''}
-        </div>`;
+function formatMentionsHtml(raw: string): string {
+  return escapeHtml(raw).replace(
+    /(@[A-Za-z0-9_.-]+)/g,
+    '<span class="mention">$1</span>'
+  );
+}
+
+function renderReplyTreeHtml(
+  replies: ExportSnapshot['replies'],
+  parentId: string | null,
+  parentAuthor: string
+): string {
+  const children = replies.filter((r) => (r.parent_reply_id ?? null) === parentId);
+  if (children.length === 0) return '';
+  return `<div class="reply-branch">${children
+    .map((r) => {
+      const nested = renderReplyTreeHtml(replies, r.id, r.author_display);
+      return `<div class="reply-item">
+        <div class="reply-meta"><strong>${escapeHtml(r.author_display)}</strong> <span class="reply-to">↪ ${escapeHtml(parentAuthor)}</span></div>
+        <div class="reply-body">${formatMentionsHtml(r.body)}${
+          r.attachment_r2_key
+            ? ` <em>(Attachment: <code>04-qa-attachments/${escapeHtml(cleanFilename(r.attachment_r2_key, 'file'))}</code>)</em>`
+            : ''
+        }</div>
+        ${nested}
+      </div>`;
+    })
+    .join('')}</div>`;
+}
+
+export function buildReadableIndexHtml(
+  snapshot: ExportSnapshot,
+  privateNotes: PrivateNoteRecord[] = [],
+  bookmarks: BookmarkRecord[] = []
+): string {
+  const docFilesHtml = snapshot.documents
+    .map((doc) => {
+      const title = doc.kind === 'whiteboard' ? 'Shared Whiteboard' : doc.title;
+      const linkedNotes = notesForDocument(privateNotes, doc.id);
+      const docComments = snapshot.questions.filter((q) => q.doc_id === doc.id);
+      const liveEdit = snapshot.docEdits?.[doc.id];
+      const zipRelPath =
+        doc.kind === 'image' && doc.r2_key
+          ? `02-images/slot-${doc.slot_index}-v${doc.version}-${cleanFilename(doc.r2_key, doc.title)}`
+          : doc.kind === 'other' && doc.r2_key
+          ? `05-shared-files-others/${cleanFilename(doc.r2_key, doc.title)}`
+          : doc.kind === 'pdf' || doc.kind === 'whiteboard'
+          ? '01-annotated-notes-and-qa.pdf'
+          : '';
+
+      const codeSnippet =
+        doc.kind === 'other' && liveEdit?.textContent
+          ? `<pre class="code-box">${escapeHtml(liveEdit.textContent.slice(0, 4000))}</pre>`
+          : '';
+
+      const notesHtml =
+        linkedNotes.length > 0
+          ? `<div class="private-note-box">
+              <div class="note-label">🔒 Your Private Notes for ${escapeHtml(title)}</div>
+              ${linkedNotes.map((n) => `<p class="note-text">${escapeHtml(n.text).replace(/\n/g, '<br/>')}</p>`).join('')}
+            </div>`
+          : '';
+
+      const commentsHtml =
+        docComments.length > 0
+          ? `<div class="doc-comments">${docComments
+              .map((q) => {
+                const qReplies = snapshot.replies.filter((r) => r.question_id === q.id);
+                const treeHtml = renderReplyTreeHtml(qReplies, null, q.author_display);
+                return `<div class="qa">
+                  <div class="meta"><strong>${escapeHtml(q.author_display)}</strong> · p.${q.page} · ${escapeHtml(q.resolution_status)} · +${q.supporter_count}</div>
+                  <p>${formatMentionsHtml(q.body)}</p>
+                  ${
+                    q.attachment_r2_key
+                      ? `<p class="att">Attachment: <code>04-qa-attachments/${escapeHtml(cleanFilename(q.attachment_r2_key, 'file'))}</code></p>`
+                      : ''
+                  }
+                  ${treeHtml ? `<div class="answers">${treeHtml}</div>` : ''}
+                </div>`;
+              })
+              .join('')}</div>`
+          : '';
+
+      return `<div class="card file-card">
+        <div class="file-header">
+          <div>
+            <span class="badge">${escapeHtml(doc.kind.toUpperCase())}</span>
+            <strong>${escapeHtml(title)}</strong>
+            ${liveEdit ? '<span class="badge edited">Edited in class</span>' : ''}
+          </div>
+          ${zipRelPath ? `<a class="file-link" href="${escapeHtml(zipRelPath)}">Open file ↗</a>` : ''}
+        </div>
+        ${codeSnippet}
+        ${notesHtml}
+        ${commentsHtml}
+      </div>`;
     })
     .join('');
+
+  const bookmarksHtml =
+    bookmarks.length > 0
+      ? `<div class="card"><h2>Saved Moments (${bookmarks.length})</h2><ul>${bookmarks
+          .map((b) => `<li><strong>${escapeHtml(b.docTitle)}</strong> (p.${b.page}): ${escapeHtml(b.label)}</li>`)
+          .join('')}</ul></div>`
+      : '';
 
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>${escapeHtml(snapshot.roomTitle)} — StudyTogether Export</title>
+<title>${escapeHtml(snapshot.roomTitle)} — StudyTogether Study Pack</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 820px; margin: 32px auto; padding: 0 18px; color: #18181b; background: #f8f7f4; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 880px; margin: 32px auto; padding: 0 18px; color: #18181b; background: #f8f7f4; line-height: 1.55; }
   h1, h2 { margin-bottom: 8px; }
-  .card, .qa { background: #fff; border: 1px solid #e2dfd7; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .card, .qa { background: #fff; border: 1px solid #e2dfd7; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .file-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #f1efea; color: #52525b; margin-right: 6px; }
+  .badge.edited { background: #fef3c7; color: #92400e; }
+  .file-link { font-size: 12px; font-weight: 600; color: #2563eb; text-decoration: none; }
+  .file-link:hover { text-decoration: underline; }
+  .code-box { background: #141417; color: #f4f4f5; padding: 12px; border-radius: 8px; font-size: 12px; overflow: auto; max-height: 320px; }
+  .private-note-box { background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #f59e0b; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
+  .note-label { font-size: 11px; font-weight: 700; color: #92400e; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .note-text { margin: 4px 0 0; font-size: 13px; color: #18181b; }
+  .doc-comments { margin-top: 12px; }
   .meta { font-size: 12px; color: #52525b; margin-bottom: 6px; }
+  .mention { background: #eff6ff; color: #2563eb; padding: 1px 5px; border-radius: 4px; font-weight: 600; }
+  .reply-branch { margin-left: 14px; padding-left: 14px; border-left: 2px solid #d6d3cb; margin-top: 8px; }
+  .reply-item { margin-bottom: 8px; }
+  .reply-meta { font-size: 12px; margin-bottom: 2px; }
+  .reply-to { font-size: 11px; color: #52525b; background: #f1efea; padding: 1px 6px; border-radius: 4px; margin-left: 4px; }
+  .reply-body { font-size: 13px; }
   .att { font-size: 12px; color: #2563eb; }
-  .btn { background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .btn { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
   .quiz-on .answers { filter: blur(6px); user-select: none; cursor: pointer; transition: filter .2s; }
   .quiz-on .answers.revealed { filter: none; user-select: auto; }
 </style>
 </head>
 <body>
-  <h1>${escapeHtml(snapshot.roomTitle)}</h1>
-  <p class="meta">StudyTogether Complete Session Package · Snapshot seq #${snapshot.snapshotSeq}</p>
-  <div class="card">
-    <h2>Folder Guide</h2>
-    <ul>
-      <li><strong>01-annotated-notes-and-qa.pdf</strong> — Whiteboard, PDFs, ink drawings, shapes, text, and Q&amp;A</li>
-      <li><strong>02-images/</strong> — All uploaded session images</li>
-      <li><strong>03-videos-and-screenshares/</strong> — Uploaded videos and recorded screen shares (with audio)</li>
-      <li><strong>04-qa-attachments/</strong> — Every image, audio, video, or file attached to Q&amp;A &amp; replies</li>
-      <li><strong>05-shared-files-others/</strong> — All other files shared in the classroom</li>
-      <li><strong>06-my-private-notes-and-bookmarks.md</strong> — Your private notes and saved moments</li>
-    </ul>
-  </div>
-  <div style="display:flex;align-items:center;justify-content:space-between;margin:20px 0 12px;">
-    <h2 style="margin:0;">Questions &amp; Answers (${snapshot.questions.length})</h2>
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+    <div>
+      <h1 style="margin:0;">${escapeHtml(snapshot.roomTitle)}</h1>
+      <p class="meta" style="margin:4px 0 0;">StudyTogether Complete Study Pack · Snapshot #${snapshot.snapshotSeq} · ${snapshot.documents.length} file(s) · ${privateNotes.filter((n) => n.text.trim()).length} private note(s) · ${snapshot.questions.length} comment thread(s)</p>
+    </div>
     <button id="quizBtn" class="btn" type="button">Start Offline Self-Test Mode</button>
   </div>
-  <p id="quizHint" class="meta" style="display:none;">Self-Test Mode active: answers are blurred. Click any blurred answer to reveal it.</p>
-  <div id="qaList">${qaHtml || '<p>No questions recorded in this snapshot.</p>'}</div>
+  <p id="quizHint" class="meta" style="display:none;">Self-Test Mode active: replies are blurred. Click any blurred reply branch to reveal it.</p>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Folder Guide</h2>
+    <ul style="margin:6px 0 0;padding-left:18px;font-size:13px;">
+      <li><strong>01-annotated-notes-and-qa.pdf</strong> — Whiteboard, PDFs, images, code previews, ink drawings, your Private Notes under each file &amp; Comments</li>
+      <li><strong>02-images/</strong> — All uploaded session images</li>
+      <li><strong>03-videos-and-screenshares/</strong> — Uploaded videos and recorded screen shares (with audio)</li>
+      <li><strong>04-qa-attachments/</strong> — Every file attached to Comments &amp; replies</li>
+      <li><strong>05-shared-files-others/</strong> — Latest edited code, CSVs, Markdown &amp; shared files</li>
+      <li><strong>06-my-private-notes-and-bookmarks.md</strong> — Markdown export of all your Private Notes &amp; saved moments</li>
+    </ul>
+  </div>
+
+  <h2>Class Materials, Private Notes &amp; Comments</h2>
+  <div id="qaList">${docFilesHtml || '<p>No files recorded in this snapshot.</p>'}</div>
+  ${bookmarksHtml}
   ${
     snapshot.captions && snapshot.captions.length > 0
       ? `<div class="card"><h2>Live Captions Transcript (${snapshot.captions.length})</h2>${snapshot.captions
@@ -372,8 +640,8 @@ function buildReadableIndexHtml(snapshot: ExportSnapshot): string {
       });
       list.addEventListener('click', function(e){
         if (!active) return;
-        var ul = e.target.closest('.answers');
-        if (ul) ul.classList.toggle('revealed');
+        var ans = e.target.closest('.answers');
+        if (ans) ans.classList.toggle('revealed');
       });
     })();
   </script>
@@ -395,7 +663,7 @@ export async function buildFullZipPackage(
   ]);
 
   const entries: Array<{ name: string; input: Blob | Uint8Array | string | Response }> = [
-    { name: '00-START-HERE.html', input: buildReadableIndexHtml(snapshot) },
+    { name: '00-START-HERE.html', input: buildReadableIndexHtml(snapshot, privateNotes, bookmarks) },
     { name: '01-annotated-notes-and-qa.pdf', input: pdfBytes },
   ];
 
@@ -430,12 +698,35 @@ export async function buildFullZipPackage(
         });
       }
     } else if (doc.kind === 'other') {
-      const res = await fetchMedia(doc.r2_key);
-      if (res) {
+      const liveEdit = snapshot.docEdits?.[doc.id];
+      const fname = cleanFilename(doc.r2_key, doc.title);
+      if (liveEdit && !liveEdit.isTable && typeof liveEdit.textContent === 'string') {
         entries.push({
-          name: `05-shared-files-others/${cleanFilename(doc.r2_key, doc.title)}`,
-          input: res,
+          name: `05-shared-files-others/${fname}`,
+          input: liveEdit.textContent,
         });
+      } else if (liveEdit?.isTable && Array.isArray(liveEdit.tableRows)) {
+        const csvOut = liveEdit.tableRows
+          .map((row) =>
+            row
+              .map((cell) =>
+                /[",\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell
+              )
+              .join(',')
+          )
+          .join('\n');
+        entries.push({
+          name: `05-shared-files-others/${fname.replace(/\.xlsx$/i, '.csv')}`,
+          input: csvOut,
+        });
+      } else {
+        const res = await fetchMedia(doc.r2_key);
+        if (res) {
+          entries.push({
+            name: `05-shared-files-others/${fname}`,
+            input: res,
+          });
+        }
       }
     }
   }
@@ -472,10 +763,18 @@ export async function buildFullZipPackage(
     }
   }
 
-  // 06-my-private-notes-and-bookmarks.md
-  if (privateNotes.length > 0 || bookmarks.length > 0) {
-    const notesMd = privateNotes
-      .map((n) => `## ${n.docId} (Page ${n.page})\n\n${n.text}\n`)
+  // 06-my-private-notes-and-bookmarks.md (grouped cleanly by file title!)
+  const nonEmptyNotes = privateNotes.filter((n) => n.text.trim().length > 0);
+  if (nonEmptyNotes.length > 0 || bookmarks.length > 0) {
+    const docNameMap = new Map(
+      snapshot.documents.map((d) => [d.id, d.kind === 'whiteboard' ? 'Shared Whiteboard' : d.title])
+    );
+    const notesMd = nonEmptyNotes
+      .map((n) => {
+        const linked = n.linkedDocIds && n.linkedDocIds.length > 0 ? n.linkedDocIds : [n.docId];
+        const titles = linked.map((id) => docNameMap.get(id) ?? id).join(', ');
+        return `## ${titles}\n\n${n.text}\n`;
+      })
       .join('\n---\n\n');
     const bmMd =
       bookmarks.length > 0

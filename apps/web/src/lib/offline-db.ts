@@ -4,6 +4,8 @@ export interface PrivateNoteRecord {
   id: string;
   roomId: string;
   docId: string;
+  linkedDocIds?: string[];
+  title?: string;
   page: number;
   text: string;
   strokesJson: string;
@@ -116,6 +118,11 @@ function getDb() {
 export async function savePrivateNote(note: PrivateNoteRecord): Promise<void> {
   const db = await getDb();
   await db.put('private-notes', note);
+}
+
+export async function deletePrivateNote(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('private-notes', id);
 }
 
 export async function getPrivateNotesForRoom(roomId: string): Promise<PrivateNoteRecord[]> {

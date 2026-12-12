@@ -113,6 +113,7 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('QUESTION_REPLY'),
     questionId: z.string().min(1),
+    parentReplyId: z.string().min(1).nullable().optional(),
     body: z.string().trim().min(1).max(2000),
     isAnonymous: z.boolean().default(false),
     attachmentR2Key: z.string().max(300).nullable().default(null),

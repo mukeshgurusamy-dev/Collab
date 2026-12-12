@@ -121,6 +121,11 @@ export class RoomDO extends DurableObject<Env> {
       Object.entries(heatObj).map(([k, arr]) => [k, new Set(arr)])
     );
     this.docCollabMap = this.loadJsonMeta('state:docCollab', {});
+    try {
+      this.sql.exec('ALTER TABLE question_replies ADD COLUMN parent_reply_id TEXT');
+    } catch {
+      // Column already exists on fresh or migrated DOs
+    }
     const editRows = this.sql
       .exec<{ key: string; value: string }>("SELECT key, value FROM room_meta WHERE key LIKE 'doc_edit:%'")
       .toArray();
@@ -248,6 +253,7 @@ export class RoomDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS question_replies (
         id TEXT PRIMARY KEY,
         question_id TEXT NOT NULL,
+        parent_reply_id TEXT,
         seq INTEGER NOT NULL,
         author_id TEXT NOT NULL,
         author_display TEXT NOT NULL,
@@ -561,7 +567,7 @@ export class RoomDO extends DurableObject<Env> {
 
     const rawReplies = this.sql
       .exec(
-        'SELECT id, question_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at FROM question_replies WHERE seq <= ? ORDER BY seq ASC',
+        'SELECT id, question_id, parent_reply_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at FROM question_replies WHERE seq <= ? ORDER BY seq ASC',
         maxSeq
       )
       .toArray();
@@ -590,6 +596,7 @@ export class RoomDO extends DurableObject<Env> {
       roomStatus: this.getMeta('status') ?? 'active',
       snapshotSeq: maxSeq,
       documents: docs,
+      docEdits: this.docEditsMap,
       operations: ops,
       questions: rawQuestions.map((q) => ({
         ...q,
@@ -650,7 +657,7 @@ export class RoomDO extends DurableObject<Env> {
       .exec('SELECT id, seq, author_id, author_display, is_anonymous, doc_id, doc_version, page, anchor_x, anchor_y, video_timestamp, body, attachment_r2_key, resolution_status, supporter_count, created_at FROM questions ORDER BY seq ASC')
       .toArray();
     const replies = this.sql
-      .exec('SELECT id, question_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at FROM question_replies ORDER BY seq ASC')
+      .exec('SELECT id, question_id, parent_reply_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at FROM question_replies ORDER BY seq ASC')
       .toArray();
 
     const layoutRaw = this.getMeta('layout');
@@ -1396,11 +1403,13 @@ export class RoomDO extends DurableObject<Env> {
         const seq = this.getCurrentSeq();
         const now = Date.now();
         const authorDisplay = msg.isAnonymous ? 'Anonymous' : attachment.displayName;
+        const parentReplyId = msg.parentReplyId ?? null;
         this.sql.exec(
-          `INSERT INTO question_replies (id, question_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO question_replies (id, question_id, parent_reply_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           rId,
           msg.questionId,
+          parentReplyId,
           seq,
           sender.id,
           authorDisplay,
@@ -1414,6 +1423,7 @@ export class RoomDO extends DurableObject<Env> {
           reply: {
             id: rId,
             question_id: msg.questionId,
+            parent_reply_id: parentReplyId,
             seq,
             author_id: msg.isAnonymous ? undefined : sender.id,
             author_display: authorDisplay,

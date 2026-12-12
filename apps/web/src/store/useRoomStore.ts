@@ -58,6 +58,7 @@ export interface RoomQuestion {
 export interface RoomReply {
   id: string;
   question_id: string;
+  parent_reply_id?: string | null;
   seq: number;
   author_id?: string;
   author_display: string;

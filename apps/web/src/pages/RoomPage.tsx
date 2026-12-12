@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { ROOM_LIMITS, type PanelConfig } from '@studytogether/shared';
 import AttachmentPreview from '../components/AttachmentPreview';
+import CommentsPanel from '../components/CommentsPanel';
 import ConceptPollPanel, { type ConceptPollItem } from '../components/ConceptPollPanel';
 import CreatorInviteCard from '../components/CreatorInviteCard';
 import FocusPomodoroBar, { formatTimerClock, type SyncedTimerState } from '../components/FocusPomodoroBar';
@@ -73,6 +74,7 @@ import VideoSurface from '../engine/VideoSurface';
 import { useSmoothScrollSync } from '../hooks/useSmoothScrollSync';
 import {
   deletePrivateFile,
+  deletePrivateNote,
   enqueuePendingDraft,
   getBookmarksForRoom,
   getPendingDrafts,
@@ -85,6 +87,7 @@ import {
   savePrivateNote,
   type BookmarkRecord,
   type PrivateFileRecord,
+  type PrivateNoteRecord,
 } from '../lib/offline-db';
 import { useRoomStore } from '../store/useRoomStore';
 
@@ -139,6 +142,9 @@ export default function RoomPage() {
   const [replyAttachmentKey, setReplyAttachmentKey] = useState<string | null>(null);
   const [myNoteText, setMyNoteText] = useState('');
   const [privateNotesMap, setPrivateNotesMap] = useState<Record<string, string>>({});
+  const [privateNoteRecords, setPrivateNoteRecords] = useState<PrivateNoteRecord[]>([]);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteLinkedDocIds, setNoteLinkedDocIds] = useState<string[]>([]);
   const [noteStatus, setNoteStatus] = useState<'Saved on this device' | 'Saving...'>('Saved on this device');
   const [savedCardIds, setSavedCardIds] = useState<Set<string>>(() => new Set());
   const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
@@ -556,14 +562,18 @@ export default function RoomPage() {
               const asker = msg.question.is_anonymous
                 ? 'Anonymous student'
                 : msg.question.author_display || 'A member';
+              const myName = s.me?.display_name?.trim().toLowerCase();
+              const taggedMe = Boolean(
+                myName && msg.question.body?.toLowerCase().includes(`@${myName}`)
+              );
               pushToast(
                 {
                   kind: 'question',
-                  title: `New question from ${asker}`,
+                  title: taggedMe ? `${asker} tagged you in Comments` : `New comment from ${asker}`,
                   body: msg.question.body,
                   actionTab: 'qa',
                 },
-                s.me?.role === 'creator' ? 'high' : 'normal'
+                taggedMe || s.me?.role === 'creator' ? 'high' : 'normal'
               );
             }
             break;
@@ -578,10 +588,36 @@ export default function RoomPage() {
                 setUnreadQaCount((c) => c + 1);
               }
               const parentQ = s.questions.find((q) => q.id === msg.reply.question_id);
+              const parentR = msg.reply.parent_reply_id
+                ? s.replies.find((r) => r.id === msg.reply.parent_reply_id)
+                : undefined;
               const replier = msg.reply.is_anonymous
                 ? 'Anonymous'
                 : msg.reply.author_display || 'A member';
-              if (parentQ?.isMine) {
+              const myName = s.me?.display_name?.trim().toLowerCase();
+              const taggedMe = Boolean(
+                myName && msg.reply.body?.toLowerCase().includes(`@${myName}`)
+              );
+              const repliedToMyReply = Boolean(
+                s.me?.id && parentR?.author_id && parentR.author_id === s.me.id
+              );
+              if (taggedMe || repliedToMyReply || parentQ?.isMine) {
+                pushToast(
+                  {
+                    kind: 'reply',
+                    title: taggedMe
+                      ? `${replier} tagged you in a reply`
+                      : repliedToMyReply
+                      ? `${replier} replied to your comment`
+                      : `${replier} replied to your thread`,
+                    body: msg.reply.body,
+                    actionTab: 'qa',
+                  },
+                  'high'
+                );
+                break;
+              }
+              if (false) {
                 pushToast(
                   {
                     kind: 'reply_mine',
@@ -700,6 +736,7 @@ export default function RoomPage() {
         map[n.id] = n.text;
       }
       setPrivateNotesMap(map);
+      setPrivateNoteRecords(notes.sort((a, b) => b.updatedAt - a.updatedAt));
     });
     void navigator.storage?.persist?.().catch(() => {});
     return () => {
@@ -1038,26 +1075,75 @@ export default function RoomPage() {
     store.setBannerNotice(`Bookmarked ${activeDoc.title} (Page ${store.activePage}) to My Notes.`);
   };
 
-  const noteKey = `${roomId}:${activeDoc.id}:${store.activePage}`;
+  const noteKey = editingNoteId ?? `${roomId}:${activeDoc.id}:${store.activePage}`;
 
   useEffect(() => {
-    setMyNoteText(privateNotesMap[noteKey] ?? '');
-  }, [noteKey, privateNotesMap]);
+    const existing = privateNoteRecords.find((n) => n.id === noteKey);
+    if (existing) {
+      setMyNoteText(existing.text);
+      setNoteLinkedDocIds(
+        existing.linkedDocIds && existing.linkedDocIds.length > 0
+          ? existing.linkedDocIds
+          : [existing.docId]
+      );
+    } else {
+      setMyNoteText(privateNotesMap[noteKey] ?? '');
+      setNoteLinkedDocIds([activeDoc.id]);
+    }
+  }, [noteKey, activeDoc.id]);
 
-  const handleSaveNote = async (text: string) => {
-    setMyNoteText(text);
-    setPrivateNotesMap((prev) => ({ ...prev, [noteKey]: text }));
-    setNoteStatus('Saving...');
-    await savePrivateNote({
+  const persistPrivateNoteRecord = async (text: string, linkedIds: string[]) => {
+    const cleanLinks = linkedIds.length > 0 ? linkedIds : [activeDoc.id];
+    const record: PrivateNoteRecord = {
       id: noteKey,
       roomId,
-      docId: activeDoc.id,
+      docId: cleanLinks[0],
+      linkedDocIds: cleanLinks,
       page: store.activePage,
       text,
       strokesJson: '[]',
       updatedAt: Date.now(),
+    };
+    setMyNoteText(text);
+    setNoteLinkedDocIds(cleanLinks);
+    setPrivateNotesMap((prev) => ({ ...prev, [noteKey]: text }));
+    setPrivateNoteRecords((prev) => {
+      const filtered = prev.filter((n) => n.id !== noteKey);
+      return text.trim() ? [record, ...filtered] : filtered;
     });
+    setNoteStatus('Saving...');
+    await savePrivateNote(record);
     setNoteStatus('Saved on this device');
+  };
+
+  const handleSaveNote = async (text: string) => {
+    await persistPrivateNoteRecord(text, noteLinkedDocIds);
+  };
+
+  const handleToggleNoteDoc = (docId: string) => {
+    const next = noteLinkedDocIds.includes(docId)
+      ? noteLinkedDocIds.length > 1
+        ? noteLinkedDocIds.filter((id) => id !== docId)
+        : noteLinkedDocIds
+      : [...noteLinkedDocIds, docId];
+    setNoteLinkedDocIds(next);
+    if (myNoteText.trim()) {
+      void persistPrivateNoteRecord(myNoteText, next);
+    }
+  };
+
+  const handleDeletePrivateNote = async (id: string) => {
+    await deletePrivateNote(id);
+    setPrivateNoteRecords((prev) => prev.filter((n) => n.id !== id));
+    setPrivateNotesMap((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (editingNoteId === id || noteKey === id) {
+      setEditingNoteId(null);
+      setMyNoteText('');
+    }
   };
 
   const handleSaveAsFlashcard = async (cardKey: string, front: string, back: string) => {
@@ -2761,7 +2847,7 @@ export default function RoomPage() {
                 >
                   <span className="inline-flex items-center gap-2">
                     <HelpCircle className="h-4 w-4 text-[#2563EB]" />
-                    Ask Question
+                    Comments
                   </span>
                   {unreadQaCount > 0 && (
                     <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
@@ -2865,7 +2951,7 @@ export default function RoomPage() {
                     onClick={() => setDrawerTab('qa')}
                     className={`flex-1 py-2.5 ${drawerTab === 'qa' ? 'border-b-2 border-[#2563EB] text-[#2563EB]' : 'text-[#52525B]'}`}
                   >
-                    <MessageSquare className="mr-1 inline h-3.5 w-3.5" /> Q&amp;A ({store.questions.length})
+                    <MessageSquare className="mr-1 inline h-3.5 w-3.5" /> Comments ({store.questions.length})
                   </button>
                   <button
                     onClick={() => setDrawerTab('notes')}
@@ -2905,265 +2991,75 @@ export default function RoomPage() {
                   }
                   onClosePoll={(pollId) => sendWs({ type: 'POLL_CLOSE', pollId })}
                 />
-                <div className="mb-2 flex gap-1 text-[11px] font-medium">
-                  {(['unanswered', 'supported', 'mine'] as const).map((f) => (
-                    <button
-                      key={f}
-                      onClick={() => setQaFilter(f)}
-                      className={`rounded px-2 py-1 ${qaFilter === f ? 'bg-[#18181B] text-white' : 'bg-[#F1EFEA] text-[#52525B]'}`}
-                    >
-                      {f === 'unanswered' ? 'Needs help' : f === 'supported' ? 'All' : 'My questions'}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex-1 space-y-2.5 overflow-y-auto pr-1">
-                  {filteredQuestions.map((q) => {
-                    const qReplies = store.replies.filter((r) => r.question_id === q.id);
-                    const flags = flagCounts[q.id] ?? 0;
-                    if (flags >= 3) {
-                      return (
-                        <div key={q.id} className="rounded-lg border border-[#E2DFD7] bg-[#F1EFEA] p-2.5 text-xs text-[#52525B]">
-                          Post collapsed by peer flags ({flags}).{' '}
-                          <button
-                            onClick={() => setFlagCounts((p) => ({ ...p, [q.id]: 0 }))}
-                            className="underline text-[#18181B]"
-                          >
-                            Reveal
-                          </button>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div key={q.id} className="rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold">
-                            {q.is_anonymous ? 'Anonymous' : q.author_display}
-                          </span>
-                          <div className="flex items-center gap-2 text-[#52525B]">
-                            <span>Page {q.page}</span>
-                            <button
-                              onClick={() => sendWs({ type: 'FLAG_QUESTION', questionId: q.id })}
-                              title="Flag spam"
-                              className="text-[10px] hover:text-[#B91C1C]"
-                            >
-                              Flag
-                            </button>
-                            {isCreator && (
-                              <button
-                                onClick={() =>
-                                  sendWs({ type: 'MUTE_QUESTION_AUTHOR', questionId: q.id })
-                                }
-                                title="Mute this author without unmasking identity"
-                                className="text-[10px] text-[#B91C1C] hover:underline"
-                              >
-                                Mute
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <p className="mt-1.5 text-sm text-[#18181B]">
-                          <RichMathText text={q.body} />
-                        </p>
-                        {q.attachment_r2_key && (
-                          <AttachmentPreview roomId={roomId} r2Key={q.attachment_r2_key} />
-                        )}
-
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          <button
-                            onClick={() => sendWs({ type: 'QUESTION_SUPPORT', questionId: q.id })}
-                            className="inline-flex items-center gap-1 rounded bg-white px-2 py-0.5 border border-[#E2DFD7]"
-                          >
-                            <ThumbsUp className="h-3 w-3" /> {q.supporter_count}
-                          </button>
-                          <button
-                            onClick={() => setReplyTarget(replyTarget === q.id ? null : q.id)}
-                            className="text-[#2563EB] font-medium"
-                          >
-                            Reply
-                          </button>
-                          <button
-                            onClick={() =>
-                              void handleSaveAsFlashcard(
-                                `qa:${q.id}`,
-                                q.body,
-                                qReplies.map((r) => `${r.author_display}: ${r.body}`).join('\n') ||
-                                  'Pending answer — review notes'
-                              )
-                            }
-                            title="Turn this Q&A into an offline FSRS flashcard"
-                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                              savedCardIds.has(`qa:${q.id}`)
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'text-[#52525B] hover:bg-white hover:text-[#18181B]'
-                            }`}
-                          >
-                            <BrainCircuit className="h-3 w-3" />
-                            {savedCardIds.has(`qa:${q.id}`) ? 'Card saved' : '+ Card'}
-                          </button>
-                          {q.isMine && q.resolution_status !== 'understood' && (
-                            <button
-                              onClick={() =>
-                                sendWs({
-                                  type: 'QUESTION_RESOLVE',
-                                  questionId: q.id,
-                                  status: 'understood',
-                                })
-                              }
-                              className="ml-auto inline-flex items-center gap-1 rounded bg-[#F0FDF4] px-2 py-0.5 font-medium text-[#15803D]"
-                            >
-                              <CheckCircle2 className="h-3 w-3" /> I understand now
-                            </button>
-                          )}
-                        </div>
-
-                        {qReplies.length > 0 && (
-                          <div className="mt-2 space-y-1.5 border-t border-[#E2DFD7] pt-2">
-                            {qReplies.map((r) => (
-                              <div key={r.id} className="text-[#52525B]">
-                                <p>
-                                  <strong className="text-[#18181B]">{r.author_display}:</strong>{' '}
-                                  <RichMathText text={r.body} />
-                                </p>
-                                {r.attachment_r2_key && (
-                                  <AttachmentPreview roomId={roomId} r2Key={r.attachment_r2_key} />
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {replyTarget === q.id && (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (!replyBody.trim() && !replyAttachmentKey) return;
-                              sendWs({
-                                type: 'QUESTION_REPLY',
-                                questionId: q.id,
-                                body: replyBody.trim() || 'Attached file',
-                                isAnonymous: false,
-                                attachmentR2Key: replyAttachmentKey,
-                              });
-                              setReplyBody('');
-                              setReplyAttachmentKey(null);
-                              setReplyTarget(null);
-                            }}
-                            className="mt-2 space-y-1.5"
-                          >
-                            {replyAttachmentKey && (
-                              <p className="text-[11px] text-[#15803D]">File attached to reply</p>
-                            )}
-                            <div className="flex gap-1">
-                              <input
-                                value={replyBody}
-                                onChange={(e) => setReplyBody(e.target.value)}
-                                placeholder="Write a reply..."
-                                className="flex-1 rounded border border-[#E2DFD7] bg-white px-2 py-1 text-xs"
-                              />
-                              <label className="cursor-pointer rounded border border-[#E2DFD7] bg-white px-2 py-1 text-[11px] font-medium hover:bg-[#F1EFEA]">
-                                + File
-                                <input
-                                  type="file"
-                                  className="hidden"
-                                  onChange={(e) => handleUploadAttachment(e, 'reply')}
-                                />
-                              </label>
-                              <button className="rounded bg-[#2563EB] px-2.5 py-1 text-white">Send</button>
-                            </div>
-                          </form>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <form onSubmit={handleAskQuestion} className="mt-3 border-t border-[#E2DFD7] pt-3 space-y-2">
-                  {pendingPin && (
-                    <p className="text-[11px] text-[#2563EB]">
-                      Pinned to diagram location ({Math.round(pendingPin.x * 100)}%, {Math.round(pendingPin.y * 100)}%)
-                    </p>
-                  )}
-                  {pendingVideoTs !== null && (
-                    <p className="text-[11px] text-[#2563EB]">
-                      Pinned to video timestamp ({Math.floor(pendingVideoTs / 60)}:{String(pendingVideoTs % 60).padStart(2, '0')})
-                    </p>
-                  )}
-                  {pendingAttachmentKey && (
-                    <p className="text-[11px] text-[#15803D]">File attachment ready</p>
-                  )}
-                  <textarea
-                    rows={2}
-                    value={questionBody}
-                    onChange={(e) => setQuestionBody(e.target.value)}
-                    placeholder="Ask anything immediately..."
-                    className="w-full rounded-md border border-[#E2DFD7] p-2 text-xs"
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <label className="flex items-center gap-1 text-xs text-[#52525B]">
-                        <input
-                          type="checkbox"
-                          checked={isAnonymous}
-                          onChange={(e) => setIsAnonymous(e.target.checked)}
-                        />
-                        Anonymous
-                      </label>
-                      <label className="cursor-pointer rounded border border-[#E2DFD7] px-2 py-0.5 text-[11px] font-medium hover:bg-[#F1EFEA]">
-                        + Any file
-                        <input
-                          type="file"
-                          className="hidden"
-                          onChange={(e) => handleUploadAttachment(e, 'question')}
-                        />
-                      </label>
-                      {myNoteText.trim() && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setQuestionBody((b) =>
-                              b ? `${b}\n\n[From My Notes]: ${myNoteText}` : myNoteText
-                            )
-                          }
-                          className="rounded border border-[#E2DFD7] px-2 py-0.5 text-[11px] font-medium hover:bg-[#F1EFEA]"
-                        >
-                          + My Notes
-                        </button>
-                      )}
-                    </div>
-                    <button
-                      type="submit"
-                      className="rounded-md bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white"
-                    >
-                      Post question
-                    </button>
-                  </div>
-                </form>
+                <CommentsPanel
+                  roomId={roomId}
+                  questions={filteredQuestions}
+                  replies={store.replies}
+                  participants={store.participants}
+                  documents={store.documents}
+                  isCreator={isCreator}
+                  darkMode={isDarkUi}
+                  qaFilter={qaFilter}
+                  onChangeFilter={setQaFilter}
+                  flagCounts={flagCounts}
+                  onResetFlags={(qId) => setFlagCounts((p) => ({ ...p, [qId]: 0 }))}
+                  savedCardIds={savedCardIds}
+                  onSaveAsFlashcard={(k, f, b) => void handleSaveAsFlashcard(k, f, b)}
+                  onSupport={(qId) => sendWs({ type: 'QUESTION_SUPPORT', questionId: qId })}
+                  onResolve={(qId) =>
+                    sendWs({ type: 'QUESTION_RESOLVE', questionId: qId, status: 'understood' })
+                  }
+                  onFlag={(qId) => sendWs({ type: 'FLAG_QUESTION', questionId: qId })}
+                  onMuteAuthor={(qId) =>
+                    sendWs({ type: 'MUTE_QUESTION_AUTHOR', questionId: qId })
+                  }
+                  onPostReply={({ questionId, parentReplyId, body, attachmentR2Key }) =>
+                    sendWs({
+                      type: 'QUESTION_REPLY',
+                      questionId,
+                      parentReplyId,
+                      body,
+                      isAnonymous: false,
+                      attachmentR2Key,
+                    })
+                  }
+                  replyAttachmentKey={replyAttachmentKey}
+                  onUploadReplyAttachment={(e) => handleUploadAttachment(e, 'reply')}
+                  onClearReplyAttachment={() => setReplyAttachmentKey(null)}
+                  questionBody={questionBody}
+                  onChangeQuestionBody={setQuestionBody}
+                  isAnonymous={isAnonymous}
+                  onChangeAnonymous={setIsAnonymous}
+                  pendingPin={pendingPin}
+                  pendingVideoTs={pendingVideoTs}
+                  pendingAttachmentKey={pendingAttachmentKey}
+                  onUploadQuestionAttachment={(e) => handleUploadAttachment(e, 'question')}
+                  onSubmitComment={handleAskQuestion}
+                  myNoteText={myNoteText}
+                />
               </div>
             )}
 
             {drawerTab === 'notes' && (
-              <div className="flex flex-1 flex-col p-3">
-                <div className="flex items-center justify-between text-xs text-[#52525B] mb-2">
-                  <span>Private to you ({activeDoc.title})</span>
+              <div className="flex flex-1 flex-col overflow-y-auto p-3">
+                <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#52525B]">
+                  <span className="font-semibold text-[#18181B]">Private Notes</span>
                   <div className="flex items-center gap-1.5">
                     <button
+                      type="button"
                       onClick={() => {
-                        const blob = new Blob([myNoteText], { type: 'text/markdown' });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = `my-notes-${activeDoc.title}.md`;
-                        a.click();
-                        URL.revokeObjectURL(url);
+                        setEditingNoteId(`note:${roomId}:${crypto.randomUUID()}`);
+                        setMyNoteText('');
+                        setNoteLinkedDocIds([activeDoc.id]);
                       }}
-                      className="rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#18181B] hover:bg-[#F1EFEA]"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#2563EB]/40 bg-[#EFF6FF] px-2 py-0.5 font-semibold text-[#2563EB] hover:bg-blue-100"
                     >
-                      Export .md
+                      <Plus className="h-3 w-3" /> New Note
                     </button>
                     <button
                       onClick={handleSaveBookmark}
-                      className="inline-flex items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#18181B] hover:bg-[#F1EFEA]"
+                      title="Save current page bookmark"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#18181B] hover:bg-[#F1EFEA]"
                     >
                       <Bookmark className="h-3 w-3" /> Bookmark
                     </button>
@@ -3177,25 +3073,129 @@ export default function RoomPage() {
                           )
                         }
                         title="Turn this note into an FSRS flashcard"
-                        className="inline-flex items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#2563EB] hover:bg-[#EFF6FF]"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#2563EB] hover:bg-[#EFF6FF]"
                       >
                         <BrainCircuit className="h-3 w-3" /> + Card
                       </button>
                     )}
                   </div>
                 </div>
+
+                {/* Multi-File Attachment Selector: Choose 1 or multiple room files for this Private Note */}
+                <div className="mb-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">
+                      Attach note to file(s) ({noteLinkedDocIds.length} selected)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allIds = store.documents.map((d) => d.id);
+                        setNoteLinkedDocIds(allIds);
+                        if (myNoteText.trim()) void persistPrivateNoteRecord(myNoteText, allIds);
+                      }}
+                      className="cursor-pointer text-[10px] font-semibold text-[#2563EB] hover:underline"
+                    >
+                      Select all
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {store.documents.map((d) => {
+                      const selected = noteLinkedDocIds.includes(d.id);
+                      const label = d.kind === 'whiteboard' ? 'Whiteboard' : d.title;
+                      return (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => handleToggleNoteDoc(d.id)}
+                          title={label}
+                          className={`inline-flex max-w-[140px] cursor-pointer items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                            selected
+                              ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                              : 'border-[#E2DFD7] bg-white text-[#52525B] hover:border-[#2563EB]/50'
+                          }`}
+                        >
+                          <span className="truncate">{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {isIosNonStandalone && (
                   <p className="mb-2 rounded bg-[#FFFBEB] px-2 py-1 text-[11px] text-[#B45309]">
-                    iOS Safari clears web notes after 7 inactive days—tap Export .md or install the app to keep forever.
+                    iOS Safari clears web notes after 7 inactive days—download your Study Pack or install the app to keep forever.
                   </p>
                 )}
-                <p className="mb-2 text-[11px] text-[#52525B]">{noteStatus}</p>
+                <div className="mb-1 flex items-center justify-between text-[10px] text-[#71717A]">
+                  <span>{noteStatus}</span>
+                  <span>Appears under linked file(s) in Download Pack</span>
+                </div>
                 <textarea
                   value={myNoteText}
-                  onChange={(e) => handleSaveNote(e.target.value)}
-                  placeholder="Write your own private notes for this page. Never shared unless you attach them to a question."
-                  className="min-h-[140px] flex-1 rounded-md border border-[#E2DFD7] bg-[#F8F7F4] p-3 text-sm"
+                  onChange={(e) => void handleSaveNote(e.target.value)}
+                  placeholder="Write your private notes for the selected file(s)... Automatically placed under each linked file when you Download Pack."
+                  className="min-h-[120px] rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2.5 text-xs leading-relaxed focus:border-[#2563EB] focus:bg-white focus:outline-none"
                 />
+
+                {/* Saved Multi-File Private Notes List */}
+                {privateNoteRecords.filter((n) => n.text.trim().length > 0).length > 0 && (
+                  <div className="mt-3 border-t border-[#E2DFD7] pt-2.5">
+                    <p className="mb-1.5 text-[11px] font-semibold text-[#18181B]">
+                      Saved Private Notes ({privateNoteRecords.filter((n) => n.text.trim().length > 0).length})
+                    </p>
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                      {privateNoteRecords
+                        .filter((n) => n.text.trim().length > 0)
+                        .map((n) => {
+                          const linkedIds =
+                            n.linkedDocIds && n.linkedDocIds.length > 0 ? n.linkedDocIds : [n.docId];
+                          const linkedTitles = linkedIds
+                            .map((id) => {
+                              const d = store.documents.find((x) => x.id === id);
+                              return d ? (d.kind === 'whiteboard' ? 'Whiteboard' : d.title) : id;
+                            })
+                            .join(', ');
+                          const isCurrent = n.id === noteKey;
+                          return (
+                            <div
+                              key={n.id}
+                              className={`flex items-start justify-between gap-1.5 rounded-lg border p-2 text-xs ${
+                                isCurrent
+                                  ? 'border-[#2563EB] bg-[#EFF6FF]/60'
+                                  : 'border-[#E2DFD7] bg-[#F8F7F4]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingNoteId(n.id);
+                                  setMyNoteText(n.text);
+                                  setNoteLinkedDocIds(linkedIds);
+                                }}
+                                className="min-w-0 flex-1 cursor-pointer text-left"
+                              >
+                                <p className="truncate text-[10px] font-semibold text-[#2563EB]">
+                                  {linkedTitles}
+                                </p>
+                                <p className="mt-0.5 line-clamp-2 text-[11px] text-[#18181B]">
+                                  {n.text}
+                                </p>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeletePrivateNote(n.id)}
+                                title="Delete note"
+                                className="cursor-pointer rounded p-0.5 text-[#71717A] hover:bg-red-50 hover:text-red-600"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Private Personal Files (100% local IndexedDB — never uploaded or visible to anyone else) */}
                 <div className="mt-3 border-t border-[#E2DFD7] pt-2.5">

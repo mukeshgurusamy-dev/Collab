@@ -1,16 +1,25 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Archive, Download, FileText, Lock } from 'lucide-react';
+import { Archive, BookOpen, Download, FileText, Lock, StickyNote } from 'lucide-react';
 import { api } from '../lib/api';
+import {
+  getBookmarksForRoom,
+  getPrivateNotesForRoom,
+  type BookmarkRecord,
+  type PrivateNoteRecord,
+} from '../lib/offline-db';
 import {
   buildAnnotatedNotesPdf,
   buildFullZipPackage,
+  buildReadableIndexHtml,
   type ExportSnapshot,
 } from '../engine/export-builder';
 
 export default function ExportPage() {
   const { roomId = '' } = useParams();
   const [snapshot, setSnapshot] = useState<ExportSnapshot | null>(null);
+  const [privateNotes, setPrivateNotes] = useState<PrivateNoteRecord[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -22,6 +31,10 @@ export default function ExportPage() {
       }
       setSnapshot((await res.json()) as ExportSnapshot);
     });
+    void getPrivateNotesForRoom(roomId).then((notes) =>
+      setPrivateNotes(notes.filter((n) => n.text.trim().length > 0))
+    );
+    void getBookmarksForRoom(roomId).then(setBookmarks);
   }, [roomId]);
 
   const triggerDownload = (blob: Blob, filename: string) => {
@@ -58,6 +71,15 @@ export default function ExportPage() {
     }
   };
 
+  const handleDownloadHtml = () => {
+    if (!snapshot) return;
+    const html = buildReadableIndexHtml(snapshot, privateNotes, bookmarks);
+    triggerDownload(
+      new Blob([html], { type: 'text/html;charset=utf-8' }),
+      `${snapshot.roomTitle}-study-sheet.html`
+    );
+  };
+
   return (
     <div className="min-h-screen bg-[#F8F7F4] p-3 sm:p-6 text-[#18181B]">
       <div className="mx-auto max-w-2xl 3xl:max-w-3xl rounded-xl border border-[#E2DFD7] bg-white p-4 sm:p-6">
@@ -77,34 +99,109 @@ export default function ExportPage() {
 
         {snapshot && (
           <div className="mt-6 space-y-4">
-            <div className="rounded-lg bg-[#F1EFEA] p-3.5 text-xs text-[#52525B]">
-              Snapshot captured at sequence <strong>#{snapshot.snapshotSeq}</strong>. Includes
-              readable <strong>00-START-HERE.html</strong>, annotated PDFs &amp; whiteboard,{' '}
-              {snapshot.documents.length} shared file(s)/images/videos,{' '}
-              {snapshot.recordingChunks.length} screen-share recording segment(s) with audio,{' '}
-              {snapshot.questions.length} Q&amp;A thread(s) with attachments, and your private My
-              Notes. <strong>Auto-expires after 72 hours</strong>—download now to keep forever.
+            {/* Pack Contents Overview */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3">
+                <p className="text-[11px] text-[#52525B]">Class Files</p>
+                <p className="font-display text-lg font-bold">{snapshot.documents.length}</p>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+                <p className="text-[11px] text-amber-800">Private Notes</p>
+                <p className="font-display text-lg font-bold text-amber-900">{privateNotes.length}</p>
+              </div>
+              <div className="rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3">
+                <p className="text-[11px] text-[#52525B]">Comments</p>
+                <p className="font-display text-lg font-bold">
+                  {snapshot.questions.length}
+                  <span className="ml-1 text-xs font-normal text-[#71717A]">
+                    ({snapshot.replies.length} replies)
+                  </span>
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3">
+                <p className="text-[11px] text-[#52525B]">Recordings</p>
+                <p className="font-display text-lg font-bold">{snapshot.recordingChunks.length}</p>
+              </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-lg bg-[#F1EFEA] p-3.5 text-xs text-[#52525B]">
+              Snapshot <strong>#{snapshot.snapshotSeq}</strong>. Every room file is paired with its{' '}
+              <strong>latest edited code/CSV</strong>, baked ink drawings,{' '}
+              <strong>your Private Notes placed right underneath each linked file</strong>, and
+              threaded Comments with Offline Self-Test Mode.{' '}
+              <strong>Auto-expires after 72 hours</strong> — download now to keep forever.
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-3">
               <button
                 onClick={() => handleDownloadZip(false)}
                 disabled={busy !== null}
-                className="flex items-center justify-center gap-2 rounded-md bg-[#2563EB] py-3 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-3 py-3 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
               >
-                <Archive className="h-4 w-4" />
-                {busy === 'zip' ? 'Packaging...' : 'Quick Study Pack ZIP (Mobile-Safe)'}
+                <Archive className="h-4 w-4 shrink-0" />
+                {busy === 'zip' ? 'Packaging...' : 'Full Study Pack ZIP'}
               </button>
 
               <button
                 onClick={handleDownloadPdf}
                 disabled={busy !== null}
-                className="flex items-center justify-center gap-2 rounded-md border border-[#E2DFD7] bg-white py-3 text-sm font-semibold hover:bg-[#F8F7F4]"
+                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E2DFD7] bg-white px-3 py-3 text-xs font-semibold hover:bg-[#F8F7F4] disabled:opacity-50"
               >
-                <FileText className="h-4 w-4 text-[#2563EB]" />
-                {busy === 'pdf' ? 'Building PDF...' : 'Annotated PDF + Q&A Only'}
+                <FileText className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                {busy === 'pdf' ? 'Building PDF...' : 'Annotated PDF + Notes'}
+              </button>
+
+              <button
+                onClick={handleDownloadHtml}
+                disabled={busy !== null}
+                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E2DFD7] bg-white px-3 py-3 text-xs font-semibold hover:bg-[#F8F7F4] disabled:opacity-50"
+              >
+                <BookOpen className="h-4 w-4 shrink-0 text-emerald-600" />
+                Offline Study Sheet
               </button>
             </div>
+
+            {/* Per-File Private Notes Mapping Preview */}
+            {snapshot.documents.length > 0 && (
+              <div className="rounded-lg border border-[#E2DFD7] p-3.5">
+                <p className="mb-2 text-xs font-semibold text-[#18181B]">
+                  Files &amp; Attached Private Notes in Your Pack
+                </p>
+                <div className="space-y-1.5">
+                  {snapshot.documents.map((doc) => {
+                    const count = privateNotes.filter((n) => {
+                      const links =
+                        n.linkedDocIds && n.linkedDocIds.length > 0 ? n.linkedDocIds : [n.docId];
+                      return links.includes(doc.id);
+                    }).length;
+                    const edited = Boolean(snapshot.docEdits?.[doc.id]);
+                    return (
+                      <div
+                        key={doc.id}
+                        className="flex items-center justify-between gap-2 rounded-md bg-[#F8F7F4] px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="truncate font-medium">
+                          {doc.kind === 'whiteboard' ? 'Shared Whiteboard' : doc.title}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {edited && (
+                            <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB]">
+                              Edited
+                            </span>
+                          )}
+                          {count > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                              <StickyNote className="h-2.5 w-2.5" />
+                              {count} {count === 1 ? 'note' : 'notes'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {(snapshot.recordingChunks.length > 0 ||
               snapshot.documents.some((d) => d.kind === 'video' && d.r2_key)) && (

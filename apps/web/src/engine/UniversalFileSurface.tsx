@@ -365,7 +365,7 @@ export default function UniversalFileSurface({
   const [pdfPage, setPdfPage] = useState<number>(pageNumber);
   const [pdfTotalPages, setPdfTotalPages] = useState<number>(1);
 
-  const scrollBindKey = `${url}-${kind}-${loading}-${isEditing}-${remoteIsEditing}-${showWebPreview}-${renderMarkdown}-${zoom}`;
+  const scrollBindKey = `${url}-${kind}-${loading}-${isEditing}-${remoteIsEditing}-${showWebPreview}-${renderMarkdown}-${isDirty}-${textContent.length}-${tableRows.length}-${zoom}`;
   const shouldSendScroll = syncScrollSend ?? isCreator;
   const shouldReceiveScroll = syncScrollReceive ?? followPresenter;
   useSmoothScrollSync({
@@ -967,7 +967,7 @@ export default function UniversalFileSurface({
   return (
     <div
       style={Math.abs(zoom - 1) > 0.01 ? ({ zoom } as React.CSSProperties) : undefined}
-      className={`flex h-full min-h-[420px] flex-col ${
+      className={`flex h-full min-h-0 flex-1 flex-col ${
         darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
       }`}
     >
@@ -1337,7 +1337,7 @@ export default function UniversalFileSurface({
             className="min-h-[480px] w-full flex-1 resize-none border-0 bg-white p-4 text-sm leading-relaxed text-[#18181B] focus:outline-none"
           />
         ) : isDirty ? (
-          <div className="min-h-[480px] flex-1 overflow-auto whitespace-pre-wrap bg-white p-5 text-sm leading-relaxed text-[#18181B]">
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap bg-white p-5 text-sm leading-relaxed text-[#18181B]">
             {textContent}
           </div>
         ) : (
@@ -1350,7 +1350,7 @@ export default function UniversalFileSurface({
           />
         )
       ) : kind === 'xlsx' || kind === 'csv' ? (
-        <div ref={scrollRef} className="relative flex-1 overflow-auto">
+        <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto">
           <div className="relative inline-block min-w-[880px]">
           {tableRows.length === 0 ? (
             <p className="p-6 text-center text-xs text-[#52525B]">Empty spreadsheet.</p>
@@ -1424,7 +1424,7 @@ export default function UniversalFileSurface({
           return (
             <div
               ref={scrollRef}
-              className={`relative flex-1 overflow-auto ${
+              className={`relative min-h-0 flex-1 overflow-auto ${
                 darkMode ? 'bg-[#141417]' : 'bg-[#FAFAFA]'
               }`}
             >
@@ -1510,7 +1510,7 @@ export default function UniversalFileSurface({
           className="min-h-[480px] w-full flex-1 border-0 bg-white"
         />
       ) : kind === 'mermaid' && !remoteIsEditing ? (
-        <div ref={scrollRef} className="relative flex flex-1 flex-col items-center justify-center overflow-auto bg-white p-6">
+        <div ref={scrollRef} className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-white p-6">
           <div className="relative flex min-h-full min-w-full flex-col items-center justify-center">
           {mermaidError ? (
             <div className="max-w-md rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
@@ -1538,7 +1538,7 @@ export default function UniversalFileSurface({
       ) : isMarkdown && renderMarkdown && !remoteIsEditing ? (
         <div
           ref={scrollRef}
-          className={`relative flex-1 overflow-auto ${
+          className={`relative min-h-0 flex-1 overflow-auto ${
             darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
           }`}
         >
@@ -1598,7 +1598,7 @@ export default function UniversalFileSurface({
           return (
             <div
               ref={scrollRef}
-              className={`relative flex-1 overflow-auto font-mono text-xs leading-6 ${
+              className={`relative min-h-0 flex-1 overflow-auto font-mono text-xs leading-6 ${
                 darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
               }`}
             >

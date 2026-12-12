@@ -138,6 +138,7 @@ function PanelBodyScrollContainer({
   syncedScroll,
   onPresenterScroll,
   onWheelZoom,
+  delegateInnerScroll = false,
   children,
 }: {
   panelId: string;
@@ -155,6 +156,7 @@ function PanelBodyScrollContainer({
     zoom?: number
   ) => void;
   onWheelZoom?: (delta: number) => void;
+  delegateInnerScroll?: boolean;
   children: React.ReactNode;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -163,13 +165,17 @@ function PanelBodyScrollContainer({
 
   useSmoothScrollSync({
     containerRef: bodyRef,
-    isCreator,
-    followPresenter,
-    syncedScroll: syncedScroll && syncedScroll.docId === docId ? syncedScroll : undefined,
-    onSendScroll: onPresenterScroll
-      ? (ratioY, ratioX) => onPresenterScroll(panelId, docId, ratioY, ratioX, zoomRef.current)
-      : undefined,
-    bindKey: `${docId}-${zoom}`,
+    isCreator: delegateInnerScroll ? false : isCreator,
+    followPresenter: delegateInnerScroll ? false : followPresenter,
+    syncedScroll:
+      !delegateInnerScroll && syncedScroll && syncedScroll.docId === docId
+        ? syncedScroll
+        : undefined,
+    onSendScroll:
+      !delegateInnerScroll && onPresenterScroll
+        ? (ratioY, ratioX) => onPresenterScroll(panelId, docId, ratioY, ratioX, zoomRef.current)
+        : undefined,
+    bindKey: `${docId}-${zoom}-${delegateInnerScroll}`,
   });
 
   return (
@@ -181,7 +187,9 @@ function PanelBodyScrollContainer({
           onWheelZoom(e.deltaY < 0 ? 0.15 : -0.15);
         }
       }}
-      className={`relative min-h-0 flex-1 overflow-auto ${darkMode ? 'bg-[#141417]' : 'bg-white'}`}
+      className={`relative min-h-0 flex-1 ${
+        delegateInnerScroll ? 'flex flex-col overflow-hidden' : 'overflow-auto'
+      } ${darkMode ? 'bg-[#141417]' : 'bg-white'}`}
     >
       {children}
     </div>
@@ -744,6 +752,7 @@ export default function PanelGrid({
               darkMode={isDark}
               isCreator={isScrollLeader}
               followPresenter={shouldFollowScroll}
+              delegateInnerScroll={doc.kind === 'other' && Boolean(doc.r2_key)}
               syncedScroll={presenterScrolls[panel.panelId]}
               onPresenterScroll={isScrollLeader ? onPresenterScroll : undefined}
               onWheelZoom={

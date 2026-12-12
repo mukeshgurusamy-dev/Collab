@@ -57,6 +57,8 @@ export class RoomDO extends DurableObject<Env> {
     { docId: string; scrollRatioY: number; scrollRatioX: number; zoom?: number; updatedAt: number }
   > = {};
   private lastScrollPersistAt = 0;
+  private docEditsMap: Record<string, Record<string, unknown>> = {};
+  private lastDocEditPersistAt = new Map<string, number>();
 
   private invalidateParticipantsCache() {
     this.participantCache.clear();
@@ -119,6 +121,17 @@ export class RoomDO extends DurableObject<Env> {
       Object.entries(heatObj).map(([k, arr]) => [k, new Set(arr)])
     );
     this.docCollabMap = this.loadJsonMeta('state:docCollab', {});
+    const editRows = this.sql
+      .exec<{ key: string; value: string }>("SELECT key, value FROM room_meta WHERE key LIKE 'doc_edit:%'")
+      .toArray();
+    this.docEditsMap = {};
+    for (const row of editRows) {
+      try {
+        this.docEditsMap[row.key.slice('doc_edit:'.length)] = JSON.parse(row.value);
+      } catch {
+        // ignore malformed entry
+      }
+    }
   }
 
   private getDocCollab(docId: string) {
@@ -642,21 +655,8 @@ export class RoomDO extends DurableObject<Env> {
 
     const layoutRaw = this.getMeta('layout');
     const presenterRaw = this.getMeta('presenterDoc');
-    const presenterScrollsRaw = this.getMeta('state:presenterScrolls');
     const screenShareRaw = this.getMeta('screenShare');
     const timerRaw = this.getMeta('state:timer');
-    const editRows = this.sql
-      .exec<{ key: string; value: string }>("SELECT key, value FROM room_meta WHERE key LIKE 'doc_edit:%'")
-      .toArray();
-    const docEdits: Record<string, unknown> = {};
-    for (const row of editRows) {
-      try {
-        docEdits[row.key.slice('doc_edit:'.length)] = JSON.parse(row.value);
-      } catch {
-        // ignore malformed entry
-      }
-    }
-
     const isCreatorViewer = viewerId === this.getMeta('creatorId');
 
     return {
@@ -667,12 +667,12 @@ export class RoomDO extends DurableObject<Env> {
       me: participants.find((p) => p.id === viewerId) ?? null,
       participants,
       documents,
-      docEdits,
+      docEdits: this.docEditsMap,
       docCollab: this.docCollabMap,
       layout: layoutRaw ? JSON.parse(layoutRaw) : { panelCount: 1, panels: [] },
       boardTemplate: this.getMeta('state:boardTemplate') ?? 'blank',
       presenter: presenterRaw ? JSON.parse(presenterRaw) : null,
-      presenterScrolls: presenterScrollsRaw ? JSON.parse(presenterScrollsRaw) : {},
+      presenterScrolls: this.presenterScrollsMap,
       screenShare: screenShareRaw ? JSON.parse(screenShareRaw) : { active: false },
       timer: timerRaw
         ? JSON.parse(timerRaw)
@@ -1209,13 +1209,8 @@ export class RoomDO extends DurableObject<Env> {
         if (!this.acquireOrCheckTurn(msg.docId, sender.id, attachment.displayName)) {
           return;
         }
-        let prevEdit: Record<string, unknown> = {};
-        try {
-          const prevRaw = this.getMeta(`doc_edit:${msg.docId}`);
-          if (prevRaw) prevEdit = JSON.parse(prevRaw);
-        } catch {
-          // ignore
-        }
+        const now = Date.now();
+        const prevEdit = this.docEditsMap[msg.docId] ?? {};
         const editPayload: Record<string, unknown> = {
           ...prevEdit,
           isTable: msg.isTable,
@@ -1228,9 +1223,10 @@ export class RoomDO extends DurableObject<Env> {
           ...(msg.stdinText !== undefined ? { stdinText: msg.stdinText } : {}),
           ...(msg.isRunning !== undefined ? { isRunning: msg.isRunning } : {}),
           ...(msg.runResult !== undefined ? { runResult: msg.runResult } : {}),
-          updatedAt: Date.now(),
+          updatedAt: now,
         };
-        this.setMeta(`doc_edit:${msg.docId}`, JSON.stringify(editPayload));
+        this.docEditsMap[msg.docId] = editPayload;
+        // Broadcast IMMEDIATELY FIRST (0ms hot-path relay, zero SQLite SELECT/JSON.parse blocking!)
         this.broadcastAdmitted(
           {
             type: 'DOC_CONTENT_UPDATED',
@@ -1239,6 +1235,16 @@ export class RoomDO extends DurableObject<Env> {
           },
           sender.id
         );
+        // Persist lazily (every 450ms or immediately on run results/edit-toggle) so continuous concurrent typing never stalls
+        const lastSaved = this.lastDocEditPersistAt.get(msg.docId) ?? 0;
+        const isMilestone =
+          msg.runResult !== undefined ||
+          msg.isRunning !== undefined ||
+          msg.isEditing === false;
+        if (isMilestone || now - lastSaved >= 450) {
+          this.lastDocEditPersistAt.set(msg.docId, now);
+          this.setMeta(`doc_edit:${msg.docId}`, JSON.stringify(editPayload));
+        }
         break;
       }
       case 'PRESENTER_NAVIGATE': {

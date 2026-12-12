@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -22,6 +22,7 @@ import ImageSurface from '../engine/ImageSurface';
 import { extractTextFromImageUrl } from '../engine/ocr-helper';
 import PdfSurface from '../engine/PdfSurface';
 import UniversalFileSurface, { type SyncedFileEditPayload } from '../engine/UniversalFileSurface';
+import { getEphemeralDocEdit, subscribeEphemeralDocEdit } from '../engine/live-presence';
 import { useSmoothScrollSync } from '../hooks/useSmoothScrollSync';
 import {
   useRoomStore,
@@ -198,7 +199,7 @@ function PanelBodyScrollContainer({
   );
 }
 
-export default function PanelGrid({
+function PanelGrid({
   roomId,
   panelCount,
   panels,
@@ -237,6 +238,20 @@ export default function PanelGrid({
   const [openMenuPanelId, setOpenMenuPanelId] = useState<string | null>(null);
   const [ocrProgressMap, setOcrProgressMap] = useState<Record<string, number>>({});
   const [ocrResults, setOcrResults] = useState<Record<string, string>>({});
+  const [, setImageOcrTick] = useState(0);
+
+  useEffect(() => {
+    const unsubs: Array<() => void> = [];
+    for (const p of panels.slice(0, panelCount)) {
+      const d = documents.find((x) => x.id === p.docId);
+      if (d?.kind === 'image') {
+        unsubs.push(subscribeEphemeralDocEdit(d.id, () => setImageOcrTick((t) => t + 1)));
+      }
+    }
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [panels, panelCount, documents]);
 
   const runPanelOcr = async (docId: string, r2Key: string) => {
     if (ocrProgressMap[docId] !== undefined) return;
@@ -311,7 +326,10 @@ export default function PanelGrid({
         // Editors can always draft privately (even while following or while someone else holds the live turn);
         // direct live broadcast respects the turn-taking lock when "One After Another" is active.
         const canLiveEditOnPanel = canEdit && (Boolean(draftMode) || !isBlockedByOtherTurn);
-        const effectiveDocEdit = stagedDocEdits[doc.id] ?? docEdits[doc.id];
+        const effectiveDocEdit =
+          stagedDocEdits[doc.id] ??
+          (getEphemeralDocEdit(doc.id) as DocContentEdit | undefined) ??
+          docEdits[doc.id];
         // Scroll sync rules:
         // - "At a Time" (concurrent): NO scroll sync so simultaneous editors aren't yanked around.
         // - "One After Another" (turn_taking): active turn holder (or creator when idle) drives scroll sync!
@@ -817,13 +835,14 @@ export default function PanelGrid({
                         }
                         scrollPanelId={`${panel.panelId}:inner`}
                         docId={doc.id}
+                        myParticipantId={myParticipantId}
                         onSendScroll={
                           isScrollLeader && onPresenterScroll
                             ? (ratioY, ratioX) =>
                                 onPresenterScroll(`${panel.panelId}:inner`, doc.id, ratioY, ratioX, effectiveZoom)
                             : undefined
                         }
-                        syncedEdit={effectiveDocEdit}
+                        syncedEdit={stagedDocEdits[doc.id]}
                         onSyncEdit={
                           canLiveEditOnPanel && onSyncDocEdit
                             ? (edit) => onSyncDocEdit(doc.id, edit)
@@ -931,3 +950,5 @@ export default function PanelGrid({
     </div>
   );
 }
+
+export default memo(PanelGrid);

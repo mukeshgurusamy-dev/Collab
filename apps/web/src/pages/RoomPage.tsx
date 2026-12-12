@@ -61,6 +61,8 @@ import {
   clearEphemeralLiveDraw,
   resetEphemeralPresence,
   upsertEphemeralCursor,
+  upsertEphemeralDocEdit,
+  upsertEphemeralLineFocus,
   upsertEphemeralLiveDraw,
   upsertEphemeralScroll,
 } from '../engine/live-presence';
@@ -271,6 +273,13 @@ export default function RoomPage() {
               wasDisconnectedRef.current = false;
             }
             s.hydrateRoomState(msg.state);
+            if (msg.state.docEdits && typeof msg.state.docEdits === 'object') {
+              for (const [did, ed] of Object.entries(msg.state.docEdits)) {
+                if (ed && typeof ed === 'object') {
+                  upsertEphemeralDocEdit(did, ed as Record<string, any>, false);
+                }
+              }
+            }
             if (msg.state.presenterScrolls && typeof msg.state.presenterScrolls === 'object') {
               for (const [pid, sc] of Object.entries(msg.state.presenterScrolls)) {
                 if (sc && typeof sc === 'object') {
@@ -414,7 +423,8 @@ export default function RoomPage() {
             break;
           }
           case 'DOC_CONTENT_UPDATED': {
-            s.setDocEdit(msg.docId, msg.edit);
+            // Route straight through per-doc ephemeral bus (0 RoomPage re-renders while typing!)
+            upsertEphemeralDocEdit(msg.docId, msg.edit, false);
             break;
           }
           case 'DOC_COLLAB_UPDATED': {
@@ -422,7 +432,8 @@ export default function RoomPage() {
             break;
           }
           case 'LINE_FOCUS_BROADCAST': {
-            s.setLinePresence({
+            // Route straight through per-doc ephemeral bus (0 RoomPage re-renders on line moves!)
+            upsertEphemeralLineFocus({
               participantId: msg.participantId,
               displayName: msg.displayName,
               role: msg.role ?? 'editor',
@@ -1441,6 +1452,7 @@ export default function RoomPage() {
     }
     for (const [docId, edit] of Object.entries(docEdits)) {
       const { updatedAt: _u, ...syncPayload } = edit;
+      upsertEphemeralDocEdit(docId, edit, false);
       sendWs({
         type: 'DOC_CONTENT_SYNC',
         docId,
@@ -2595,7 +2607,7 @@ export default function RoomPage() {
                 onLineFocus={(docId, line) => {
                   const me = useRoomStore.getState().me;
                   if (me) {
-                    store.setLinePresence({
+                    upsertEphemeralLineFocus({
                       participantId: me.id,
                       displayName: me.display_name,
                       role: me.role,
@@ -2620,7 +2632,7 @@ export default function RoomPage() {
                     });
                     return;
                   }
-                  store.setDocEdit(docId, { ...edit, updatedAt: Date.now() });
+                  upsertEphemeralDocEdit(docId, { ...edit, updatedAt: Date.now() }, true);
                   sendWs({ type: 'DOC_CONTENT_SYNC', docId, ...edit });
                 }}
                 onPresenterScroll={(panelId, docId, scrollRatioY, scrollRatioX, zoom) => {

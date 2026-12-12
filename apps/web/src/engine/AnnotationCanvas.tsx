@@ -103,12 +103,24 @@ export default function AnnotationCanvas({
   } | null>(null);
   const textEditorRef = useRef(textEditor);
   textEditorRef.current = textEditor;
+  const stageSizeRef = useRef({ width: 0, height: 0 });
+  const wasActiveCanvasDirtyRef = useRef(false);
 
-  // Keep static & active canvases 1:1 pixel-exact whenever container resizes (e.g. image/PDF load)
+  // Keep static & active canvases 1:1 pixel-exact whenever container resizes (e.g. image/PDF/code load)
+  // and cache dimensions in stageSizeRef so rAF NEVER forces synchronous getBoundingClientRect() reflows during scrolling!
   useEffect(() => {
     const container = containerRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
+    const initialRect = container.getBoundingClientRect();
+    stageSizeRef.current = { width: initialRect.width, height: initialRect.height };
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        stageSizeRef.current = {
+          width: entry.contentRect.width || container.clientWidth,
+          height: entry.contentRect.height || container.clientHeight,
+        };
+      }
       setSizeVersion((v) => v + 1);
     });
     ro.observe(container);
@@ -168,8 +180,12 @@ export default function AnnotationCanvas({
     const container = containerRef.current;
     if (!canvas || !container) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = container.getBoundingClientRect();
+    stageSizeRef.current = { width: rect.width, height: rect.height };
+    // Cap backing GPU texture dimension at 8192px so tall 500-line code files stay 100% GPU-accelerated (never falling back to slow 300MB CPU software canvas!)
+    const maxDim = Math.max(1, rect.width, rect.height);
+    const dpr = Math.min(rawDpr, 8192 / maxDim);
     canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     canvas.height = Math.max(1, Math.floor(rect.height * dpr));
 
@@ -302,26 +318,57 @@ export default function AnnotationCanvas({
 
     let rafId = 0;
     const drawActiveFrame = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const r = container.getBoundingClientRect();
-      const targetW = Math.max(1, Math.floor(r.width * dpr));
-      const targetH = Math.max(1, Math.floor(r.height * dpr));
+      const nowMs = Date.now();
+      let hasRemoteActive = false;
+      for (const draw of getEphemeralLiveDraws()) {
+        if (
+          draw.docId === docId &&
+          draw.docVersion === docVersion &&
+          draw.page === page &&
+          nowMs - draw.updatedAt <= 4000
+        ) {
+          hasRemoteActive = true;
+          break;
+        }
+      }
+      const hasLocalActive = isDrawingRef.current || Boolean(draggingOpRef.current);
+
+      // Zero-CPU / Zero-GPU fast path when idle (e.g. while scrolling, reading, or typing code!):
+      // Never call getBoundingClientRect() or clearRect() 120 times/sec when nothing is actively drawing!
+      if (!hasLocalActive && !hasRemoteActive) {
+        if (wasActiveCanvasDirtyRef.current) {
+          const rw = stageSizeRef.current.width || container.clientWidth;
+          const rh = stageSizeRef.current.height || container.clientHeight;
+          ctx.clearRect(0, 0, rw + 2, rh + 2);
+          wasActiveCanvasDirtyRef.current = false;
+        }
+        rafId = requestAnimationFrame(drawActiveFrame);
+        return;
+      }
+
+      wasActiveCanvasDirtyRef.current = true;
+      const rw = stageSizeRef.current.width || container.clientWidth;
+      const rh = stageSizeRef.current.height || container.clientHeight;
+      const r = { width: rw, height: rh };
+      const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(rawDpr, 8192 / Math.max(1, rw, rh));
+      const targetW = Math.max(1, Math.floor(rw * dpr));
+      const targetH = Math.max(1, Math.floor(rh * dpr));
       if (active.width !== targetW || active.height !== targetH) {
         active.width = targetW;
         active.height = targetH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, r.width, r.height);
+      ctx.clearRect(0, 0, rw, rh);
 
       const { color, strokeSize, tool, boardTheme: curBoardTheme } = useRoomStore.getState();
       const liveDark = curBoardTheme === 'dark';
       const adaptLive = (c: string) =>
         liveDark && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
-      const liveScale = Math.max(0.35, r.width / 900);
+      const liveScale = Math.max(0.35, rw / 900);
       const liveColor = adaptLive(color);
 
       // Render peers' live in-progress drawings smoothly (zero React re-renders!)
-      const nowMs = Date.now();
       for (const draw of getEphemeralLiveDraws()) {
         if (
           draw.docId !== docId ||

@@ -27,6 +27,21 @@ export interface EphemeralScroll {
   updatedAt: number;
 }
 
+export interface EphemeralLineFocus {
+  participantId: string;
+  displayName: string;
+  role: 'creator' | 'editor' | 'viewer';
+  docId: string;
+  line: number;
+  updatedAt: number;
+}
+
+export interface EphemeralDocEditEvent {
+  docId: string;
+  edit: Record<string, any>;
+  fromSelf: boolean;
+}
+
 const cursorsMap = new Map<string, EphemeralCursor>();
 const cursorListListeners = new Set<() => void>();
 
@@ -35,6 +50,12 @@ const movingOpListeners = new Set<() => void>();
 
 const scrollMap = new Map<string, EphemeralScroll>();
 const scrollListeners = new Map<string, Set<(scroll: EphemeralScroll) => void>>();
+
+const lineFocusMap = new Map<string, EphemeralLineFocus>();
+const lineFocusListeners = new Map<string, Set<() => void>>();
+
+const docEditsBusMap = new Map<string, Record<string, any>>();
+const docEditsBusListeners = new Map<string, Set<(ev: EphemeralDocEditEvent) => void>>();
 
 function notifyCursorList() {
   for (const fn of cursorListListeners) fn();
@@ -156,10 +177,98 @@ export function subscribeEphemeralScroll(
   };
 }
 
+export function upsertEphemeralLineFocus(entry: EphemeralLineFocus): void {
+  const prev = lineFocusMap.get(entry.participantId);
+  if (!entry.docId || entry.line <= 0) {
+    if (!prev) return;
+    lineFocusMap.delete(entry.participantId);
+    const prevListeners = lineFocusListeners.get(prev.docId);
+    if (prevListeners) {
+      for (const fn of prevListeners) fn();
+    }
+    return;
+  }
+  if (prev && prev.docId === entry.docId && prev.line === entry.line) {
+    return;
+  }
+  lineFocusMap.set(entry.participantId, entry);
+  if (prev && prev.docId !== entry.docId) {
+    const oldListeners = lineFocusListeners.get(prev.docId);
+    if (oldListeners) {
+      for (const fn of oldListeners) fn();
+    }
+  }
+  const nextListeners = lineFocusListeners.get(entry.docId);
+  if (nextListeners) {
+    for (const fn of nextListeners) fn();
+  }
+}
+
+export function getEphemeralLineFocusForDoc(docId: string): EphemeralLineFocus[] {
+  const out: EphemeralLineFocus[] = [];
+  for (const v of lineFocusMap.values()) {
+    if (v.docId === docId && v.line > 0) out.push(v);
+  }
+  return out;
+}
+
+export function subscribeEphemeralLineFocus(docId: string, listener: () => void): () => void {
+  let set = lineFocusListeners.get(docId);
+  if (!set) {
+    set = new Set();
+    lineFocusListeners.set(docId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) {
+      lineFocusListeners.delete(docId);
+    }
+  };
+}
+
+export function upsertEphemeralDocEdit(
+  docId: string,
+  edit: Record<string, any>,
+  fromSelf = false
+): void {
+  const merged = { ...(docEditsBusMap.get(docId) ?? {}), ...edit };
+  docEditsBusMap.set(docId, merged);
+  const listeners = docEditsBusListeners.get(docId);
+  if (listeners) {
+    const ev: EphemeralDocEditEvent = { docId, edit: merged, fromSelf };
+    for (const fn of listeners) fn(ev);
+  }
+}
+
+export function getEphemeralDocEdit(docId: string): Record<string, any> | undefined {
+  return docEditsBusMap.get(docId);
+}
+
+export function subscribeEphemeralDocEdit(
+  docId: string,
+  listener: (ev: EphemeralDocEditEvent) => void
+): () => void {
+  let set = docEditsBusListeners.get(docId);
+  if (!set) {
+    set = new Set();
+    docEditsBusListeners.set(docId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) {
+      docEditsBusListeners.delete(docId);
+    }
+  };
+}
+
 export function resetEphemeralPresence(): void {
   cursorsMap.clear();
   liveDrawsMap.clear();
   scrollMap.clear();
+  lineFocusMap.clear();
+  docEditsBusMap.clear();
   notifyCursorList();
   notifyMovingOps();
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -34,6 +34,12 @@ import {
   type CodeRunResult,
 } from './code-runner';
 import { extractTextFromImageUrl } from './ocr-helper';
+import {
+  getEphemeralDocEdit,
+  getEphemeralLineFocusForDoc,
+  subscribeEphemeralDocEdit,
+  subscribeEphemeralLineFocus,
+} from './live-presence';
 import { useSmoothScrollSync, type ScrollSyncTarget } from '../hooks/useSmoothScrollSync';
 
 export interface SyncedFileEditPayload {
@@ -68,6 +74,7 @@ interface UniversalFileSurfaceProps {
   syncedScroll?: ScrollSyncTarget;
   scrollPanelId?: string;
   docId?: string;
+  myParticipantId?: string;
   onSendScroll?: (ratioY: number, ratioX: number) => void;
   syncedEdit?: SyncedFileEditPayload;
   onSyncEdit?: (edit: Omit<SyncedFileEditPayload, 'updatedAt'>) => void;
@@ -252,6 +259,7 @@ export default function UniversalFileSurface({
   syncedScroll,
   scrollPanelId,
   docId,
+  myParticipantId,
   onSendScroll,
   syncedEdit,
   onSyncEdit,
@@ -268,6 +276,44 @@ export default function UniversalFileSurface({
   const lastLineSentRef = useRef<{ line: number; at: number }>({ line: 0, at: 0 });
   const [drawLayerActive, setDrawLayerActive] = useState(false);
   const [showInkOverlay, setShowInkOverlay] = useState(true);
+  const [busActiveLines, setBusActiveLines] = useState<
+    Array<{ participantId: string; displayName: string; role: string; line: number; isMe?: boolean }>
+  >(() =>
+    docId
+      ? getEphemeralLineFocusForDoc(docId).map((lp) => ({
+          ...lp,
+          isMe: lp.participantId === myParticipantId,
+        }))
+      : []
+  );
+
+  useEffect(() => {
+    if (!docId) return;
+    const syncLines = () => {
+      setBusActiveLines(
+        getEphemeralLineFocusForDoc(docId).map((lp) => ({
+          ...lp,
+          isMe: lp.participantId === myParticipantId,
+        }))
+      );
+    };
+    syncLines();
+    return subscribeEphemeralLineFocus(docId, syncLines);
+  }, [docId, myParticipantId]);
+
+  const effectiveActiveLines = docId ? busActiveLines : activeLines;
+  const activeLinesByLine = useMemo(() => {
+    const map = new Map<
+      number,
+      Array<{ participantId: string; displayName: string; role: string; line: number; isMe?: boolean }>
+    >();
+    for (const al of effectiveActiveLines) {
+      const arr = map.get(al.line);
+      if (arr) arr.push(al);
+      else map.set(al.line, [al]);
+    }
+    return map;
+  }, [effectiveActiveLines]);
 
   const emitActiveLine = (line: number, force = false) => {
     if (!onLineFocus) return;
@@ -343,6 +389,45 @@ export default function UniversalFileSurface({
   // Original + editable state
   const [originalText, setOriginalText] = useState<string>('');
   const [textContent, setTextContent] = useState<string>('');
+
+  const editorLineCount = useMemo(() => {
+    let count = 1;
+    for (let i = 0; i < textContent.length; i++) {
+      if (textContent.charCodeAt(i) === 10) count++;
+    }
+    return count;
+  }, [textContent]);
+
+  const memoizedEditorGutter = useMemo(() => {
+    const nodes: React.ReactNode[] = new Array(editorLineCount);
+    for (let i = 0; i < editorLineCount; i++) {
+      const lineNum = i + 1;
+      const usersOnLine = activeLinesByLine.get(lineNum);
+      const leadColor =
+        usersOnLine && usersOnLine.length > 0
+          ? getLinePresenceColor(usersOnLine[0].participantId, usersOnLine[0].role)
+          : undefined;
+      nodes[i] = (
+        <div
+          key={i}
+          className="h-6 pr-2 text-[10px] leading-6"
+          style={
+            leadColor
+              ? {
+                  backgroundColor: `${leadColor}26`,
+                  borderLeft: `3px solid ${leadColor}`,
+                  color: leadColor,
+                  fontWeight: 700,
+                }
+              : undefined
+          }
+        >
+          {lineNum}
+        </div>
+      );
+    }
+    return nodes;
+  }, [editorLineCount, activeLinesByLine]);
   const [originalRows, setOriginalRows] = useState<string[][]>([]);
   const [tableRows, setTableRows] = useState<string[][]>([]);
   const [docxHtml, setDocxHtml] = useState<string>('');
@@ -529,7 +614,9 @@ export default function UniversalFileSurface({
           }
           if (!cancelled) {
             setOriginalText(formatted);
-            const live = syncedEditRef.current;
+            const live =
+              syncedEditRef.current ??
+              (docId ? (getEphemeralDocEdit(docId) as SyncedFileEditPayload | undefined) : undefined);
             if (live && !live.isTable && typeof live.textContent === 'string') {
               setTextContent(live.textContent);
               setIsDirty(live.textContent !== formatted);
@@ -590,62 +677,100 @@ export default function UniversalFileSurface({
     };
   }, [kind, isEditing, textContent]);
 
-  // Apply live remote collaborative edits, view mode switches & execution outputs smoothly
-  useEffect(() => {
-    if (!syncedEdit) {
-      if (hadSyncedEditRef.current) {
-        hadSyncedEditRef.current = false;
-        setTextContent(originalText);
-        setTableRows(originalRows.map((r) => [...r]));
-        setIsDirty(false);
-        setIsEditing(false);
-        setRemoteIsEditing(false);
-        setRunResult(null);
-        setIsRunning(false);
-      }
-      return;
-    }
+  // Helper to apply incoming collaborative edit without losing local textarea caret position
+  const applyEditPayload = (edit: SyncedFileEditPayload) => {
     hadSyncedEditRef.current = true;
-    if (syncedEdit.isTable && Array.isArray(syncedEdit.tableRows)) {
-      setTableRows(syncedEdit.tableRows.map((r) => [...r]));
+    if (edit.isTable && Array.isArray(edit.tableRows)) {
+      setTableRows(edit.tableRows.map((r) => [...r]));
       setIsDirty(true);
-    } else if (!syncedEdit.isTable && typeof syncedEdit.textContent === 'string') {
-      setTextContent(syncedEdit.textContent);
-      setIsDirty(syncedEdit.textContent !== originalText);
+    } else if (!edit.isTable && typeof edit.textContent === 'string') {
+      const ta = textareaRef.current;
+      const savedStart = ta ? ta.selectionStart : null;
+      const savedEnd = ta ? ta.selectionEnd : null;
+      setTextContent(edit.textContent);
+      setIsDirty(edit.textContent !== originalText);
+      if (ta && document.activeElement === ta && savedStart !== null && savedEnd !== null) {
+        const nextLen = edit.textContent.length;
+        window.requestAnimationFrame(() => {
+          if (textareaRef.current && document.activeElement === textareaRef.current) {
+            textareaRef.current.setSelectionRange(
+              Math.min(savedStart, nextLen),
+              Math.min(savedEnd, nextLen)
+            );
+          }
+        });
+      }
     }
     if (!isSharedBoard || followPresenter || isCreator) {
-      if (typeof syncedEdit.showWebPreview === 'boolean') {
-        setShowWebPreview(syncedEdit.showWebPreview);
+      if (typeof edit.showWebPreview === 'boolean') {
+        setShowWebPreview(edit.showWebPreview);
       }
-      if (typeof syncedEdit.renderMarkdown === 'boolean') {
-        setRenderMarkdown(syncedEdit.renderMarkdown);
+      if (typeof edit.renderMarkdown === 'boolean') {
+        setRenderMarkdown(edit.renderMarkdown);
       }
-      if (typeof syncedEdit.showStdin === 'boolean') {
-        setShowStdin(syncedEdit.showStdin);
+      if (typeof edit.showStdin === 'boolean') {
+        setShowStdin(edit.showStdin);
       }
-      if (typeof syncedEdit.stdinText === 'string') {
-        setStdinText(syncedEdit.stdinText);
+      if (typeof edit.stdinText === 'string') {
+        setStdinText(edit.stdinText);
       }
-      if (typeof syncedEdit.isRunning === 'boolean') {
-        setIsRunning(syncedEdit.isRunning);
+      if (typeof edit.isRunning === 'boolean') {
+        setIsRunning(edit.isRunning);
       }
-      if (syncedEdit.runResult !== undefined) {
-        setRunResult(syncedEdit.runResult);
+      if (edit.runResult !== undefined) {
+        setRunResult(edit.runResult);
       }
-      if (typeof syncedEdit.isEditing === 'boolean') {
-        setRemoteIsEditing(syncedEdit.isEditing);
-        // In "At a Time" concurrent mode, don't kick another active editor out of their textarea;
-        // in "One After Another" mode or viewer mode, mirror edit view smoothly.
+      if (typeof edit.isEditing === 'boolean') {
+        setRemoteIsEditing(edit.isEditing);
         if (!isConcurrentMode) {
           if (canLiveEdit) {
-            setIsEditing(syncedEdit.isEditing);
-          } else if (!syncedEdit.isEditing) {
+            setIsEditing(edit.isEditing);
+          } else if (!edit.isEditing) {
             setIsEditing(false);
           }
         }
       }
     }
-  }, [syncedEdit, isSharedBoard, followPresenter, isCreator, canLiveEdit, isConcurrentMode, originalText]);
+  };
+
+  // Subscribe directly to per-doc live edits (0 RoomPage re-renders; ignores own echoes!)
+  useEffect(() => {
+    if (!docId) return;
+    const initial = getEphemeralDocEdit(docId) as SyncedFileEditPayload | undefined;
+    if (!syncedEditRef.current && initial) {
+      applyEditPayload(initial);
+    }
+    return subscribeEphemeralDocEdit(docId, (ev) => {
+      if (ev.fromSelf) return;
+      if (syncedEditRef.current) return; // keep unpublished local private draft isolated
+      applyEditPayload(ev.edit as SyncedFileEditPayload);
+    });
+  }, [docId, isSharedBoard, followPresenter, isCreator, canLiveEdit, isConcurrentMode, originalText]);
+
+  // Apply staged Private Draft edits (and revert cleanly to live room edit or original file when discarded!)
+  useEffect(() => {
+    if (!syncedEdit) {
+      if (hadSyncedEditRef.current) {
+        const liveRoomEdit = docId
+          ? (getEphemeralDocEdit(docId) as SyncedFileEditPayload | undefined)
+          : undefined;
+        if (liveRoomEdit) {
+          applyEditPayload(liveRoomEdit);
+        } else {
+          hadSyncedEditRef.current = false;
+          setTextContent(originalText);
+          setTableRows(originalRows.map((r) => [...r]));
+          setIsDirty(false);
+          setIsEditing(false);
+          setRemoteIsEditing(false);
+          setRunResult(null);
+          setIsRunning(false);
+        }
+      }
+      return;
+    }
+    applyEditPayload(syncedEdit);
+  }, [syncedEdit, docId, isSharedBoard, followPresenter, isCreator, canLiveEdit, isConcurrentMode, originalText]);
 
   // If editor leaves Follow Mode while editing a shared file, exit local edit mode cleanly
   useEffect(() => {
@@ -1284,7 +1409,7 @@ export default function UniversalFileSurface({
       )}
 
       {/* Live Active-Line Presence Bar (shows exact line where Creator & Editors are working) */}
-      {activeLines.length > 0 &&
+      {effectiveActiveLines.length > 0 &&
         (kind === 'code' || kind === 'json' || kind === 'xml' || kind === 'mermaid') && (
           <div
             className={`flex flex-wrap items-center gap-1.5 border-b px-3 py-1 text-[11px] ${
@@ -1296,7 +1421,7 @@ export default function UniversalFileSurface({
             <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">
               Active Line:
             </span>
-            {activeLines.map((al) => {
+            {effectiveActiveLines.map((al) => {
               const color = getLinePresenceColor(al.participantId, al.role);
               return (
                 <span
@@ -1427,8 +1552,7 @@ export default function UniversalFileSurface({
         </div>
       ) : isEditing ? (
         (() => {
-          const codeLines = textContent.split('\n');
-          const stageHeight = Math.max(420, codeLines.length * 24 + 24);
+          const stageHeight = Math.max(420, editorLineCount * 24 + 24);
           return (
             <div
               ref={scrollRef}
@@ -1450,32 +1574,7 @@ export default function UniversalFileSurface({
                       : 'border-[#E2DFD7] bg-[#F4F3EE] text-[#71717A]'
                   }`}
                 >
-                  {codeLines.map((_, i) => {
-                    const lineNum = i + 1;
-                    const usersOnLine = activeLines.filter((a) => a.line === lineNum);
-                    const leadColor =
-                      usersOnLine.length > 0
-                        ? getLinePresenceColor(usersOnLine[0].participantId, usersOnLine[0].role)
-                        : undefined;
-                    return (
-                      <div
-                        key={i}
-                        className="h-6 pr-2 text-[10px] leading-6 transition-colors"
-                        style={
-                          leadColor
-                            ? {
-                                backgroundColor: `${leadColor}26`,
-                                borderLeft: `3px solid ${leadColor}`,
-                                color: leadColor,
-                                fontWeight: 700,
-                              }
-                            : undefined
-                        }
-                      >
-                        {lineNum}
-                      </div>
-                    );
-                  })}
+                  {memoizedEditorGutter}
                 </div>
                 <textarea
                   ref={textareaRef}
@@ -1617,9 +1716,9 @@ export default function UniversalFileSurface({
               >
                 {codeLines.map((line, i) => {
                   const lineNum = i + 1;
-                  const usersOnLine = activeLines.filter((a) => a.line === lineNum);
+                  const usersOnLine = activeLinesByLine.get(lineNum);
                   const leadColor =
-                    usersOnLine.length > 0
+                    usersOnLine && usersOnLine.length > 0
                       ? getLinePresenceColor(usersOnLine[0].participantId, usersOnLine[0].role)
                       : undefined;
                   return (
@@ -1667,7 +1766,7 @@ export default function UniversalFileSurface({
                       >
                         {line || ' '}
                       </span>
-                      {usersOnLine.length > 0 && (
+                      {usersOnLine && usersOnLine.length > 0 && (
                         <span className="mr-2 flex shrink-0 items-center gap-1">
                           {usersOnLine.map((u) => {
                             const c = getLinePresenceColor(u.participantId, u.role);

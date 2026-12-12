@@ -149,6 +149,7 @@ export default function AnnotationCanvas({
     );
     return staged.length > 0 ? [...shared, ...staged] : shared;
   }, [operations, stagedOps, docId, docVersion, page]);
+  const resolvedOps = useMemo(() => resolveDrawableOperations(pageOps), [pageOps]);
   const pageQuestions = useMemo(
     () =>
       questions.filter(
@@ -181,28 +182,30 @@ export default function AnnotationCanvas({
     if (!canvas || !container) return;
 
     const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = container.getBoundingClientRect();
-    stageSizeRef.current = { width: rect.width, height: rect.height };
-    // Cap backing GPU texture dimension at 8192px so tall 500-line code files stay 100% GPU-accelerated (never falling back to slow 300MB CPU software canvas!)
+    const rect = {
+      width: Math.max(1, container.clientWidth || container.getBoundingClientRect().width),
+      height: Math.max(1, container.clientHeight || container.getBoundingClientRect().height),
+    };
+    stageSizeRef.current = rect;
+    // Cap backing GPU texture dimension at 8192px so tall 500-line code files stay 100% GPU-accelerated
     const maxDim = Math.max(1, rect.width, rect.height);
     const dpr = Math.min(rawDpr, 8192 / maxDim);
-    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(canvas.width / rect.width, 0, 0, canvas.height / rect.height, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
 
     const tree = new RBush<SpatialOpItem>();
     const opMap = new Map<string, RoomOperation>();
-    const resolvedOps = resolveDrawableOperations(pageOps);
 
     const isDarkSurface = boardTheme === 'dark';
     const adaptColor = (c: string) =>
       isDarkSurface && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
-    // Canonical 900px virtual reference width so strokes, arrowheads & text scale identically across monitors/phones/zoom
-    const stageScale = Math.max(0.35, rect.width / 900);
+    // Canonical 900px virtual reference width (clamped so zoomed/file stages never over-scale thickness or text)
+    const stageScale = Math.max(0.5, Math.min(1.5, rect.width / 900));
 
     for (const op of resolvedOps) {
       opMap.set(op.opId, op);
@@ -305,7 +308,7 @@ export default function AnnotationCanvas({
     }
     rbushRef.current = tree;
     pageOpsMapRef.current = opMap;
-  }, [pageOps, docId, docVersion, page, sizeVersion, boardTheme, hiddenDraggingOpIds, textEditor]);
+  }, [resolvedOps, docId, docVersion, page, sizeVersion, boardTheme, hiddenDraggingOpIds, textEditor]);
 
   // Active 120Hz pointer loop
   useEffect(() => {
@@ -347,25 +350,25 @@ export default function AnnotationCanvas({
       }
 
       wasActiveCanvasDirtyRef.current = true;
-      const rw = stageSizeRef.current.width || container.clientWidth;
-      const rh = stageSizeRef.current.height || container.clientHeight;
+      const rw = Math.max(1, container.clientWidth || stageSizeRef.current.width);
+      const rh = Math.max(1, container.clientHeight || stageSizeRef.current.height);
       const r = { width: rw, height: rh };
       const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
       const dpr = Math.min(rawDpr, 8192 / Math.max(1, rw, rh));
-      const targetW = Math.max(1, Math.floor(rw * dpr));
-      const targetH = Math.max(1, Math.floor(rh * dpr));
+      const targetW = Math.max(1, Math.round(rw * dpr));
+      const targetH = Math.max(1, Math.round(rh * dpr));
       if (active.width !== targetW || active.height !== targetH) {
         active.width = targetW;
         active.height = targetH;
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(active.width / rw, 0, 0, active.height / rh, 0, 0);
       ctx.clearRect(0, 0, rw, rh);
 
       const { color, strokeSize, tool, boardTheme: curBoardTheme } = useRoomStore.getState();
       const liveDark = curBoardTheme === 'dark';
       const adaptLive = (c: string) =>
         liveDark && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
-      const liveScale = Math.max(0.35, rw / 900);
+      const liveScale = Math.max(0.5, Math.min(1.5, rw / 900));
       const liveColor = adaptLive(color);
 
       // Render peers' live in-progress drawings smoothly (zero React re-renders!)
@@ -941,7 +944,7 @@ export default function AnnotationCanvas({
         !textEditor &&
         !localDraggingOpId &&
         (() => {
-          const selOp = pageOpsMapRef.current.get(selectedOpId);
+          const selOp = resolvedOps.find((o) => o.opId === selectedOpId);
           if (!selOp) return null;
           const hitBox = rbushRef.current.all().find((b) => b.opId === selectedOpId);
           const anchorX = hitBox ? hitBox.minX : 0.1;
@@ -988,7 +991,7 @@ export default function AnnotationCanvas({
               <div
                 style={{
                   left: `${Math.min(78, Math.max(2, t.x * 100))}%`,
-                  top: `${Math.max(4, t.y * 100 - 4.5)}%`,
+                  top: `max(36px, calc(${t.y * 100}% - 22px))`,
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
@@ -1041,7 +1044,7 @@ export default function AnnotationCanvas({
               <div
                 style={{
                   left: `${Math.min(78, Math.max(2, anchorX * 100))}%`,
-                  top: `${Math.max(4, anchorY * 100 - 1.5)}%`,
+                  top: `max(36px, calc(${anchorY * 100}% - 8px))`,
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}

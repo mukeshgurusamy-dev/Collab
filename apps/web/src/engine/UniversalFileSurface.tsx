@@ -7,11 +7,14 @@ import {
   Download,
   Edit3,
   Eye,
+  EyeOff,
   FileCode2,
   FileSpreadsheet,
   FileText,
   Film,
+  Layers,
   Music,
+  PenTool,
   Play,
   Plus,
   RotateCcw,
@@ -66,6 +69,26 @@ interface UniversalFileSurfaceProps {
   onSendScroll?: (ratioY: number, ratioX: number) => void;
   syncedEdit?: SyncedFileEditPayload;
   onSyncEdit?: (edit: Omit<SyncedFileEditPayload, 'updatedAt'>) => void;
+  annotationOverlay?: React.ReactNode;
+  canAnnotate?: boolean;
+  activeLines?: Array<{
+    participantId: string;
+    displayName: string;
+    role: string;
+    line: number;
+    isMe?: boolean;
+  }>;
+  onLineFocus?: (line: number) => void;
+}
+
+const PRESENCE_PALETTE = ['#059669', '#D97706', '#E11D48', '#7C3AED', '#0891B2'];
+function getLinePresenceColor(participantId: string, role: string): string {
+  if (role === 'creator') return '#2563EB';
+  let hash = 0;
+  for (let i = 0; i < participantId.length; i++) {
+    hash = (hash * 31 + participantId.charCodeAt(i)) >>> 0;
+  }
+  return PRESENCE_PALETTE[hash % PRESENCE_PALETTE.length];
 }
 
 type DetectedKind =
@@ -228,11 +251,44 @@ export default function UniversalFileSurface({
   onSendScroll,
   syncedEdit,
   onSyncEdit,
+  annotationOverlay,
+  canAnnotate = false,
+  activeLines = [],
+  onLineFocus,
 }: UniversalFileSurfaceProps) {
   const kind = detectFileKind(filename);
   const badge = getExtensionBadge(filename);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorGutterRef = useRef<HTMLDivElement>(null);
+  const lastLineSentRef = useRef<{ line: number; at: number }>({ line: 0, at: 0 });
+  const [drawLayerActive, setDrawLayerActive] = useState(false);
+  const [showInkOverlay, setShowInkOverlay] = useState(true);
+
+  const emitActiveLine = (line: number, force = false) => {
+    if (!onLineFocus) return;
+    const now = performance.now();
+    if (
+      !force &&
+      line === lastLineSentRef.current.line &&
+      now - lastLineSentRef.current.at < 250
+    ) {
+      return;
+    }
+    if (!force && now - lastLineSentRef.current.at < 45) return;
+    lastLineSentRef.current = { line, at: now };
+    onLineFocus(line);
+  };
+
+  const getTextareaLine = (el: HTMLTextAreaElement): number => {
+    const pos = el.selectionStart ?? 0;
+    const before = el.value.slice(0, pos);
+    let line = 1;
+    for (let i = 0; i < before.length; i++) {
+      if (before.charCodeAt(i) === 10) line++;
+    }
+    return line;
+  };
   const syncTimerRef = useRef<number | null>(null);
   const lastSyncSentRef = useRef<number>(0);
   const pendingEditRef = useRef<Omit<SyncedFileEditPayload, 'updatedAt'> | null>(null);
@@ -1025,6 +1081,9 @@ export default function UniversalFileSurface({
                 const next = !isEditing;
                 setIsEditing(next);
                 setRemoteIsEditing(next);
+                if (next) {
+                  setDrawLayerActive(false);
+                }
                 if (canLiveEdit) {
                   onSyncEditRef.current?.({
                     isTable: kind === 'xlsx' || kind === 'csv',
@@ -1044,6 +1103,71 @@ export default function UniversalFileSurface({
               {isEditing ? 'Preview' : 'Edit'}
             </button>
           ) : null}
+
+          {/* Two-Layer Switch: Layer 1 (Code/File) vs Layer 2 (Visual Teaching Ink Overlay — never alters code!) */}
+          {annotationOverlay && (
+            <div className="inline-flex items-center gap-1">
+              {canAnnotate && (
+                <div
+                  title="Two-Layer Teaching Board: Layer 1 edits/runs file, Layer 2 draws visually on top without changing the code"
+                  className={`inline-flex items-center rounded-md border p-0.5 text-[10px] font-semibold ${
+                    darkMode ? 'border-zinc-700 bg-zinc-900' : 'border-[#E2DFD7] bg-white'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setDrawLayerActive(false)}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition ${
+                      !drawLayerActive
+                        ? 'bg-[#18181B] text-white dark:bg-zinc-100 dark:text-[#18181B]'
+                        : darkMode
+                        ? 'text-zinc-300 hover:bg-zinc-800'
+                        : 'text-[#52525B] hover:bg-[#F1EFEA]'
+                    }`}
+                  >
+                    <Layers className="h-2.5 w-2.5" />
+                    {kind === 'code' || kind === 'json' || kind === 'xml' ? 'Code' : 'File'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowInkOverlay(true);
+                      setDrawLayerActive(true);
+                    }}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition ${
+                      drawLayerActive
+                        ? 'bg-[#2563EB] text-white'
+                        : darkMode
+                        ? 'text-zinc-300 hover:bg-zinc-800'
+                        : 'text-[#52525B] hover:bg-[#F1EFEA]'
+                    }`}
+                  >
+                    <PenTool className="h-2.5 w-2.5" />
+                    Draw
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowInkOverlay((v) => !v)}
+                title={
+                  showInkOverlay
+                    ? 'Hide Layer 2 visual teaching drawings'
+                    : 'Show Layer 2 visual teaching drawings'
+                }
+                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                  showInkOverlay
+                    ? darkMode
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                      : 'border-[#E2DFD7] bg-white text-[#52525B] hover:bg-[#F1EFEA]'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {showInkOverlay ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                Ink
+              </button>
+            </div>
+          )}
 
           {isEditing && (kind === 'json' || kind === 'xml') && (
             <button
@@ -1151,6 +1275,38 @@ export default function UniversalFileSurface({
         </div>
       )}
 
+      {/* Live Active-Line Presence Bar (shows exact line where Creator & Editors are working) */}
+      {activeLines.length > 0 &&
+        (kind === 'code' || kind === 'json' || kind === 'xml' || kind === 'mermaid') && (
+          <div
+            className={`flex flex-wrap items-center gap-1.5 border-b px-3 py-1 text-[11px] ${
+              darkMode
+                ? 'border-zinc-800 bg-[#18181D] text-zinc-300'
+                : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#52525B]'
+            }`}
+          >
+            <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">
+              Active Line:
+            </span>
+            {activeLines.map((al) => {
+              const color = getLinePresenceColor(al.participantId, al.role);
+              return (
+                <span
+                  key={al.participantId}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-2xs"
+                  style={{ backgroundColor: color }}
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-white/85" />
+                  {al.displayName}
+                  {al.isMe ? ' (You)' : ''} · L{al.line}
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+      {/* Two-Layer File Stage: Layer 1 (Interactive File/Code) + Layer 2 (Non-Destructive Visual Teaching Glass) */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {loading ? (
         <div className="flex flex-1 items-center justify-center p-8 text-xs text-[#52525B]">
           Loading {badge} preview…
@@ -1194,7 +1350,8 @@ export default function UniversalFileSurface({
           />
         )
       ) : kind === 'xlsx' || kind === 'csv' ? (
-        <div ref={scrollRef} className="flex-1 overflow-auto">
+        <div ref={scrollRef} className="relative flex-1 overflow-auto">
+          <div className="relative min-h-full min-w-full">
           {tableRows.length === 0 ? (
             <p className="p-6 text-center text-xs text-[#52525B]">Empty spreadsheet.</p>
           ) : (
@@ -1249,22 +1406,93 @@ export default function UniversalFileSurface({
               </tbody>
             </table>
           )}
+          {annotationOverlay && showInkOverlay && (
+            <div
+              className={`absolute inset-0 z-20 ${
+                drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+              }`}
+            >
+              {annotationOverlay}
+            </div>
+          )}
+          </div>
         </div>
       ) : isEditing ? (
-        <textarea
-          ref={textareaRef}
-          value={textContent}
-          onChange={(e) => {
-            const val = e.target.value;
-            setTextContent(val);
-            setIsDirty(val !== originalText);
-            scheduleSync({ isTable: false, textContent: val, isEditing: true });
-          }}
-          spellCheck={false}
-          className={`min-h-[420px] w-full flex-1 resize-none border-0 p-4 font-mono text-xs leading-relaxed focus:outline-none ${
-            darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
+        <div
+          className={`relative flex min-h-[420px] flex-1 overflow-hidden ${
+            darkMode ? 'bg-[#141417]' : 'bg-[#FAFAFA]'
           }`}
-        />
+        >
+          {/* Synchronized Line-Number Gutter + Live Collaborator Active-Line Highlighting */}
+          <div
+            ref={editorGutterRef}
+            className={`w-12 shrink-0 select-none overflow-hidden border-r py-4 text-right font-mono text-xs leading-6 ${
+              darkMode
+                ? 'border-zinc-800 bg-[#18181D] text-zinc-500'
+                : 'border-[#E2DFD7] bg-[#F4F3EE] text-[#71717A]'
+            }`}
+          >
+            {textContent.split('\n').map((_, i) => {
+              const lineNum = i + 1;
+              const usersOnLine = activeLines.filter((a) => a.line === lineNum);
+              const leadColor =
+                usersOnLine.length > 0
+                  ? getLinePresenceColor(usersOnLine[0].participantId, usersOnLine[0].role)
+                  : undefined;
+              return (
+                <div
+                  key={i}
+                  className="h-6 pr-2 text-[10px] leading-6 transition-colors"
+                  style={
+                    leadColor
+                      ? {
+                          backgroundColor: `${leadColor}26`,
+                          borderLeft: `3px solid ${leadColor}`,
+                          color: leadColor,
+                          fontWeight: 700,
+                        }
+                      : undefined
+                  }
+                >
+                  {lineNum}
+                </div>
+              );
+            })}
+          </div>
+          <textarea
+            ref={textareaRef}
+            value={textContent}
+            onScroll={(e) => {
+              if (editorGutterRef.current) {
+                editorGutterRef.current.scrollTop = e.currentTarget.scrollTop;
+              }
+            }}
+            onClick={(e) => emitActiveLine(getTextareaLine(e.currentTarget), true)}
+            onKeyUp={(e) => emitActiveLine(getTextareaLine(e.currentTarget))}
+            onSelect={(e) => emitActiveLine(getTextareaLine(e.currentTarget))}
+            onFocus={(e) => emitActiveLine(getTextareaLine(e.currentTarget), true)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setTextContent(val);
+              setIsDirty(val !== originalText);
+              emitActiveLine(getTextareaLine(e.currentTarget));
+              scheduleSync({ isTable: false, textContent: val, isEditing: true });
+            }}
+            spellCheck={false}
+            className={`min-h-[420px] w-full flex-1 resize-none border-0 px-3 py-4 font-mono text-xs leading-6 focus:outline-none ${
+              darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
+            }`}
+          />
+          {annotationOverlay && showInkOverlay && (
+            <div
+              className={`absolute inset-0 z-20 ${
+                drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+              }`}
+            >
+              {annotationOverlay}
+            </div>
+          )}
+        </div>
       ) : isWebPreview && showWebPreview && !remoteIsEditing ? (
         <iframe
           title={filename}
@@ -1273,7 +1501,8 @@ export default function UniversalFileSurface({
           className="min-h-[480px] w-full flex-1 border-0 bg-white"
         />
       ) : kind === 'mermaid' && !remoteIsEditing ? (
-        <div ref={scrollRef} className="flex flex-1 flex-col items-center justify-center overflow-auto bg-white p-6">
+        <div ref={scrollRef} className="relative flex flex-1 flex-col items-center justify-center overflow-auto bg-white p-6">
+          <div className="relative flex min-h-full min-w-full flex-col items-center justify-center">
           {mermaidError ? (
             <div className="max-w-md rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
               {mermaidError}
@@ -1286,32 +1515,43 @@ export default function UniversalFileSurface({
           ) : (
             <p className="text-xs text-[#52525B]">Rendering Mermaid diagram…</p>
           )}
+          {annotationOverlay && showInkOverlay && (
+            <div
+              className={`absolute inset-0 z-20 ${
+                drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+              }`}
+            >
+              {annotationOverlay}
+            </div>
+          )}
+          </div>
         </div>
       ) : isMarkdown && renderMarkdown && !remoteIsEditing ? (
         <div
           ref={scrollRef}
-          className={`flex-1 space-y-2 overflow-auto p-5 text-sm leading-relaxed ${
+          className={`relative flex-1 overflow-auto ${
             darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
           }`}
         >
+          <div className="relative min-h-full space-y-2 p-5 text-sm leading-relaxed">
           {textContent.split('\n').map((line, i) => {
             if (line.startsWith('### ')) {
               return (
-                <h3 key={i} className="font-display pt-2 text-base font-bold text-[#18181B]">
+                <h3 key={i} className="font-display pt-2 text-base font-bold">
                   <RichMathText text={line.slice(4)} />
                 </h3>
               );
             }
             if (line.startsWith('## ')) {
               return (
-                <h2 key={i} className="font-display pt-2 text-lg font-bold text-[#18181B]">
+                <h2 key={i} className="font-display pt-2 text-lg font-bold">
                   <RichMathText text={line.slice(3)} />
                 </h2>
               );
             }
             if (line.startsWith('# ')) {
               return (
-                <h1 key={i} className="font-display pt-1 text-xl font-bold text-[#18181B]">
+                <h1 key={i} className="font-display pt-1 text-xl font-bold">
                   <RichMathText text={line.slice(2)} />
                 </h1>
               );
@@ -1331,26 +1571,131 @@ export default function UniversalFileSurface({
               </p>
             );
           })}
+          {annotationOverlay && showInkOverlay && (
+            <div
+              className={`absolute inset-0 z-20 ${
+                drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+              }`}
+            >
+              {annotationOverlay}
+            </div>
+          )}
+          </div>
         </div>
       ) : (
         <div
           ref={scrollRef}
-          className={`flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed ${
+          className={`relative flex-1 overflow-auto font-mono text-xs leading-6 ${
             darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
           }`}
         >
-          {textContent.split('\n').map((line, i) => (
-            <div key={i} className="flex gap-3">
-              <span className="w-9 shrink-0 select-none text-right text-[10px] text-[#A1A1AA]">
-                {i + 1}
-              </span>
-              <span className={wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}>
-                {line || ' '}
-              </span>
-            </div>
-          ))}
+          {/* Scroll-Anchored Code Layer + Layer 2 Transparent Teaching Glass */}
+          <div className="relative min-h-full min-w-full py-3">
+            {textContent.split('\n').map((line, i) => {
+              const lineNum = i + 1;
+              const usersOnLine = activeLines.filter((a) => a.line === lineNum);
+              const leadColor =
+                usersOnLine.length > 0
+                  ? getLinePresenceColor(usersOnLine[0].participantId, usersOnLine[0].role)
+                  : undefined;
+              return (
+                <div
+                  key={i}
+                  onClick={() => {
+                    if (onLineFocus && !drawLayerActive) {
+                      emitActiveLine(lineNum, true);
+                    }
+                  }}
+                  className={`group flex items-start gap-3 px-3 transition-colors ${
+                    onLineFocus && !drawLayerActive ? 'cursor-pointer' : ''
+                  } ${
+                    !leadColor
+                      ? darkMode
+                        ? 'hover:bg-white/[0.03]'
+                        : 'hover:bg-black/[0.025]'
+                      : ''
+                  }`}
+                  style={
+                    leadColor
+                      ? {
+                          backgroundColor: `${leadColor}1C`,
+                          borderLeft: `3px solid ${leadColor}`,
+                          paddingLeft: '9px',
+                        }
+                      : undefined
+                  }
+                >
+                  <span
+                    className="w-9 shrink-0 select-none text-right text-[10px] leading-6"
+                    style={
+                      leadColor
+                        ? { color: leadColor, fontWeight: 700 }
+                        : { color: '#A1A1AA' }
+                    }
+                  >
+                    {lineNum}
+                  </span>
+                  <span
+                    className={`min-w-0 flex-1 ${
+                      wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
+                    }`}
+                  >
+                    {line || ' '}
+                  </span>
+                  {usersOnLine.length > 0 && (
+                    <span className="ml-2 flex shrink-0 items-center gap-1 self-center">
+                      {usersOnLine.map((u) => {
+                        const c = getLinePresenceColor(u.participantId, u.role);
+                        return (
+                          <span
+                            key={u.participantId}
+                            className="rounded-full px-1.5 py-0.2 text-[9px] font-bold text-white shadow-2xs"
+                            style={{ backgroundColor: c }}
+                          >
+                            {u.displayName}
+                          </span>
+                        );
+                      })}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+
+            {annotationOverlay && showInkOverlay && (
+              <div
+                className={`absolute inset-0 z-20 ${
+                  drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+                }`}
+              >
+                {annotationOverlay}
+              </div>
+            )}
+          </div>
         </div>
       )}
+
+      {/* Overlay for non-scrollable iframe/DOCX views (DOCX / HTML Preview) */}
+      {annotationOverlay &&
+        showInkOverlay &&
+        ((kind === 'docx') || (isWebPreview && showWebPreview && !remoteIsEditing && !isEditing)) && (
+          <div
+            className={`absolute inset-0 z-20 ${
+              drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
+            {annotationOverlay}
+          </div>
+        )}
+
+      {/* Subtle Layer-2 Teaching Indicator Pill (non-blocking) */}
+      {annotationOverlay && drawLayerActive && (
+        <div className="pointer-events-none absolute bottom-2.5 right-3 z-30 inline-flex items-center gap-1.5 rounded-full bg-[#2563EB]/90 px-2.5 py-1 text-[10px] font-semibold text-white shadow-md backdrop-blur-xs">
+          <PenTool className="h-3 w-3" />
+          Layer 2 · Visual Teaching Ink (file untouched)
+        </div>
+      )}
+      </div>
 
       {showStdin && runnableLang && !isWebPreview && (
         <div

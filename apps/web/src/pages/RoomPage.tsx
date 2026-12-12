@@ -413,6 +413,17 @@ export default function RoomPage() {
             s.setDocCollab(msg.docId, msg.collab);
             break;
           }
+          case 'LINE_FOCUS_BROADCAST': {
+            s.setLinePresence({
+              participantId: msg.participantId,
+              displayName: msg.displayName,
+              role: msg.role ?? 'editor',
+              docId: msg.docId,
+              line: msg.line,
+              updatedAt: Date.now(),
+            });
+            break;
+          }
           case 'PRESENTER_NAVIGATED':
             s.applyPresenterNavigate(msg.presenter.docId, msg.presenter.page);
             break;
@@ -762,11 +773,11 @@ export default function RoomPage() {
         e.preventDefault();
         if (e.shiftKey) {
           if (!s.redoStagedOperation()) {
-            sendWs({ type: 'OP_REDO' });
+            sendWs({ type: 'OP_REDO', docId: s.activeDocId });
           }
         } else {
           if (!s.undoStagedOperation()) {
-            sendWs({ type: 'OP_UNDO' });
+            sendWs({ type: 'OP_UNDO', docId: s.activeDocId });
           }
         }
         return;
@@ -774,7 +785,7 @@ export default function RoomPage() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         if (!s.redoStagedOperation()) {
-          sendWs({ type: 'OP_REDO' });
+          sendWs({ type: 'OP_REDO', docId: s.activeDocId });
         }
         return;
       }
@@ -2259,11 +2270,12 @@ export default function RoomPage() {
 
                 <button
                   onClick={() => {
-                    if (!useRoomStore.getState().undoStagedOperation()) {
-                      sendWs({ type: 'OP_UNDO' });
+                    const live = useRoomStore.getState();
+                    if (!live.undoStagedOperation()) {
+                      sendWs({ type: 'OP_UNDO', docId: live.activeDocId });
                     }
                   }}
-                  title="Undo (Ctrl+Z)"
+                  title="Undo my last action on this file (Ctrl+Z)"
                   className={`cursor-pointer rounded-lg p-1.5 ${
                     isDarkUi ? 'text-zinc-300 hover:bg-zinc-800' : 'text-[#52525B] hover:bg-[#F1EFEA]'
                   }`}
@@ -2272,11 +2284,12 @@ export default function RoomPage() {
                 </button>
                 <button
                   onClick={() => {
-                    if (!useRoomStore.getState().redoStagedOperation()) {
-                      sendWs({ type: 'OP_REDO' });
+                    const live = useRoomStore.getState();
+                    if (!live.redoStagedOperation()) {
+                      sendWs({ type: 'OP_REDO', docId: live.activeDocId });
                     }
                   }}
-                  title="Redo (Ctrl+Y)"
+                  title="Redo my last undone action on this file (Ctrl+Y)"
                   className={`cursor-pointer rounded-lg p-1.5 ${
                     isDarkUi ? 'text-zinc-300 hover:bg-zinc-800' : 'text-[#52525B] hover:bg-[#F1EFEA]'
                   }`}
@@ -2523,6 +2536,7 @@ export default function RoomPage() {
                 docEdits={store.docEdits}
                 stagedDocEdits={store.stagedDocEdits}
                 docCollab={store.docCollab}
+                linePresence={store.linePresence}
                 draftMode={store.draftMode}
                 myParticipantId={store.me?.id}
                 presenterScrolls={store.presenterScrolls}
@@ -2553,6 +2567,22 @@ export default function RoomPage() {
                 onDocTurnAction={(docId, action) =>
                   sendWs({ type: 'DOC_TURN_ACTION', docId, action })
                 }
+                onLineFocus={(docId, line) => {
+                  const me = useRoomStore.getState().me;
+                  if (me) {
+                    store.setLinePresence({
+                      participantId: me.id,
+                      displayName: me.display_name,
+                      role: me.role,
+                      docId,
+                      line,
+                      updatedAt: Date.now(),
+                    });
+                  }
+                  if (!useRoomStore.getState().draftMode) {
+                    sendWs({ type: 'LINE_FOCUS', docId, line });
+                  }
+                }}
                 onSyncDocEdit={(docId, edit) => {
                   const liveState = useRoomStore.getState();
                   if (liveState.draftMode) {

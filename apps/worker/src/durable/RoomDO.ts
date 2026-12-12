@@ -853,12 +853,20 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'OP_UNDO': {
         if (!sender.can_edit) return;
-        const lastOp = this.sql
-          .exec<{ seq: number; op_id: string }>(
-            'SELECT seq, op_id FROM operations WHERE author_id = ? AND undone = 0 ORDER BY seq DESC LIMIT 1',
-            sender.id
-          )
-          .toArray();
+        const lastOp = msg.docId
+          ? this.sql
+              .exec<{ seq: number; op_id: string }>(
+                'SELECT seq, op_id FROM operations WHERE author_id = ? AND doc_id = ? AND undone = 0 ORDER BY seq DESC LIMIT 1',
+                sender.id,
+                msg.docId
+              )
+              .toArray()
+          : this.sql
+              .exec<{ seq: number; op_id: string }>(
+                'SELECT seq, op_id FROM operations WHERE author_id = ? AND undone = 0 ORDER BY seq DESC LIMIT 1',
+                sender.id
+              )
+              .toArray();
         if (lastOp.length > 0) {
           this.sql.exec('UPDATE operations SET undone = 1 WHERE seq = ?', lastOp[0].seq);
           this.broadcastAdmitted({
@@ -871,21 +879,38 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'OP_REDO': {
         if (!sender.can_edit) return;
-        const nextRedo = this.sql
-          .exec<{
-            seq: number;
-            op_id: string;
-            author_id: string;
-            doc_id: string;
-            doc_version: number;
-            page: number;
-            kind: string;
-            payload_json: string;
-          }>(
-            'SELECT seq, op_id, author_id, doc_id, doc_version, page, kind, payload_json FROM operations WHERE author_id = ? AND undone = 1 ORDER BY seq ASC LIMIT 1',
-            sender.id
-          )
-          .toArray();
+        const nextRedo = msg.docId
+          ? this.sql
+              .exec<{
+                seq: number;
+                op_id: string;
+                author_id: string;
+                doc_id: string;
+                doc_version: number;
+                page: number;
+                kind: string;
+                payload_json: string;
+              }>(
+                'SELECT seq, op_id, author_id, doc_id, doc_version, page, kind, payload_json FROM operations WHERE author_id = ? AND doc_id = ? AND undone = 1 ORDER BY seq ASC LIMIT 1',
+                sender.id,
+                msg.docId
+              )
+              .toArray()
+          : this.sql
+              .exec<{
+                seq: number;
+                op_id: string;
+                author_id: string;
+                doc_id: string;
+                doc_version: number;
+                page: number;
+                kind: string;
+                payload_json: string;
+              }>(
+                'SELECT seq, op_id, author_id, doc_id, doc_version, page, kind, payload_json FROM operations WHERE author_id = ? AND undone = 1 ORDER BY seq ASC LIMIT 1',
+                sender.id
+              )
+              .toArray();
         if (nextRedo.length > 0) {
           const row = nextRedo[0];
           this.sql.exec('UPDATE operations SET undone = 0 WHERE seq = ?', row.seq);
@@ -978,6 +1003,21 @@ export class RoomDO extends DurableObject<Env> {
             x: msg.x,
             y: msg.y,
             isLaser: msg.isLaser,
+          },
+          sender.id
+        );
+        break;
+      }
+      case 'LINE_FOCUS': {
+        if (!sender.can_edit) return;
+        this.broadcastAdmitted(
+          {
+            type: 'LINE_FOCUS_BROADCAST',
+            participantId: sender.id,
+            displayName: attachment.displayName,
+            role: sender.role,
+            docId: msg.docId,
+            line: msg.line,
           },
           sender.id
         );
@@ -1700,6 +1740,14 @@ export class RoomDO extends DurableObject<Env> {
       });
       if (!stillConnected) {
         this.releaseTurnsHeldBy(closingAtt.participantId);
+        this.broadcastAdmitted({
+          type: 'LINE_FOCUS_BROADCAST',
+          participantId: closingAtt.participantId,
+          displayName: closingAtt.displayName,
+          role: closingAtt.role,
+          docId: '',
+          line: 0,
+        });
       }
     }
   }

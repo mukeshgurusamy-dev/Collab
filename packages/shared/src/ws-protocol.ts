@@ -35,9 +35,11 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('OP_UNDO'),
+    docId: z.string().min(1).optional(),
   }),
   z.object({
     type: z.literal('OP_REDO'),
+    docId: z.string().min(1).optional(),
   }),
   z.object({
     type: z.literal('OP_MOVE'),
@@ -243,6 +245,11 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('DOC_TURN_ACTION'),
     docId: z.string().min(1),
     action: z.enum(['start', 'stop', 'force_release']),
+  }),
+  z.object({
+    type: z.literal('LINE_FOCUS'),
+    docId: z.string().min(1),
+    line: z.number().int().min(0).max(200_000),
   }),
 ]);
 

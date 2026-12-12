@@ -30,6 +30,7 @@ import {
   type DocCollabMode,
   type DocCollabState,
   type DocContentEdit,
+  type LinePresenceState,
   type PresenterScrollState,
   type RoomDocument,
 } from '../store/useRoomStore';
@@ -72,6 +73,7 @@ interface PanelGridProps {
   docEdits?: Record<string, DocContentEdit>;
   stagedDocEdits?: Record<string, DocContentEdit>;
   docCollab?: Record<string, DocCollabState>;
+  linePresence?: Record<string, LinePresenceState>;
   draftMode?: boolean;
   myParticipantId?: string;
   presenterScrolls?: Record<string, PresenterScrollState>;
@@ -111,6 +113,7 @@ interface PanelGridProps {
   onRequestFollow?: () => void;
   onSetDocCollabMode?: (docId: string, mode: DocCollabMode) => void;
   onDocTurnAction?: (docId: string, action: 'start' | 'stop' | 'force_release') => void;
+  onLineFocus?: (docId: string, line: number) => void;
   onSyncDocEdit?: (
     docId: string,
     edit: Omit<SyncedFileEditPayload, 'updatedAt'>
@@ -193,6 +196,7 @@ export default function PanelGrid({
   docEdits = {},
   stagedDocEdits = {},
   docCollab = {},
+  linePresence = {},
   draftMode = false,
   myParticipantId,
   presenterScrolls = {},
@@ -211,6 +215,7 @@ export default function PanelGrid({
   onRequestFollow,
   onSetDocCollabMode,
   onDocTurnAction,
+  onLineFocus,
   onSyncDocEdit,
   onPresenterScroll,
   renderMediaPanel,
@@ -749,42 +754,7 @@ export default function PanelGrid({
             >
               {isMediaViewOnly && renderMediaPanel ? (
                 renderMediaPanel(panel, doc)
-              ) : doc.kind === 'other' && doc.r2_key ? (
-                <UniversalFileSurface
-                  url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`}
-                  filename={doc.title}
-                  pageNumber={panel.page}
-                  zoom={effectiveZoom}
-                  darkMode={isDark}
-                  isCreator={isCreator}
-                  followPresenter={followPresenter}
-                  syncScrollSend={isScrollLeader}
-                  syncScrollReceive={shouldFollowScroll}
-                  isConcurrentMode={isConcurrentMode}
-                  isSharedBoard={true}
-                  canLiveEdit={canLiveEditOnPanel}
-                  hasEditRole={canEdit}
-                  onRequestFollow={onRequestFollow}
-                  syncedScroll={
-                    presenterScrolls[`${panel.panelId}:inner`]?.docId === doc.id
-                      ? presenterScrolls[`${panel.panelId}:inner`]
-                      : undefined
-                  }
-                  onSendScroll={
-                    isScrollLeader && onPresenterScroll
-                      ? (ratioY, ratioX) =>
-                          onPresenterScroll(`${panel.panelId}:inner`, doc.id, ratioY, ratioX, effectiveZoom)
-                      : undefined
-                  }
-                  syncedEdit={effectiveDocEdit}
-                  onSyncEdit={
-                    canLiveEditOnPanel && onSyncDocEdit
-                      ? (edit) => onSyncDocEdit(doc.id, edit)
-                      : undefined
-                  }
-                />
-              ) : (
-                (() => {
+              ) : (() => {
                   const overlayLayer = (
                     <>
                       <AnnotationCanvas
@@ -805,6 +775,58 @@ export default function PanelGrid({
                       <CursorOverlay cursors={remoteCursors} docId={doc.id} page={panel.page} />
                     </>
                   );
+
+                  if (doc.kind === 'other' && doc.r2_key) {
+                    const activeLinesForDoc = Object.values(linePresence)
+                      .filter((lp) => lp.docId === doc.id && lp.line > 0)
+                      .map((lp) => ({
+                        ...lp,
+                        isMe: lp.participantId === myParticipantId,
+                      }));
+                    return (
+                      <UniversalFileSurface
+                        url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`}
+                        filename={doc.title}
+                        pageNumber={panel.page}
+                        zoom={effectiveZoom}
+                        darkMode={isDark}
+                        isCreator={isCreator}
+                        followPresenter={followPresenter}
+                        syncScrollSend={isScrollLeader}
+                        syncScrollReceive={shouldFollowScroll}
+                        isConcurrentMode={isConcurrentMode}
+                        isSharedBoard={true}
+                        canLiveEdit={canLiveEditOnPanel}
+                        hasEditRole={canEdit}
+                        onRequestFollow={onRequestFollow}
+                        syncedScroll={
+                          presenterScrolls[`${panel.panelId}:inner`]?.docId === doc.id
+                            ? presenterScrolls[`${panel.panelId}:inner`]
+                            : undefined
+                        }
+                        onSendScroll={
+                          isScrollLeader && onPresenterScroll
+                            ? (ratioY, ratioX) =>
+                                onPresenterScroll(`${panel.panelId}:inner`, doc.id, ratioY, ratioX, effectiveZoom)
+                            : undefined
+                        }
+                        syncedEdit={effectiveDocEdit}
+                        onSyncEdit={
+                          canLiveEditOnPanel && onSyncDocEdit
+                            ? (edit) => onSyncDocEdit(doc.id, edit)
+                            : undefined
+                        }
+                        annotationOverlay={overlayLayer}
+                        canAnnotate={canLiveEditOnPanel}
+                        activeLines={activeLinesForDoc}
+                        onLineFocus={
+                          canLiveEditOnPanel && onLineFocus
+                            ? (line) => onLineFocus(doc.id, line)
+                            : undefined
+                        }
+                      />
+                    );
+                  }
 
                   if (doc.kind === 'image' && doc.r2_key) {
                     return (
@@ -888,8 +910,7 @@ export default function PanelGrid({
                       </div>
                     </div>
                   );
-                })()
-              )}
+                })()}
             </PanelBodyScrollContainer>
           </div>
         );

@@ -105,6 +105,15 @@ export interface DocCollabState {
   updatedAt: number;
 }
 
+export interface LinePresenceState {
+  participantId: string;
+  displayName: string;
+  role: 'creator' | 'editor' | 'viewer';
+  docId: string;
+  line: number;
+  updatedAt: number;
+}
+
 export interface PresenterScrollState {
   docId: string;
   scrollRatioY: number;
@@ -138,6 +147,7 @@ interface RoomStoreState {
   docEdits: Record<string, DocContentEdit>;
   stagedDocEdits: Record<string, DocContentEdit>;
   docCollab: Record<string, DocCollabState>;
+  linePresence: Record<string, LinePresenceState>;
   operations: RoomOperation[];
   stagedOps: RoomOperation[];
   stagedRedoOps: RoomOperation[];
@@ -178,6 +188,7 @@ interface RoomStoreState {
   removeDocument: (docId: string) => void;
   setDocEdit: (docId: string, edit: DocContentEdit) => void;
   setDocCollab: (docId: string, collab: DocCollabState) => void;
+  setLinePresence: (entry: LinePresenceState) => void;
   setLayout: (layout: { panelCount: number; panels: PanelConfig[] }) => void;
   applyPresenterLayout: (layout: { panelCount: number; panels: PanelConfig[] }) => void;
   applyPresenterNavigate: (docId: string, page: number) => void;
@@ -213,6 +224,7 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
   docEdits: {},
   stagedDocEdits: {},
   docCollab: {},
+  linePresence: {},
   operations: [],
   stagedOps: [],
   stagedRedoOps: [],
@@ -519,6 +531,22 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
           [docId]: collab,
         },
         draftMode: shouldSwitchToLive ? false : state.draftMode,
+      };
+    }),
+
+  setLinePresence: (entry) =>
+    set((state) => {
+      if (!entry.docId || entry.line <= 0) {
+        if (!(entry.participantId in state.linePresence)) return state;
+        const next = { ...state.linePresence };
+        delete next[entry.participantId];
+        return { linePresence: next };
+      }
+      return {
+        linePresence: {
+          ...state.linePresence,
+          [entry.participantId]: entry,
+        },
       };
     }),
 

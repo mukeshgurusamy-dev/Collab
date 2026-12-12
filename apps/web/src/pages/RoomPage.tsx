@@ -171,6 +171,7 @@ export default function RoomPage() {
   const [showTimerMenu, setShowTimerMenu] = useState(false);
   const [showInviteMenu, setShowInviteMenu] = useState(false);
   const [showStyleMenu, setShowStyleMenu] = useState(false);
+  const [showQuickMenu, setShowQuickMenu] = useState(false);
   const [showDraftPushModal, setShowDraftPushModal] = useState(false);
   const [switchToLiveAfterModal, setSwitchToLiveAfterModal] = useState(false);
   const [roomTitle, setRoomTitle] = useState('');
@@ -786,6 +787,7 @@ export default function RoomPage() {
         setShowDraftPushModal(false);
         setSwitchToLiveAfterModal(false);
         setShowStyleMenu(false);
+        setShowQuickMenu(false);
         setShowHostMenu(false);
         setShowAddMenu(false);
         setShowTimerMenu(false);
@@ -1560,6 +1562,34 @@ export default function RoomPage() {
               </div>
             )}
 
+            {/* Follow Live / Following (Always visible, 1-click for Editors & Students) */}
+            {!isCreator && (
+              <button
+                onClick={() => {
+                  const next = !store.followPresenter;
+                  if (next) handleClosePrivateFile();
+                  store.setFollowPresenter(next);
+                }}
+                title={
+                  store.followPresenter
+                    ? 'Following presenter live — click to explore in Free View'
+                    : 'Free View — click to snap smoothly back to presenter live flow'
+                }
+                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                  store.followPresenter
+                    ? isDarkUi
+                      ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/60'
+                      : 'border-[#15803D]/30 bg-[#F0FDF4] text-[#15803D] hover:bg-emerald-100'
+                    : isDarkUi
+                    ? 'border-blue-500/40 bg-blue-950/50 text-blue-300 hover:bg-blue-900/60'
+                    : 'border-[#2563EB]/30 bg-[#EFF6FF] text-[#2563EB] hover:bg-blue-100'
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                <span>{store.followPresenter ? 'Following' : 'Follow Live'}</span>
+              </button>
+            )}
+
             {/* Invite (Creator) */}
             {isCreator && (
               <div className="relative">
@@ -2112,7 +2142,7 @@ export default function RoomPage() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <main
           ref={mainScrollRef}
-          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden px-2 pt-2 pb-16 sm:px-3 sm:pt-2.5 sm:pb-16 transition-colors ${
+          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden p-2 sm:p-2.5 transition-colors ${
             isDarkUi ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
           }`}
         >
@@ -2697,7 +2727,7 @@ export default function RoomPage() {
           </div>
 
           {liveCaption && showCaptions && (
-            <div className="fixed bottom-16 left-1/2 z-20 flex max-w-xl -translate-x-1/2 items-center gap-3 rounded-lg bg-[#18181B]/90 px-4 py-2 text-xs text-white shadow-lg">
+            <div className="absolute bottom-4 left-1/2 z-20 flex max-w-xl -translate-x-1/2 items-center gap-3 rounded-lg bg-[#18181B]/90 px-4 py-2 text-xs text-white shadow-lg">
               <span>{liveCaption}</span>
               <button
                 onClick={() => setShowCaptions(false)}
@@ -2708,81 +2738,115 @@ export default function RoomPage() {
             </div>
           )}
 
-          {/* Responsive Student Freedom Bar: Edge-to-edge Thumb Dock on Mobile, Floating Pill on Desktop */}
-          <div
-            className={`fixed inset-x-0 bottom-0 z-20 flex items-center justify-around gap-1 border-t px-2 py-1.5 backdrop-blur-md lg:inset-x-auto lg:bottom-3 lg:left-1/2 lg:-translate-x-1/2 lg:justify-center lg:gap-1.5 lg:rounded-full lg:border lg:px-2.5 lg:py-1.5 lg:shadow-lg ${
-              isDarkUi
-                ? 'border-zinc-800 bg-[#1B1B20]/95 text-zinc-100'
-                : 'border-[#E2DFD7] bg-white/95 text-[#18181B]'
-            }`}
-          >
+          {/* On-Demand Quick Actions Trigger (keeps 100% of board/file unobstructed until clicked!) */}
+          <div className="absolute bottom-3.5 right-3.5 z-30 flex flex-col items-end gap-2">
+            {showQuickMenu && (
+              <div
+                className={`w-52 space-y-1 rounded-2xl border p-2 text-xs shadow-2xl backdrop-blur-md ${
+                  isDarkUi
+                    ? 'border-zinc-700 bg-[#1B1B20]/95 text-zinc-100'
+                    : 'border-[#E2DFD7] bg-white/95 text-[#18181B]'
+                }`}
+              >
+                <button
+                  onClick={() => {
+                    store.setTool('ask_pin');
+                    setDrawerTab('qa');
+                    setUnreadQaCount(0);
+                    setShowQuickMenu(false);
+                  }}
+                  className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 font-semibold transition ${
+                    isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#EFF6FF] hover:text-[#2563EB]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <HelpCircle className="h-4 w-4 text-[#2563EB]" />
+                    Ask Question
+                  </span>
+                  {unreadQaCount > 0 && (
+                    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                      {unreadQaCount > 9 ? '9+' : unreadQaCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  onClick={() => {
+                    setDrawerTab('notes');
+                    setShowQuickMenu(false);
+                  }}
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium transition ${
+                    isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
+                  }`}
+                >
+                  <StickyNote className="h-4 w-4 text-amber-500" />
+                  Private Notes
+                </button>
+                <button
+                  onClick={() => {
+                    sendWs({ type: 'SLOW_DOWN' });
+                    setShowQuickMenu(false);
+                  }}
+                  title="Anonymously signal the host that you need more time"
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium text-[#B45309] transition dark:text-amber-300 ${
+                    isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#FFFBEB]'
+                  }`}
+                >
+                  <Hand className="h-4 w-4" />
+                  Need More Time
+                </button>
+                {!canEdit && !isCreator && (
+                  <button
+                    onClick={() => {
+                      sendWs({ type: 'REQUEST_EDIT' });
+                      store.setBannerNotice('Editing request sent to the creator.');
+                      setShowQuickMenu(false);
+                    }}
+                    className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium text-[#2563EB] transition ${
+                      isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#EFF6FF]'
+                    }`}
+                  >
+                    <PenTool className="h-4 w-4" />
+                    Request Edit Access
+                  </button>
+                )}
+                <div className={`my-1 h-px ${isDarkUi ? 'bg-zinc-800' : 'bg-[#E2DFD7]'}`} />
+                <button
+                  onClick={() => {
+                    setShowQuickMenu(false);
+                    navigate(`/export/${roomId}`);
+                  }}
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium transition ${
+                    isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
+                  }`}
+                >
+                  <Download className="h-4 w-4 text-emerald-600" />
+                  Download Pack
+                </button>
+              </div>
+            )}
+
             <button
-              onClick={() => {
-                store.setTool('ask_pin');
-                setDrawerTab('qa');
-                setUnreadQaCount(0);
-              }}
-              className="relative inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white sm:px-3.5"
+              type="button"
+              onClick={() => setShowQuickMenu((v) => !v)}
+              title="Quick actions: Ask, Private Notes, Need more time & Download"
+              className={`relative inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border shadow-lg transition ${
+                showQuickMenu
+                  ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                  : isDarkUi
+                  ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100 hover:bg-zinc-800'
+                  : 'border-[#E2DFD7] bg-white text-[#18181B] hover:bg-[#F8F7F4]'
+              }`}
             >
-              <HelpCircle className="h-3.5 w-3.5" /> Ask
-              {unreadQaCount > 0 && (
-                <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+              {showQuickMenu ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <MessageSquare className="h-4 w-4 text-[#2563EB]" />
+              )}
+              {!showQuickMenu && unreadQaCount > 0 && (
+                <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white shadow-xs">
                   {unreadQaCount > 9 ? '9+' : unreadQaCount}
                 </span>
               )}
-            </button>
-            <button
-              onClick={() => setDrawerTab('notes')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium hover:bg-[#F1EFEA] sm:px-3"
-            >
-              <StickyNote className="h-3.5 w-3.5" /> <span className="hidden xs:inline">Notes</span><span className="hidden md:inline"> (Private)</span>
-            </button>
-            {!isCreator && (
-              <button
-                onClick={() => {
-                  const next = !store.followPresenter;
-                  if (next) handleClosePrivateFile();
-                  store.setFollowPresenter(next);
-                }}
-                title={
-                  store.followPresenter
-                    ? 'Following presenter live — click to explore in Free View'
-                    : 'Free View — click to snap smoothly back to presenter live flow'
-                }
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                  store.followPresenter
-                    ? 'bg-[#F0FDF4] text-[#15803D] border border-[#15803D]/25 hover:bg-emerald-100'
-                    : 'bg-[#EFF6FF] text-[#2563EB] border border-[#2563EB]/30 hover:bg-blue-100'
-                }`}
-              >
-                <Radio className="h-3.5 w-3.5" />
-                {store.followPresenter ? 'Following' : 'Follow Live'}
-              </button>
-            )}
-            {!canEdit && !isCreator && (
-              <button
-                onClick={() => {
-                  sendWs({ type: 'REQUEST_EDIT' });
-                  store.setBannerNotice('Editing request sent to the creator.');
-                }}
-                className="hidden sm:inline-flex min-h-[38px] items-center gap-1 rounded-full border border-[#2563EB]/30 bg-[#EFF6FF] px-3 py-1.5 text-xs font-medium text-[#2563EB]"
-              >
-                Request edit
-              </button>
-            )}
-            <button
-              onClick={() => sendWs({ type: 'SLOW_DOWN' })}
-              title="Anonymously signal the host that you need more time"
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[#B45309] hover:bg-[#FFFBEB] sm:px-3"
-            >
-              <span className="sm:hidden">Slow</span>
-              <span className="hidden sm:inline">Need more time</span>
-            </button>
-            <button
-              onClick={() => navigate(`/export/${roomId}`)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium hover:bg-[#F1EFEA] sm:px-3"
-            >
-              <Download className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Download</span>
             </button>
           </div>
         </main>

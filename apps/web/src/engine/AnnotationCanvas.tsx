@@ -187,11 +187,11 @@ export default function AnnotationCanvas({
       height: Math.max(1, container.clientHeight || container.getBoundingClientRect().height),
     };
     stageSizeRef.current = rect;
-    // Cap backing GPU texture dimension at 8192px so tall 500-line code files stay 100% GPU-accelerated
-    const maxDim = Math.max(1, rect.width, rect.height);
-    const dpr = Math.min(rawDpr, 8192 / maxDim);
-    canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    // Scale X and Y DPR independently so wide/tall code files stay full Retina horizontally and sharp vertically within GPU texture limits!
+    const dprX = Math.min(rawDpr, 8192 / Math.max(1, rect.width));
+    const dprY = Math.min(rawDpr, 14000 / Math.max(1, rect.height));
+    canvas.width = Math.max(1, Math.round(rect.width * dprX));
+    canvas.height = Math.max(1, Math.round(rect.height * dprY));
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -295,13 +295,15 @@ export default function AnnotationCanvas({
           ctx.fillText(t.text, px, py);
         }
         ctx.restore();
-        const normW = Math.max(0.06, measuredW / Math.max(1, rect.width));
-        const normH = Math.max(0.03, (scaledFont * 1.25) / Math.max(1, rect.height));
+        const normW = Math.max(40 / Math.max(1, rect.width), measuredW / Math.max(1, rect.width));
+        const normH = Math.max(20 / Math.max(1, rect.height), (scaledFont * 1.25) / Math.max(1, rect.height));
+        const padX = 6 / Math.max(1, rect.width);
+        const padBottom = 6 / Math.max(1, rect.height);
         tree.insert({
-          minX: Math.max(0, t.x - 0.008),
+          minX: Math.max(0, t.x - padX),
           minY: Math.max(0, t.y - normH),
-          maxX: Math.min(1, t.x + normW + 0.008),
-          maxY: Math.min(1, t.y + 0.012),
+          maxX: Math.min(1, t.x + normW + padX),
+          maxY: Math.min(1, t.y + padBottom),
           opId: op.opId,
         });
       }
@@ -354,9 +356,10 @@ export default function AnnotationCanvas({
       const rh = Math.max(1, container.clientHeight || stageSizeRef.current.height);
       const r = { width: rw, height: rh };
       const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
-      const dpr = Math.min(rawDpr, 8192 / Math.max(1, rw, rh));
-      const targetW = Math.max(1, Math.round(rw * dpr));
-      const targetH = Math.max(1, Math.round(rh * dpr));
+      const dprX = Math.min(rawDpr, 8192 / Math.max(1, rw));
+      const dprY = Math.min(rawDpr, 14000 / Math.max(1, rh));
+      const targetW = Math.max(1, Math.round(rw * dprX));
+      const targetH = Math.max(1, Math.round(rh * dprY));
       if (active.width !== targetW || active.height !== targetH) {
         active.width = targetW;
         active.height = targetH;
@@ -629,11 +632,13 @@ export default function AnnotationCanvas({
       if (!canEdit) return;
 
       if (tool === 'select') {
+        const hitW = 16 / Math.max(1, container.clientWidth || stageSizeRef.current.width || 900);
+        const hitH = 16 / Math.max(1, container.clientHeight || stageSizeRef.current.height || 560);
         const hits = rbushRef.current.search({
-          minX: pt[0] - 0.025,
-          minY: pt[1] - 0.025,
-          maxX: pt[0] + 0.025,
-          maxY: pt[1] + 0.025,
+          minX: pt[0] - hitW,
+          minY: pt[1] - hitH,
+          maxX: pt[0] + hitW,
+          maxY: pt[1] + hitH,
         });
         if (hits.length > 0) {
           const targetHit = hits[hits.length - 1];
@@ -658,11 +663,13 @@ export default function AnnotationCanvas({
       }
 
       if (tool === 'eraser') {
+        const hitW = 14 / Math.max(1, container.clientWidth || stageSizeRef.current.width || 900);
+        const hitH = 14 / Math.max(1, container.clientHeight || stageSizeRef.current.height || 560);
         const hits = rbushRef.current.search({
-          minX: pt[0] - 0.02,
-          minY: pt[1] - 0.02,
-          maxX: pt[0] + 0.02,
-          maxY: pt[1] + 0.02,
+          minX: pt[0] - hitW,
+          minY: pt[1] - hitH,
+          maxX: pt[0] + hitW,
+          maxY: pt[1] + hitH,
         });
         if (hits.length > 0) {
           const opId = crypto.randomUUID();
@@ -704,11 +711,13 @@ export default function AnnotationCanvas({
         shapeEndRef.current = { x: pt[0], y: pt[1] };
       } else if (tool === 'text') {
         // First check if user clicked an existing text label so clicking it edits in-place instead of creating a duplicate!
+        const hitW = 14 / Math.max(1, container.clientWidth || stageSizeRef.current.width || 900);
+        const hitH = 14 / Math.max(1, container.clientHeight || stageSizeRef.current.height || 560);
         const hits = rbushRef.current.search({
-          minX: pt[0] - 0.02,
-          minY: pt[1] - 0.02,
-          maxX: pt[0] + 0.02,
-          maxY: pt[1] + 0.02,
+          minX: pt[0] - hitW,
+          minY: pt[1] - hitH,
+          maxX: pt[0] + hitW,
+          maxY: pt[1] + hitH,
         });
         for (let i = hits.length - 1; i >= 0; i--) {
           const candidate = pageOpsMapRef.current.get(hits[i].opId);
@@ -856,7 +865,9 @@ export default function AnnotationCanvas({
         draggingOpRef.current = null;
         setLocalDraggingOpId(null);
         if (!isDraft) onLiveDrawRef.current?.('clear');
-        if (Math.hypot(dx, dy) > 0.012) {
+        const rw = Math.max(1, container.clientWidth || stageSizeRef.current.width || 900);
+        const rh = Math.max(1, container.clientHeight || stageSizeRef.current.height || 560);
+        if (Math.hypot(dx * rw, dy * rh) > 6) {
           emitOrStageOp('move', { targetOpId: op.opId, dx, dy });
         } else if (op.kind === 'text') {
           const t = op.payload as {

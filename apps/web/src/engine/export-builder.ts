@@ -93,8 +93,8 @@ export interface ExportOptions {
   onProgress?: (pct: number, label: string) => void;
 }
 
-function hexToRgbTuple(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '');
+function hexToRgbTuple(hex?: string): [number, number, number] {
+  const clean = (hex || '#18181B').replace('#', '');
   const r = parseInt(clean.slice(0, 2), 16) / 255;
   const g = parseInt(clean.slice(2, 4), 16) / 255;
   const b = parseInt(clean.slice(4, 6), 16) / 255;
@@ -470,79 +470,87 @@ export async function buildAnnotatedNotesPdf(
         const { width, height } = page.getSize();
         const resolvedOps = parseDocPageOps(snapshot, doc.id, doc.version, p);
         for (const op of resolvedOps) {
-          if (op.kind === 'stroke' || op.kind === 'highlighter') {
-            const payload = op.payload as {
-              points: NormalizedPoint[];
-              color: string;
-              size: number;
-            };
-            const pdfPoints = payload.points.map(([nx, ny, pr]) => [
-              nx * width,
-              ny * height,
-              pr,
-            ]);
-            const outline = getStroke(pdfPoints, {
-              size: op.kind === 'highlighter' ? payload.size * 3 : payload.size,
-              thinning: op.kind === 'highlighter' ? 0 : 0.45,
-            });
-            const svgPath = getSvgPathFromStroke(outline);
-            if (svgPath) {
-              const [r, g, b] = hexToRgbTuple(payload.color);
-              page.drawSvgPath(svgPath, {
-                x: 0,
-                y: height,
+          try {
+            if (op.kind === 'stroke' || op.kind === 'highlighter') {
+              const payload = op.payload as {
+                points?: NormalizedPoint[];
+                color?: string;
+                size?: number;
+              };
+              if (!Array.isArray(payload.points) || payload.points.length === 0) continue;
+              const pdfPoints = payload.points.map(([nx, ny, pr]) => [
+                nx * width,
+                ny * height,
+                pr,
+              ]);
+              const baseSize = Number(payload.size) || 4;
+              const outline = getStroke(pdfPoints, {
+                size: op.kind === 'highlighter' ? baseSize * 3 : baseSize,
+                thinning: op.kind === 'highlighter' ? 0 : 0.45,
+              });
+              const svgPath = getSvgPathFromStroke(outline);
+              if (svgPath) {
+                const [r, g, b] = hexToRgbTuple(payload.color);
+                page.drawSvgPath(svgPath, {
+                  x: 0,
+                  y: height,
+                  color: rgb(r, g, b),
+                  opacity: op.kind === 'highlighter' ? 0.32 : 1,
+                });
+              }
+            } else if (op.kind === 'shape') {
+              const s = op.payload as {
+                shape?: 'rect' | 'arrow';
+                x1: number;
+                y1: number;
+                x2: number;
+                y2: number;
+                color?: string;
+                size?: number;
+              };
+              const [r, g, b] = hexToRgbTuple(s.color);
+              const sw = Number(s.size) || 3;
+              const px1 = s.x1 * width;
+              const py1 = (1 - s.y1) * height;
+              const px2 = s.x2 * width;
+              const py2 = (1 - s.y2) * height;
+              if (s.shape === 'rect') {
+                page.drawRectangle({
+                  x: Math.min(px1, px2),
+                  y: Math.min(py1, py2),
+                  width: Math.abs(px2 - px1),
+                  height: Math.abs(py2 - py1),
+                  borderColor: rgb(r, g, b),
+                  borderWidth: sw,
+                });
+              } else {
+                page.drawLine({
+                  start: { x: px1, y: py1 },
+                  end: { x: px2, y: py2 },
+                  color: rgb(r, g, b),
+                  thickness: sw,
+                });
+              }
+            } else if (op.kind === 'text') {
+              const t = op.payload as {
+                x: number;
+                y: number;
+                text?: string;
+                color?: string;
+                fontSize?: number;
+              };
+              if (!t.text) continue;
+              const [r, g, b] = hexToRgbTuple(t.color);
+              page.drawText(sanitizePdfText(t.text), {
+                x: t.x * width,
+                y: (1 - t.y) * height,
+                size: Number(t.fontSize) || 14,
+                font: boldFont,
                 color: rgb(r, g, b),
-                opacity: op.kind === 'highlighter' ? 0.32 : 1,
               });
             }
-          } else if (op.kind === 'shape') {
-            const s = op.payload as {
-              shape: 'rect' | 'arrow';
-              x1: number;
-              y1: number;
-              x2: number;
-              y2: number;
-              color: string;
-              size: number;
-            };
-            const [r, g, b] = hexToRgbTuple(s.color);
-            const px1 = s.x1 * width;
-            const py1 = (1 - s.y1) * height;
-            const px2 = s.x2 * width;
-            const py2 = (1 - s.y2) * height;
-            if (s.shape === 'rect') {
-              page.drawRectangle({
-                x: Math.min(px1, px2),
-                y: Math.min(py1, py2),
-                width: Math.abs(px2 - px1),
-                height: Math.abs(py2 - py1),
-                borderColor: rgb(r, g, b),
-                borderWidth: s.size,
-              });
-            } else {
-              page.drawLine({
-                start: { x: px1, y: py1 },
-                end: { x: px2, y: py2 },
-                color: rgb(r, g, b),
-                thickness: s.size,
-              });
-            }
-          } else if (op.kind === 'text') {
-            const t = op.payload as {
-              x: number;
-              y: number;
-              text: string;
-              color: string;
-              fontSize: number;
-            };
-            const [r, g, b] = hexToRgbTuple(t.color);
-            page.drawText(sanitizePdfText(t.text), {
-              x: t.x * width,
-              y: (1 - t.y) * height,
-              size: t.fontSize,
-              font: boldFont,
-              color: rgb(r, g, b),
-            });
+          } catch {
+            // Skip any malformed ink op without aborting PDF generation
           }
         }
       }

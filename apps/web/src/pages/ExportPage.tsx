@@ -106,19 +106,24 @@ export default function ExportPage() {
     onProgress: (pct, label) => setProgress({ pct, label }),
   });
 
+  const safeFilename = (raw: string) =>
+    raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/\s+/g, ' ').trim() || 'StudyTogether';
+
   const triggerDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = safeFilename(filename);
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
     a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
   const handleDownloadPdf = async () => {
     if (!snapshot || selectedDocIds.length === 0) return;
+    setError(null);
     setBusy('pdf');
     setProgress({ pct: 25, label: 'Building Annotated PDF...' });
     try {
@@ -128,6 +133,8 @@ export default function ExportPage() {
         new Blob([bytes as BlobPart], { type: 'application/pdf' }),
         `${snapshot.roomTitle}-notes.pdf`
       );
+    } catch (err) {
+      setError(`Could not build PDF: ${err instanceof Error ? err.message : 'Unknown error'}`);
     } finally {
       setBusy(null);
       window.setTimeout(() => setProgress(null), 1200);
@@ -136,6 +143,7 @@ export default function ExportPage() {
 
   const handleDownloadZip = async (includeLargeMedia = false) => {
     if (!snapshot || selectedDocIds.length === 0) return;
+    setError(null);
     setBusy(includeLargeMedia ? 'full-zip' : 'zip');
     setProgress({ pct: 5, label: 'Starting packager...' });
     try {
@@ -146,6 +154,8 @@ export default function ExportPage() {
       );
       const suffix = includeLargeMedia ? 'complete-with-video' : 'study-pack';
       triggerDownload(zipBlob, `${snapshot.roomTitle}-${suffix}.zip`);
+    } catch (err) {
+      setError(`Could not package ZIP: ${err instanceof Error ? err.message : 'Unknown error'}`);
     } finally {
       setBusy(null);
       window.setTimeout(() => setProgress(null), 1400);
@@ -154,29 +164,39 @@ export default function ExportPage() {
 
   const handleDownloadHtml = () => {
     if (!snapshot || selectedDocIds.length === 0) return;
-    const html = buildReadableIndexHtml(
-      snapshot,
-      includePrivateNotes ? privateNotes : [],
-      bookmarks,
-      buildCurrentOptions(false)
-    );
-    triggerDownload(
-      new Blob([html], { type: 'text/html;charset=utf-8' }),
-      `${snapshot.roomTitle}-study-hub.html`
-    );
+    setError(null);
+    try {
+      const html = buildReadableIndexHtml(
+        snapshot,
+        includePrivateNotes ? privateNotes : [],
+        bookmarks,
+        buildCurrentOptions(false)
+      );
+      triggerDownload(
+        new Blob([html], { type: 'text/html;charset=utf-8' }),
+        `${snapshot.roomTitle}-study-hub.html`
+      );
+    } catch (err) {
+      setError(`Could not build Study Hub: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    }
   };
 
   const handleDownloadAnkiCsv = () => {
     if (!snapshot) return;
-    const csv = buildAnkiFlashcardsCsv(
-      snapshot,
-      includePrivateNotes ? privateNotes : [],
-      savedFlashcards
-    );
-    triggerDownload(
-      new Blob([csv], { type: 'text/csv;charset=utf-8' }),
-      `${snapshot.roomTitle}-anki-flashcards.csv`
-    );
+    setError(null);
+    try {
+      const csv = buildAnkiFlashcardsCsv(
+        snapshot,
+        includePrivateNotes ? privateNotes : [],
+        savedFlashcards
+      );
+      triggerDownload(
+        new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+        `${snapshot.roomTitle}-anki-flashcards.csv`
+      );
+    } catch (err) {
+      setError(`Could not build Anki CSV: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    }
   };
 
   const allSelected =

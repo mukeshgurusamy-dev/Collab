@@ -6,18 +6,24 @@ export function getSvgPathFromStroke(points: number[][], closed = true): string 
   const len = points.length;
   if (len < 4) return '';
 
-  let a = points[0];
-  let b = points[1];
-  let result = `M${a[0].toFixed(2)},${a[1].toFixed(2)} Q${b[0].toFixed(2)},${b[1].toFixed(2)} `;
+  const startMx = (points[0][0] + points[1][0]) / 2;
+  const startMy = (points[0][1] + points[1][1]) / 2;
+  let result = `M${points[0][0].toFixed(2)},${points[0][1].toFixed(2)} Q${points[0][0].toFixed(
+    2
+  )},${points[0][1].toFixed(2)} ${startMx.toFixed(2)},${startMy.toFixed(2)}`;
 
-  for (let i = 2; i < len; i++) {
-    a = points[i - 1];
-    b = points[i];
-    const mx = (a[0] + b[0]) / 2;
-    const my = (a[1] + b[1]) / 2;
-    result += `${mx.toFixed(2)},${my.toFixed(2)} `;
+  for (let i = 1; i < len; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % len];
+    if (!closed && i === len - 1) {
+      result += ` L${a[0].toFixed(2)},${a[1].toFixed(2)}`;
+    } else {
+      const mx = (a[0] + b[0]) / 2;
+      const my = (a[1] + b[1]) / 2;
+      result += ` Q${a[0].toFixed(2)},${a[1].toFixed(2)} ${mx.toFixed(2)},${my.toFixed(2)}`;
+    }
   }
-  if (closed) result += 'Z';
+  if (closed) result += ' Z';
   return result;
 }
 

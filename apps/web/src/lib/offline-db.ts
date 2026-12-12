@@ -180,6 +180,11 @@ export async function getAllFlashcards(): Promise<FlashcardRecord[]> {
   return db.getAll('flashcards');
 }
 
+export async function getFlashcardsForRoom(roomId: string): Promise<FlashcardRecord[]> {
+  const db = await getDb();
+  return db.getAllFromIndex('flashcards', 'by-room', roomId);
+}
+
 export async function deleteFlashcard(id: string): Promise<void> {
   const db = await getDb();
   await db.delete('flashcards', id);

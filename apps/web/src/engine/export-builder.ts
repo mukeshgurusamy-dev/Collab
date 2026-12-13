@@ -1210,7 +1210,7 @@ export async function buildFullZipPackage(
 
   onProgress?.(45, 'Building interactive Study Hub & Obsidian Markdown...');
 
-  const entries: Array<{ name: string; input: Blob | Uint8Array | string | Response }> = [
+  const entries: Array<{ name: string; input: Blob | Uint8Array | string }> = [
     {
       name: '00-START-HERE.html',
       input: buildReadableIndexHtml(snapshot, privateNotes, bookmarks, options),
@@ -1227,12 +1227,13 @@ export async function buildFullZipPackage(
     entries.push({ name: '08-anki-flashcards.csv', input: ankiCsv });
   }
 
-  const fetchMedia = async (r2Key: string): Promise<Response | null> => {
+  const fetchMedia = async (r2Key: string): Promise<Uint8Array | null> => {
     try {
       const res = await fetch(`/api/rooms/${roomId}/media?key=${encodeURIComponent(r2Key)}`, {
         credentials: 'include',
       });
-      return res.ok ? res : null;
+      if (!res.ok) return null;
+      return new Uint8Array(await res.arrayBuffer());
     } catch {
       return null;
     }

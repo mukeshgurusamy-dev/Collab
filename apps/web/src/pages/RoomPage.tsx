@@ -73,6 +73,7 @@ import UniversalFileSurface from '../engine/UniversalFileSurface';
 import VideoSurface from '../engine/VideoSurface';
 import { useSmoothScrollSync } from '../hooks/useSmoothScrollSync';
 import {
+  deleteBookmark,
   deletePrivateFile,
   deletePrivateNote,
   enqueuePendingDraft,
@@ -1059,20 +1060,64 @@ export default function RoomPage() {
     }
   };
 
+  const captureMomentSnapshot = (): string | undefined => {
+    try {
+      const stage =
+        document.querySelector<HTMLElement>('[data-grid-slot="0"]') ??
+        document.querySelector<HTMLElement>('main');
+      if (!stage) return undefined;
+      const stageRect = stage.getBoundingClientRect();
+      if (stageRect.width < 40 || stageRect.height < 40) return undefined;
+      const scale = Math.min(1.5, 1280 / Math.max(1, stageRect.width));
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(stageRect.width * scale));
+      out.height = Math.max(1, Math.round(stageRect.height * scale));
+      const ctx = out.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.fillStyle = isDarkUi ? '#18181B' : '#FFFFFF';
+      ctx.fillRect(0, 0, out.width, out.height);
+
+      // Draw visible images first, then canvases (PDF/ink layers) in DOM order
+      const mediaNodes = stage.querySelectorAll<HTMLImageElement | HTMLCanvasElement>('img, canvas');
+      for (const node of mediaNodes) {
+        const r = node.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        if (r.bottom < stageRect.top || r.top > stageRect.bottom) continue;
+        const dx = (r.left - stageRect.left) * scale;
+        const dy = (r.top - stageRect.top) * scale;
+        const dw = r.width * scale;
+        const dh = r.height * scale;
+        try {
+          if (node instanceof HTMLImageElement && (!node.complete || node.naturalWidth === 0)) {
+            continue;
+          }
+          ctx.drawImage(node, dx, dy, dw, dh);
+        } catch {
+          // Ignore tainted/unready node
+        }
+      }
+      return out.toDataURL('image/png');
+    } catch {
+      return undefined;
+    }
+  };
+
   const handleSaveBookmark = async () => {
+    const snapshotDataUrl = captureMomentSnapshot();
     const bm: BookmarkRecord = {
       id: crypto.randomUUID(),
       roomId,
       docId: activeDoc.id,
-      docTitle: activeDoc.title,
+      docTitle: activeDoc.kind === 'whiteboard' ? 'Whiteboard' : activeDoc.title,
       page: store.activePage,
-      label: `Saved moment (${activeDoc.title} · p.${store.activePage})`,
+      label: `${activeDoc.kind === 'whiteboard' ? 'Whiteboard' : activeDoc.title} · Page ${store.activePage}`,
+      snapshotDataUrl,
       createdAt: Date.now(),
     };
     await saveBookmark(bm);
-    setBookmarks((prev) => [...prev, bm]);
+    setBookmarks((prev) => [bm, ...prev]);
     sendWs({ type: 'BOOKMARK_SIGNAL', docId: activeDoc.id, page: store.activePage });
-    store.setBannerNotice(`Bookmarked ${activeDoc.title} (Page ${store.activePage}) to My Notes.`);
+    store.setBannerNotice(`Bookmarked ${bm.docTitle} (Page ${store.activePage}) with snapshot.`);
   };
 
   const noteKey = editingNoteId ?? `${roomId}:${activeDoc.id}:${store.activePage}`;
@@ -3257,18 +3302,48 @@ export default function RoomPage() {
                     <p className="mb-1.5 text-xs font-semibold text-[#52525B]">
                       Saved Moments ({bookmarks.length})
                     </p>
-                    <div className="max-h-32 space-y-1 overflow-y-auto">
+                    <div className="max-h-44 space-y-1.5 overflow-y-auto">
                       {bookmarks.map((b) => (
-                        <button
+                        <div
                           key={b.id}
-                          onClick={() => {
-                            store.setFollowPresenter(false);
-                            store.setActiveView(b.docId, b.page);
-                          }}
-                          className="block w-full truncate rounded border border-[#E2DFD7] bg-[#F8F7F4] px-2.5 py-1 text-left text-xs hover:bg-[#EFF6FF]"
+                          className="flex items-center gap-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-1.5 hover:border-[#2563EB]/50"
                         >
-                          {b.label}
-                        </button>
+                          {b.snapshotDataUrl && (
+                            <img
+                              src={b.snapshotDataUrl}
+                              alt={b.label}
+                              className="h-9 w-12 shrink-0 rounded border border-[#E2DFD7] bg-white object-cover"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              store.setFollowPresenter(false);
+                              store.setActiveView(b.docId, b.page);
+                              store.setBannerNotice(`Jumped to ${b.docTitle} (Page ${b.page}).`);
+                            }}
+                            title="Jump straight to this file & page"
+                            className="min-w-0 flex-1 cursor-pointer text-left"
+                          >
+                            <p className="truncate text-xs font-medium text-[#18181B]">
+                              {b.label}
+                            </p>
+                            <p className="text-[10px] text-[#71717A]">
+                              Click to jump · {new Date(b.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteBookmark(b.id);
+                              setBookmarks((prev) => prev.filter((item) => item.id !== b.id));
+                            }}
+                            title="Remove bookmark"
+                            className="rounded p-1 text-[#71717A] hover:bg-red-50 hover:text-red-600"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       ))}
                     </div>
                   </div>

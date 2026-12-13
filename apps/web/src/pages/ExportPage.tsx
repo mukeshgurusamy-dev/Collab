@@ -1,42 +1,35 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  Archive,
-  BookOpen,
+  ArrowLeft,
+  Check,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Download,
-  FileText,
-  Layers,
+  FileArchive,
+  FolderOpen,
   Lock,
   PenTool,
+  Sparkles,
   Square,
-  StickyNote,
-  Terminal,
+  Video,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   getBookmarksForRoom,
-  getFlashcardsForRoom,
-  getPrivateFilesForRoom,
   getPrivateNotesForRoom,
   type BookmarkRecord,
-  type FlashcardRecord,
-  type PrivateFileRecord,
   type PrivateNoteRecord,
 } from '../lib/offline-db';
 import {
-  buildAnkiFlashcardsCsv,
-  buildAnnotatedNotesPdf,
-  buildFullZipPackage,
-  buildReadableIndexHtml,
-  type ExportOptions,
+  buildStudyPackZip,
   type ExportSnapshot,
+  type PackMode,
 } from '../engine/export-builder';
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function safeFilename(raw: string): string {
+  return raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/\s+/g, ' ').trim() || 'StudyTogether';
 }
 
 export default function ExportPage() {
@@ -44,18 +37,14 @@ export default function ExportPage() {
   const [snapshot, setSnapshot] = useState<ExportSnapshot | null>(null);
   const [privateNotes, setPrivateNotes] = useState<PrivateNoteRecord[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
-  const [privateFiles, setPrivateFiles] = useState<PrivateFileRecord[]>([]);
-  const [savedFlashcards, setSavedFlashcards] = useState<FlashcardRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ pct: number; label: string } | null>(null);
 
-  // Selective custom download options
-  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [packMode, setPackMode] = useState<PackMode>('both');
   const [includePrivateNotes, setIncludePrivateNotes] = useState(true);
-  const [includeComments, setIncludeComments] = useState(true);
-  const [includeInkOverlays, setIncludeInkOverlays] = useState(true);
-  const [includePrivateFiles, setIncludePrivateFiles] = useState(false);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [showFilePicker, setShowFilePicker] = useState(false);
 
   useEffect(() => {
     api.api.rooms[':roomId'].export.$get({ param: { roomId } }).then(async (res: Response) => {
@@ -71,43 +60,13 @@ export default function ExportPage() {
       setPrivateNotes(notes.filter((n) => n.text.trim().length > 0))
     );
     void getBookmarksForRoom(roomId).then(setBookmarks);
-    void getPrivateFilesForRoom(roomId).then(setPrivateFiles);
-    void getFlashcardsForRoom(roomId).then(setSavedFlashcards);
   }, [roomId]);
-
-  const privateFilesBytes = useMemo(
-    () => privateFiles.reduce((acc, pf) => acc + (pf.blob?.size ?? 0), 0),
-    [privateFiles]
-  );
-
-  const inkCountByDoc = useMemo(() => {
-    const map = new Map<string, number>();
-    if (!snapshot) return map;
-    for (const op of snapshot.operations) {
-      if (op.kind === 'clear' || op.kind === 'undo' || op.kind === 'redo') continue;
-      map.set(op.doc_id, (map.get(op.doc_id) ?? 0) + 1);
-    }
-    return map;
-  }, [snapshot]);
 
   const toggleDoc = (docId: string) => {
     setSelectedDocIds((prev) =>
       prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
     );
   };
-
-  const buildCurrentOptions = (includeLargeMedia = false): ExportOptions => ({
-    selectedDocIds,
-    includePrivateNotes,
-    includePrivateFiles,
-    includeComments,
-    includeInkOverlays,
-    includeLargeMedia,
-    onProgress: (pct, label) => setProgress({ pct, label }),
-  });
-
-  const safeFilename = (raw: string) =>
-    raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/\s+/g, ' ').trim() || 'StudyTogether';
 
   const triggerDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
@@ -121,421 +80,363 @@ export default function ExportPage() {
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
-  const handleDownloadPdf = async () => {
+  const handleDownload = async (includeLargeMedia = false) => {
     if (!snapshot || selectedDocIds.length === 0) return;
     setError(null);
-    setBusy('pdf');
-    setProgress({ pct: 25, label: 'Building Annotated PDF...' });
+    setBusy(true);
+    setProgress({ pct: 4, label: 'Preparing your Study Pack...' });
     try {
-      const bytes = await buildAnnotatedNotesPdf(roomId, snapshot, buildCurrentOptions(false));
-      setProgress({ pct: 100, label: 'PDF Ready!' });
-      triggerDownload(
-        new Blob([bytes as BlobPart], { type: 'application/pdf' }),
-        `${snapshot.roomTitle}-notes.pdf`
-      );
+      const zipBlob = await buildStudyPackZip(roomId, snapshot, {
+        packMode,
+        selectedDocIds,
+        includePrivateNotes,
+        includeLargeMedia,
+        onProgress: (pct, label) => setProgress({ pct, label }),
+      });
+      const modeSuffix =
+        packMode === 'both'
+          ? 'Study-Pack'
+          : packMode === 'annotated'
+          ? 'Class-Work-And-Notes'
+          : 'Clean-Originals';
+      triggerDownload(zipBlob, `${snapshot.roomTitle}-${modeSuffix}.zip`);
     } catch (err) {
-      setError(`Could not build PDF: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      setError(err instanceof Error ? err.message : 'Could not package Study Pack.');
     } finally {
-      setBusy(null);
-      window.setTimeout(() => setProgress(null), 1200);
-    }
-  };
-
-  const handleDownloadZip = async (includeLargeMedia = false) => {
-    if (!snapshot || selectedDocIds.length === 0) return;
-    setError(null);
-    setBusy(includeLargeMedia ? 'full-zip' : 'zip');
-    setProgress({ pct: 5, label: 'Starting packager...' });
-    try {
-      const zipBlob = await buildFullZipPackage(
-        roomId,
-        snapshot,
-        buildCurrentOptions(includeLargeMedia)
-      );
-      const suffix = includeLargeMedia ? 'complete-with-video' : 'study-pack';
-      triggerDownload(zipBlob, `${snapshot.roomTitle}-${suffix}.zip`);
-    } catch (err) {
-      setError(`Could not package ZIP: ${err instanceof Error ? err.message : 'Unknown error'}`);
-    } finally {
-      setBusy(null);
-      window.setTimeout(() => setProgress(null), 1400);
-    }
-  };
-
-  const handleDownloadHtml = () => {
-    if (!snapshot || selectedDocIds.length === 0) return;
-    setError(null);
-    try {
-      const html = buildReadableIndexHtml(
-        snapshot,
-        includePrivateNotes ? privateNotes : [],
-        bookmarks,
-        buildCurrentOptions(false)
-      );
-      triggerDownload(
-        new Blob([html], { type: 'text/html;charset=utf-8' }),
-        `${snapshot.roomTitle}-study-hub.html`
-      );
-    } catch (err) {
-      setError(`Could not build Study Hub: ${err instanceof Error ? err.message : 'Unknown error'}`);
-    }
-  };
-
-  const handleDownloadAnkiCsv = () => {
-    if (!snapshot) return;
-    setError(null);
-    try {
-      const csv = buildAnkiFlashcardsCsv(
-        snapshot,
-        includePrivateNotes ? privateNotes : [],
-        savedFlashcards
-      );
-      triggerDownload(
-        new Blob([csv], { type: 'text/csv;charset=utf-8' }),
-        `${snapshot.roomTitle}-anki-flashcards.csv`
-      );
-    } catch (err) {
-      setError(`Could not build Anki CSV: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      setBusy(false);
+      window.setTimeout(() => setProgress(null), 1500);
     }
   };
 
   const allSelected =
-    snapshot !== null && snapshot.documents.length > 0 && selectedDocIds.length === snapshot.documents.length;
+    snapshot !== null &&
+    snapshot.documents.length > 0 &&
+    selectedDocIds.length === snapshot.documents.length;
+
+  const hasRecordings =
+    snapshot !== null &&
+    (snapshot.recordingChunks.length > 0 ||
+      snapshot.documents.some((d) => d.kind === 'video' && d.r2_key));
+
+  const modeCards: Array<{
+    id: PackMode;
+    title: string;
+    badge?: string;
+    desc: string;
+    icon: typeof Sparkles;
+  }> = [
+    {
+      id: 'both',
+      title: 'Complete Pack',
+      badge: 'Recommended',
+      desc: 'Clean originals + annotated files with drawings & notes',
+      icon: Sparkles,
+    },
+    {
+      id: 'annotated',
+      title: 'Class Work & Notes',
+      desc: 'Whiteboard, drawings, edited code, outputs & your notes',
+      icon: PenTool,
+    },
+    {
+      id: 'originals',
+      title: 'Clean Originals Only',
+      desc: 'Untouched uploaded files for fresh practice',
+      icon: FolderOpen,
+    },
+  ];
 
   return (
-    <div className="min-h-screen bg-[#F8F7F4] p-3 sm:p-6 text-[#18181B]">
-      <div className="mx-auto max-w-3xl rounded-xl border border-[#E2DFD7] bg-white p-4 sm:p-6">
-        <div className="flex items-center justify-between border-b border-[#E2DFD7] pb-4">
-          <div>
-            <p className="text-xs font-medium text-[#15803D]">Offline Study Pack Builder</p>
-            <h1 className="font-display text-2xl font-bold">
-              {snapshot?.roomTitle ?? 'Loading session...'}
-            </h1>
-          </div>
-          <Link to="/hub" className="text-sm font-medium text-[#2563EB] hover:underline">
-            Back to Hub
+    <div className="min-h-screen bg-[#F8F7F4] px-3 py-6 sm:px-6 sm:py-10 text-[#18181B]">
+      <div className="mx-auto max-w-2xl">
+        {/* Top Navigation */}
+        <div className="mb-4 flex items-center justify-between text-xs font-medium text-[#52525B]">
+          <Link
+            to={`/room/${roomId}`}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-white hover:text-[#18181B]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Room
+          </Link>
+          <Link to="/hub" className="rounded-lg px-2 py-1 hover:bg-white hover:text-[#18181B]">
+            Hub
           </Link>
         </div>
 
-        {error && <p className="mt-4 text-sm text-[#B91C1C]">{error}</p>}
+        <div className="rounded-2xl border border-[#E2DFD7] bg-white p-5 sm:p-7 shadow-xs">
+          {/* Header */}
+          <div className="border-b border-[#E2DFD7] pb-5">
+            <p className="text-xs font-semibold uppercase tracking-wide text-[#2563EB]">
+              Download Study Pack
+            </p>
+            <h1 className="mt-1 font-display text-2xl font-bold text-[#18181B]">
+              {snapshot?.roomTitle ?? 'Loading session...'}
+            </h1>
+            <p className="mt-1 text-xs text-[#71717A]">
+              Opens natively on any phone or laptop — real PDFs, PNGs, and runnable code. Auto-expires
+              in 72 hours.
+            </p>
+          </div>
 
-        {snapshot && (
-          <div className="mt-5 space-y-4">
-            {/* Pack Contents Overview */}
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              <div className="rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3">
-                <p className="text-[11px] text-[#52525B]">Selected Files</p>
-                <p className="font-display text-lg font-bold">
-                  {selectedDocIds.length}
-                  <span className="ml-1 text-xs font-normal text-[#71717A]">
-                    / {snapshot.documents.length}
-                  </span>
+          {error && (
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+              {error}
+            </div>
+          )}
+
+          {snapshot && (
+            <div className="mt-5 space-y-5">
+              {/* 1. Choose Pack Mode */}
+              <div>
+                <p className="mb-2.5 text-xs font-semibold text-[#52525B]">
+                  1. Choose what to download
                 </p>
-              </div>
-              <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
-                <p className="text-[11px] text-amber-800">Private Notes</p>
-                <p className="font-display text-lg font-bold text-amber-900">
-                  {includePrivateNotes ? privateNotes.length : 0}
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3">
-                <p className="text-[11px] text-[#52525B]">Comments</p>
-                <p className="font-display text-lg font-bold">
-                  {includeComments ? snapshot.questions.length : 0}
-                  {includeComments && (
-                    <span className="ml-1 text-xs font-normal text-[#71717A]">
-                      ({snapshot.replies.length} replies)
-                    </span>
-                  )}
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3">
-                <p className="text-[11px] text-[#52525B]">Recordings</p>
-                <p className="font-display text-lg font-bold">{snapshot.recordingChunks.length}</p>
-              </div>
-            </div>
-
-            <div className="rounded-lg bg-[#F1EFEA] p-3.5 text-xs text-[#52525B]">
-              Snapshot <strong>#{snapshot.snapshotSeq}</strong>. Bundles an interactive offline{' '}
-              <strong>Study Hub</strong> (search, dark mode, flashcards, self-test, print handout),{' '}
-              <strong>Layer 2 Vector Ink overlays</strong> with a 1-click Ink toggle, code{' '}
-              <strong>outputs &amp; OCR text</strong>, <strong>Obsidian/Notion Markdown</strong>, and{' '}
-              <strong>Anki CSV</strong>. <strong>Auto-expires after 72h</strong> — download now to
-              keep forever.
-            </div>
-
-            {/* Live Packaging Progress Bar */}
-            {progress && (
-              <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3">
-                <div className="flex items-center justify-between text-xs font-medium text-[#1D4ED8]">
-                  <span>{progress.label}</span>
-                  <span>{progress.pct}%</span>
-                </div>
-                <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-blue-100">
-                  <div
-                    className="h-full rounded-full bg-[#2563EB] transition-all duration-200"
-                    style={{ width: `${Math.min(100, Math.max(4, progress.pct))}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Primary Download Actions */}
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              <button
-                onClick={() => handleDownloadZip(false)}
-                disabled={busy !== null || selectedDocIds.length === 0}
-                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-3 py-3 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Archive className="h-4 w-4 shrink-0" />
-                {busy === 'zip' ? 'Packaging...' : 'Full Study Pack ZIP'}
-              </button>
-
-              <button
-                onClick={handleDownloadHtml}
-                disabled={busy !== null || selectedDocIds.length === 0}
-                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E2DFD7] bg-white px-3 py-3 text-xs font-semibold hover:bg-[#F8F7F4] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <BookOpen className="h-4 w-4 shrink-0 text-emerald-600" />
-                Offline Study Hub
-              </button>
-
-              <button
-                onClick={handleDownloadPdf}
-                disabled={busy !== null || selectedDocIds.length === 0}
-                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E2DFD7] bg-white px-3 py-3 text-xs font-semibold hover:bg-[#F8F7F4] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <FileText className="h-4 w-4 shrink-0 text-[#2563EB]" />
-                {busy === 'pdf' ? 'Building PDF...' : 'Annotated PDF'}
-              </button>
-
-              <button
-                onClick={handleDownloadAnkiCsv}
-                disabled={busy !== null}
-                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E2DFD7] bg-white px-3 py-3 text-xs font-semibold hover:bg-[#F8F7F4] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Layers className="h-4 w-4 shrink-0 text-violet-600" />
-                Anki CSV Cards
-              </button>
-            </div>
-
-            {/* Selective Include Toggles */}
-            <div className="rounded-lg border border-[#E2DFD7] p-3.5">
-              <p className="mb-2.5 text-xs font-semibold text-[#18181B]">
-                Customize What Goes Into Your Pack
-              </p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-md bg-[#F8F7F4] p-2.5 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={includePrivateNotes}
-                    onChange={(e) => setIncludePrivateNotes(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563EB]"
-                  />
-                  <div>
-                    <span className="font-semibold text-[#18181B]">
-                      Include My Private Notes ({privateNotes.length})
-                    </span>
-                    <p className="text-[11px] text-[#71717A]">
-                      Uncheck to share a clean pack with classmates
-                    </p>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-md bg-[#F8F7F4] p-2.5 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={includeInkOverlays}
-                    onChange={(e) => setIncludeInkOverlays(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563EB]"
-                  />
-                  <div>
-                    <span className="font-semibold text-[#18181B]">
-                      Include Teacher Ink Overlays
-                    </span>
-                    <p className="text-[11px] text-[#71717A]">
-                      Vector Layer 2 drawings (toggleable ON/OFF offline)
-                    </p>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-md bg-[#F8F7F4] p-2.5 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={includeComments}
-                    onChange={(e) => setIncludeComments(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563EB]"
-                  />
-                  <div>
-                    <span className="font-semibold text-[#18181B]">
-                      Include Comments &amp; Replies ({snapshot.questions.length})
-                    </span>
-                    <p className="text-[11px] text-[#71717A]">
-                      Threaded discussions + Self-Test Mode
-                    </p>
-                  </div>
-                </label>
-
-                {privateFiles.length > 0 && (
-                  <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-amber-200 bg-amber-50/60 p-2.5 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={includePrivateFiles}
-                      onChange={(e) => setIncludePrivateFiles(e.target.checked)}
-                      className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563EB]"
-                    />
-                    <div>
-                      <span className="font-semibold text-amber-950">
-                        Include My Private Files ({privateFiles.length} ·{' '}
-                        {formatBytes(privateFilesBytes)})
-                      </span>
-                      <p className="text-[11px] text-amber-800">
-                        Bundled from your device into 07-my-private-files/
-                      </p>
-                    </div>
-                  </label>
-                )}
-              </div>
-            </div>
-
-            {/* Per-File Selective Picker */}
-            {snapshot.documents.length > 0 && (
-              <div className="rounded-lg border border-[#E2DFD7] p-3.5">
-                <div className="mb-2 flex items-center justify-between">
-                  <p className="text-xs font-semibold text-[#18181B]">
-                    Pick Materials ({selectedDocIds.length}/{snapshot.documents.length} selected)
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedDocIds(allSelected ? [] : snapshot.documents.map((d) => d.id))
-                    }
-                    className="text-[11px] font-medium text-[#2563EB] hover:underline"
-                  >
-                    {allSelected ? 'Deselect all' : 'Select all'}
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  {snapshot.documents.map((doc) => {
-                    const checked = selectedDocIds.includes(doc.id);
-                    const noteCount = privateNotes.filter((n) => {
-                      const links =
-                        n.linkedDocIds && n.linkedDocIds.length > 0 ? n.linkedDocIds : [n.docId];
-                      return links.includes(doc.id);
-                    }).length;
-                    const edit = snapshot.docEdits?.[doc.id];
-                    const inkCount = inkCountByDoc.get(doc.id) ?? 0;
-                    const hasOutput = Boolean(edit?.runResult);
-                    const hasOcr = doc.kind === 'image' && Boolean(edit?.textContent?.trim());
-
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  {modeCards.map((card) => {
+                    const active = packMode === card.id;
+                    const Icon = card.icon;
                     return (
                       <button
-                        key={doc.id}
+                        key={card.id}
                         type="button"
-                        onClick={() => toggleDoc(doc.id)}
-                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
-                          checked
-                            ? 'bg-[#F8F7F4] text-[#18181B]'
-                            : 'bg-white text-[#A1A1AA] opacity-70 hover:opacity-100'
+                        onClick={() => setPackMode(card.id)}
+                        className={`relative flex cursor-pointer flex-col items-start rounded-xl border p-3.5 text-left transition ${
+                          active
+                            ? 'border-[#2563EB] bg-[#EFF6FF]/60 ring-1 ring-[#2563EB]'
+                            : 'border-[#E2DFD7] bg-white hover:border-[#A1A1AA] hover:bg-[#F8F7F4]'
                         }`}
                       >
-                        <span className="flex min-w-0 items-center gap-2 font-medium">
-                          {checked ? (
-                            <CheckSquare className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
-                          ) : (
-                            <Square className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" />
-                          )}
-                          <span className="truncate">
-                            {doc.kind === 'whiteboard' ? 'Shared Whiteboard' : doc.title}
+                        <div className="flex w-full items-center justify-between">
+                          <span
+                            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${
+                              active ? 'bg-[#2563EB] text-white' : 'bg-[#F1EFEA] text-[#52525B]'
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5" />
                           </span>
-                        </span>
-                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                          {edit && (
-                            <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB]">
-                              Edited
-                            </span>
-                          )}
-                          {hasOutput && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                              <Terminal className="h-2.5 w-2.5" />
-                              Output
-                            </span>
-                          )}
-                          {hasOcr && (
-                            <span className="rounded bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700">
-                              OCR
-                            </span>
-                          )}
-                          {inkCount > 0 && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                              <PenTool className="h-2.5 w-2.5" />
-                              {inkCount} ink
-                            </span>
-                          )}
-                          {includePrivateNotes && noteCount > 0 && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                              <StickyNote className="h-2.5 w-2.5" />
-                              {noteCount} {noteCount === 1 ? 'note' : 'notes'}
+                          {active && (
+                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#2563EB] text-white">
+                              <Check className="h-3 w-3" />
                             </span>
                           )}
                         </div>
+                        <div className="mt-2.5 flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-[#18181B]">{card.title}</span>
+                        </div>
+                        {card.badge && (
+                          <span className="mt-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            {card.badge}
+                          </span>
+                        )}
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-[#52525B]">
+                          {card.desc}
+                        </p>
                       </button>
                     );
                   })}
                 </div>
               </div>
-            )}
 
-            {(snapshot.recordingChunks.length > 0 ||
-              snapshot.documents.some((d) => d.kind === 'video' && d.r2_key)) && (
-              <div className="rounded-lg border border-[#E2DFD7] p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold flex items-center gap-2">
-                    <Download className="h-4 w-4 text-[#2563EB]" />
-                    Recordings &amp; Videos (Direct Stream — Safe on Phones)
-                  </h2>
-                  <button
-                    onClick={() => handleDownloadZip(true)}
-                    disabled={busy !== null || selectedDocIds.length === 0}
-                    className="hidden sm:inline-flex text-xs font-medium text-[#2563EB] hover:underline disabled:opacity-50"
-                  >
-                    {busy === 'full-zip' ? 'Bundling...' : 'Bundle all into Desktop ZIP'}
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {snapshot.documents
-                    .filter((d) => d.kind === 'video' && d.r2_key)
-                    .map((v) => (
-                      <a
-                        key={v.id}
-                        href={`/api/rooms/${roomId}/media?key=${encodeURIComponent(v.r2_key!)}&download=1`}
-                        download={v.title}
-                        className="rounded border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-1.5 text-xs font-medium hover:bg-[#F1EFEA]"
-                      >
-                        Video: {v.title}
-                      </a>
-                    ))}
-                  {snapshot.recordingChunks.map((c) => (
-                    <a
-                      key={c.chunk_index}
-                      href={`/api/rooms/${roomId}/media?key=${encodeURIComponent(c.r2_key)}&download=1`}
-                      download={`screenshare-part-${c.chunk_index + 1}.webm`}
-                      className="rounded border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-1.5 text-xs font-medium hover:bg-[#F1EFEA]"
-                    >
-                      Screen Share Part {c.chunk_index + 1} (with audio)
-                    </a>
-                  ))}
+              {/* Clean Folder Structure Preview */}
+              <div className="rounded-xl bg-[#F8F7F4] px-4 py-3 text-xs text-[#52525B]">
+                <p className="font-semibold text-[#18181B]">What&apos;s inside your ZIP:</p>
+                <div className="mt-1.5 space-y-1">
+                  {(packMode === 'both' || packMode === 'originals') && (
+                    <p>
+                      <span className="font-semibold text-[#18181B]">1. Clean Originals/</span> —{' '}
+                      untouched uploaded files before any drawing or editing
+                    </p>
+                  )}
+                  {(packMode === 'both' || packMode === 'annotated') && (
+                    <p>
+                      <span className="font-semibold text-[#18181B]">
+                        2. With Class Work &amp; Notes/
+                      </span>{' '}
+                      — Whiteboard PNG, annotated PDFs &amp; images, final code + drawings snapshot
+                      {includePrivateNotes ? ', with your Private Notes right below each file' : ''}
+                    </p>
+                  )}
                 </div>
               </div>
-            )}
 
-            <div className="flex items-center gap-2 text-xs text-[#52525B]">
-              <Lock className="h-3.5 w-3.5" />
-              Anonymous comments stay anonymous; other participants&apos; private notes &amp; files
-              are never included.
+              {/* 2. Single Privacy Toggle */}
+              {packMode !== 'originals' && (
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
+                  <div>
+                    <p className="text-xs font-semibold text-[#18181B]">
+                      Include my Private Notes &amp; Bookmarks
+                      {(privateNotes.length > 0 || bookmarks.length > 0) && (
+                        <span className="ml-1.5 font-normal text-[#71717A]">
+                          ({privateNotes.length} {privateNotes.length === 1 ? 'note' : 'notes'}
+                          {bookmarks.length > 0
+                            ? ` · ${bookmarks.length} ${bookmarks.length === 1 ? 'bookmark' : 'bookmarks'}`
+                            : ''}
+                          )
+                        </span>
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#71717A]">
+                      Placed directly below each file. Uncheck to share a clean pack with classmates.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={includePrivateNotes}
+                    onChange={(e) => setIncludePrivateNotes(e.target.checked)}
+                    className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
+                  />
+                </label>
+              )}
+
+              {/* Optional Collapsible File Picker */}
+              {snapshot.documents.length > 1 && (
+                <div className="rounded-xl border border-[#E2DFD7]">
+                  <button
+                    type="button"
+                    onClick={() => setShowFilePicker((v) => !v)}
+                    className="flex w-full cursor-pointer items-center justify-between px-4 py-2.5 text-xs font-medium text-[#52525B] hover:text-[#18181B]"
+                  >
+                    <span>
+                      Pick specific files ({selectedDocIds.length} of {snapshot.documents.length}{' '}
+                      selected)
+                    </span>
+                    {showFilePicker ? (
+                      <ChevronUp className="h-4 w-4" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" />
+                    )}
+                  </button>
+                  {showFilePicker && (
+                    <div className="border-t border-[#E2DFD7] p-3">
+                      <div className="mb-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedDocIds(
+                              allSelected ? [] : snapshot.documents.map((d) => d.id)
+                            )
+                          }
+                          className="cursor-pointer text-[11px] font-medium text-[#2563EB] hover:underline"
+                        >
+                          {allSelected ? 'Deselect all' : 'Select all'}
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        {snapshot.documents.map((doc) => {
+                          const checked = selectedDocIds.includes(doc.id);
+                          return (
+                            <button
+                              key={doc.id}
+                              type="button"
+                              onClick={() => toggleDoc(doc.id)}
+                              className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                                checked
+                                  ? 'bg-[#F8F7F4] text-[#18181B]'
+                                  : 'text-[#A1A1AA] hover:bg-[#F8F7F4]'
+                              }`}
+                            >
+                              {checked ? (
+                                <CheckSquare className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
+                              ) : (
+                                <Square className="h-3.5 w-3.5 shrink-0" />
+                              )}
+                              <span className="truncate font-medium">
+                                {doc.kind === 'whiteboard' ? 'Whiteboard' : doc.title}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Live Progress Bar */}
+              {progress && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#1D4ED8]">
+                    <span>{progress.label}</span>
+                    <span>{progress.pct}%</span>
+                  </div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                    <div
+                      className="h-full rounded-full bg-[#2563EB] transition-all duration-200"
+                      style={{ width: `${Math.min(100, Math.max(4, progress.pct))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Download Button */}
+              <button
+                type="button"
+                onClick={() => handleDownload(false)}
+                disabled={busy || selectedDocIds.length === 0}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-3.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <FileArchive className="h-4 w-4" />
+                {busy ? 'Packaging Study Pack...' : 'Download Study Pack (.zip)'}
+              </button>
+
+              {/* Direct Recordings Section (only when room has videos / screen-shares) */}
+              {hasRecordings && (
+                <div className="rounded-xl border border-[#E2DFD7] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-1.5 text-xs font-semibold text-[#18181B]">
+                      <Video className="h-3.5 w-3.5 text-[#2563EB]" />
+                      Class Recordings &amp; Videos
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => handleDownload(true)}
+                      disabled={busy || selectedDocIds.length === 0}
+                      className="cursor-pointer text-[11px] font-medium text-[#2563EB] hover:underline disabled:opacity-50"
+                    >
+                      Bundle into ZIP
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {snapshot.documents
+                      .filter((d) => d.kind === 'video' && d.r2_key)
+                      .map((v) => (
+                        <a
+                          key={v.id}
+                          href={`/api/rooms/${roomId}/media?key=${encodeURIComponent(
+                            v.r2_key!
+                          )}&download=1`}
+                          download={v.title}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-1.5 text-xs font-medium hover:bg-[#F1EFEA]"
+                        >
+                          <Download className="h-3 w-3 text-[#2563EB]" />
+                          {v.title}
+                        </a>
+                      ))}
+                    {snapshot.recordingChunks.map((c) => (
+                      <a
+                        key={c.chunk_index}
+                        href={`/api/rooms/${roomId}/media?key=${encodeURIComponent(
+                          c.r2_key
+                        )}&download=1`}
+                        download={`recording-part-${c.chunk_index + 1}.webm`}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-1.5 text-xs font-medium hover:bg-[#F1EFEA]"
+                      >
+                        <Download className="h-3 w-3 text-[#2563EB]" />
+                        Screen Recording Part {c.chunk_index + 1}
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 text-[11px] text-[#71717A]">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                Private notes stay strictly on your device — other participants&apos; notes are never
+                included.
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

@@ -27,6 +27,7 @@ export interface BookmarkRecord {
   docTitle: string;
   page: number;
   label: string;
+  snapshotDataUrl?: string;
   createdAt: number;
 }
 
@@ -153,6 +154,11 @@ export async function saveBookmark(bm: BookmarkRecord): Promise<void> {
 export async function getBookmarksForRoom(roomId: string): Promise<BookmarkRecord[]> {
   const db = await getDb();
   return db.getAllFromIndex('bookmarks', 'by-room', roomId);
+}
+
+export async function deleteBookmark(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('bookmarks', id);
 }
 
 export async function savePrivateFile(file: PrivateFileRecord): Promise<void> {

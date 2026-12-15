@@ -368,13 +368,13 @@ export default function ReplayPage() {
 
   return (
     <div
-      className={`flex h-screen flex-col overflow-hidden ${
+      className={`flex h-[var(--vvh,100dvh)] flex-col overflow-hidden tv-safe-frame ${
         isDark ? 'dark bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
       }`}
     >
       {/* Top Header */}
       <header
-        className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-5 ${
+        className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 safe-top safe-x sm:px-5 ${
           isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
         }`}
       >
@@ -647,7 +647,7 @@ export default function ReplayPage() {
       {/* Bottom Transport & Chapter Scrubber Bar */}
       {timeline && (timeline.events.length > 0 || Boolean(primaryAudioClip)) && frame && (
         <footer
-          className={`shrink-0 border-t px-3 py-2.5 sm:px-5 ${
+          className={`shrink-0 border-t px-3 pt-2.5 safe-pb-dock safe-x sm:px-5 ${
             isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
           }`}
         >

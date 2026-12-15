@@ -21,16 +21,19 @@ export interface VoiceEngineCallbacks {
 interface RemotePeerLink {
   participantId: string;
   pc: RTCPeerConnection;
-  outboundTrack: MediaStreamTrack | null;
+  sender: RTCRtpSender | null;
   pendingIce: RTCIceCandidateInit[];
   makingOffer: boolean;
   ignoreOffer: boolean;
-  hiddenAudio: HTMLAudioElement | null;
-  sourceNode: MediaStreamAudioSourceNode | null;
-  pannerNode: PannerNode | null;
-  gainNode: GainNode | null;
+  audioEl: HTMLAudioElement | null;
+  remoteStream: MediaStream | null;
+  // Optional lightweight Web Audio nodes (only used for public class recording mix / spatial pan)
+  recordSourceNode: MediaStreamAudioSourceNode | null;
   recordGainNode: GainNode | null;
-  panSide: number; // -1 or +1 for spatial whisper separation
+  spatialSourceNode: MediaStreamAudioSourceNode | null;
+  spatialPannerNode: StereoPannerNode | null;
+  spatialGainNode: GainNode | null;
+  panSide: number;
   wasWhisperingToMe: boolean;
 }
 
@@ -40,10 +43,9 @@ const ICE_SERVERS: RTCIceServer[] = [
 ];
 
 /**
- * RFC 6716 Opus Speech-Optimized SDP Munging:
- * - Full-band 48kHz speech clarity (36 kbps mono)
- * - In-band FEC (packet-loss recovery without retransmission jitter)
- * - DTX (silence suppression -> ~65% less bandwidth when idle)
+ * Clean RFC 6716 Opus Voice SDP Optimizer:
+ * Keeps standard 20ms framing (zero Bluetooth/Windows driver crackle),
+ * enables In-Band FEC + DTX silence suppression, and sets crisp 32 kbps mono speech.
  */
 export function optimizeOpusSdp(sdp: string): string {
   const lines = sdp.split('\r\n');
@@ -58,12 +60,9 @@ export function optimizeOpusSdp(sdp: string): string {
   if (!opusPt) return sdp;
 
   const desiredParams: Record<string, string> = {
-    minptime: '10',
     useinbandfec: '1',
     usedtx: '1',
-    maxplaybackrate: '48000',
-    'sprop-maxcapturerate': '48000',
-    maxaveragebitrate: '36000',
+    maxaveragebitrate: '32000',
     stereo: '0',
     'sprop-stereo': '0',
   };
@@ -157,7 +156,7 @@ export class SelectiveVoiceEngine {
 
   private audioCtx: AudioContext | null = null;
   private rawStream: MediaStream | null = null;
-  private processedStream: MediaStream | null = null;
+  private rawTrack: MediaStreamTrack | null = null;
   private analyser: AnalyserNode | null = null;
   private broadcastMixDest: MediaStreamAudioDestinationNode | null = null;
   private localRecordGain: GainNode | null = null;
@@ -175,7 +174,9 @@ export class SelectiveVoiceEngine {
   private targetMode: VoiceTargetMode = 'all';
   private targetIds: string[] = [];
 
-  private spatialEnabled = true;
+  // Default to pure native <audio> playback (100% hardware AEC3, zero resampling buzz);
+  // user can toggle Spatial Whispers (StereoPannerNode) anytime in the Voice popover.
+  private spatialEnabled = false;
   private priorityDuckingEnabled = true;
   private nextPanSign = 1;
 
@@ -191,8 +192,9 @@ export class SelectiveVoiceEngine {
   }
 
   /**
-   * Acquires 48kHz hardware-AEC3 mic stream and builds the studio vocal pre-processing chain
-   * (85Hz high-pass rumble filter + broadcast vocal compressor + RMS speaking detector).
+   * Acquires clean hardware-processed microphone (native AEC3 + NS + AGC) at OS native sample rate.
+   * Feeds the RAW mic track directly to WebRTC (preserving full hardware echo cancellation — zero radio buzz!).
+   * Web Audio AudioContext is used strictly read-only for the live mic meter & optional public recording mix.
    */
   async start(): Promise<void> {
     if (this.rawStream) return;
@@ -202,53 +204,39 @@ export class SelectiveVoiceEngine {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
-        sampleRate: 48000,
-        channelCount: 1,
       },
       video: false,
     });
+    this.rawTrack = this.rawStream.getAudioTracks()[0] ?? null;
+    if (this.rawTrack) {
+      this.rawTrack.enabled = true;
+    }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (AudioCtx) {
-      this.audioCtx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+      // NEVER force sampleRate — let OS match hardware natively (eliminates 44.1kHz/48kHz buzz!)
+      this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
       if (this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume().catch(() => {});
       }
 
-      // Studio Vocal Chain: Mic -> 85Hz High-Pass -> Vocal Presence Compressor -> Destination
       const micSource = this.audioCtx.createMediaStreamSource(this.rawStream);
-      const highPass = this.audioCtx.createBiquadFilter();
-      highPass.type = 'highpass';
-      highPass.frequency.value = 85;
-      highPass.Q.value = 0.707;
-
-      const compressor = this.audioCtx.createDynamicsCompressor();
-      compressor.threshold.value = -24;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 3.5;
-      compressor.attack.value = 0.004;
-      compressor.release.value = 0.12;
-
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.65;
+      // Read-only tap: NEVER connected to audioCtx.destination!
+      micSource.connect(this.analyser);
 
-      const dest = this.audioCtx.createMediaStreamDestination();
+      // Isolated public-only recording bus (never connected to speakers)
       this.broadcastMixDest = this.audioCtx.createMediaStreamDestination();
       this.localRecordGain = this.audioCtx.createGain();
       this.localRecordGain.gain.value = 0;
-
-      micSource.connect(highPass);
-      highPass.connect(compressor);
-      compressor.connect(this.analyser);
-      compressor.connect(dest);
-      compressor.connect(this.localRecordGain);
+      micSource.connect(this.localRecordGain);
       this.localRecordGain.connect(this.broadcastMixDest);
 
-      this.processedStream = dest.stream;
       this.startMeterLoop();
-    } else {
-      this.processedStream = this.rawStream;
     }
 
     this.applyOutboundRouting();
@@ -288,7 +276,6 @@ export class SelectiveVoiceEngine {
         }
       } else {
         silenceFrames++;
-        // Hold speaking state for ~280ms after voice drops so rapid pauses don't flicker
         if (this.isSpeaking && silenceFrames >= 4) {
           this.isSpeaking = false;
           this.callbacks.onSpeakingChange(false);
@@ -298,11 +285,21 @@ export class SelectiveVoiceEngine {
   }
 
   setAudioPreferences(prefs: { spatialEnabled?: boolean; priorityDuckingEnabled?: boolean }) {
+    const spatialChanged =
+      prefs.spatialEnabled !== undefined && prefs.spatialEnabled !== this.spatialEnabled;
     if (prefs.spatialEnabled !== undefined) this.spatialEnabled = prefs.spatialEnabled;
     if (prefs.priorityDuckingEnabled !== undefined) {
       this.priorityDuckingEnabled = prefs.priorityDuckingEnabled;
     }
-    this.updateSpatialAndDucking();
+    if (spatialChanged) {
+      for (const link of this.links.values()) {
+        if (link.remoteStream) {
+          this.attachRemoteStream(link, link.remoteStream);
+        }
+      }
+    } else {
+      this.updateSpatialAndDucking();
+    }
   }
 
   setMuted(muted: boolean) {
@@ -323,23 +320,18 @@ export class SelectiveVoiceEngine {
     this.applyOutboundRouting();
   }
 
-  /**
-   * Synchronizes peer connections with the authoritative RoomDO voice room roster.
-   */
   syncRoomState(peers: VoicePeerSnapshot[], allowStudentsAll: boolean) {
     this.peers = peers;
     this.allowStudentsAll = allowStudentsAll;
 
     const activeIds = new Set(peers.map((p) => p.participantId));
 
-    // Tear down peers that left voice
     for (const pid of Array.from(this.links.keys())) {
       if (!activeIds.has(pid)) {
         this.closePeer(pid);
       }
     }
 
-    // Create peer connections for newly joined peers
     for (const peer of peers) {
       if (peer.participantId === this.myId) continue;
       if (!this.links.has(peer.participantId)) {
@@ -352,9 +344,10 @@ export class SelectiveVoiceEngine {
   }
 
   /**
-   * True transport-level selective routing:
-   * Only enables the cloned outbound MediaStreamTrack on peer connections in `allowedTargets`.
-   * Peers outside `allowedTargets` receive ZERO speech packets (with Opus DTX).
+   * True transport-level selective routing using RTCRtpSender.replaceTrack(rawTrack | null):
+   * - Zero track-cloning audio glitches
+   * - Preserves 100% hardware AEC3
+   * - Peers outside allowedTargets receive literally ZERO RTP audio packets!
    */
   private applyOutboundRouting() {
     const allowed = resolveAllowedTargetIds(
@@ -367,11 +360,14 @@ export class SelectiveVoiceEngine {
     );
 
     for (const [pid, link] of this.links.entries()) {
-      if (link.outboundTrack) {
-        link.outboundTrack.enabled = !this.isMuted && allowed.has(pid);
+      if (!link.sender) continue;
+      const shouldSend = !this.isMuted && allowed.has(pid) && this.rawTrack !== null;
+      const desiredTrack = shouldSend ? this.rawTrack : null;
+      if (link.sender.track !== desiredTrack) {
+        void link.sender.replaceTrack(desiredTrack).catch(() => {});
       }
     }
-    // Public-only recording gate: ONLY mix local mic into class recording when speaking to Everyone!
+
     if (this.localRecordGain && this.audioCtx) {
       const publicLocal = !this.isMuted && this.targetMode === 'all' ? 1.0 : 0.0;
       this.localRecordGain.gain.setTargetAtTime(publicLocal, this.audioCtx.currentTime, 0.02);
@@ -389,25 +385,24 @@ export class SelectiveVoiceEngine {
     });
 
     const isPolite = this.myId < remoteId;
-    const baseTrack = this.processedStream?.getAudioTracks()[0] ?? null;
-    const outboundTrack = baseTrack ? baseTrack.clone() : null;
-    if (outboundTrack) {
-      outboundTrack.enabled = false;
-      pc.addTrack(outboundTrack, this.processedStream!);
-    }
+    // Create a clean sendrecv audio transceiver with no active track until unmuted & targeted
+    const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+    const sender = transceiver.sender;
 
     const link: RemotePeerLink = {
       participantId: remoteId,
       pc,
-      outboundTrack,
+      sender,
       pendingIce: [],
       makingOffer: false,
       ignoreOffer: false,
-      hiddenAudio: null,
-      sourceNode: null,
-      pannerNode: null,
-      gainNode: null,
+      audioEl: null,
+      remoteStream: null,
+      recordSourceNode: null,
       recordGainNode: null,
+      spatialSourceNode: null,
+      spatialPannerNode: null,
+      spatialGainNode: null,
       panSide: this.nextPanSign,
       wasWhisperingToMe: false,
     };
@@ -421,14 +416,11 @@ export class SelectiveVoiceEngine {
     };
 
     pc.onnegotiationneeded = async () => {
-      // Deterministic single-initiator rule: only the impolite peer (myId > remoteId) initiates offers,
-      // eliminating 100% of simultaneous-join glare ("Called in wrong state: have-remote-offer").
       if (isPolite) return;
       if (link.makingOffer || pc.signalingState !== 'stable') return;
       try {
         link.makingOffer = true;
         const offer = await pc.createOffer({ offerToReceiveAudio: true });
-        // Re-check signalingState after async createOffer() before setting local description
         if (pc.signalingState !== 'stable') return;
         if (offer.sdp) {
           offer.sdp = optimizeOpusSdp(offer.sdp);
@@ -448,6 +440,7 @@ export class SelectiveVoiceEngine {
 
     pc.ontrack = (ev) => {
       const remoteStream = ev.streams[0] ?? new MediaStream([ev.track]);
+      link.remoteStream = remoteStream;
       this.attachRemoteStream(link, remoteStream);
     };
 
@@ -461,40 +454,31 @@ export class SelectiveVoiceEngine {
   }
 
   /**
-   * Attaches an incoming remote WebRTC audio stream using:
-   * 1) Hidden muted <audio> element (Chromium #933677 hardware AEC3 preservation fix!)
-   * 2) Web Audio API HRTF PannerNode + smooth GainNode for spatial whispers & priority ducking
+   * Clean, crystal-clear remote audio attachment:
+   * - Default path: pure native HTML5 <audio> element (100% hardware AEC3, zero Web Audio crackle/buzz!)
+   * - Optional Spatial Whispers path: lightweight StereoPannerNode (no heavy HRTF convolution) + hidden muted <audio> AEC3 fix.
    */
   private attachRemoteStream(link: RemotePeerLink, stream: MediaStream) {
-    // Clean up any previous remote audio graph for this peer
     this.detachRemoteAudio(link);
 
-    // 1. Hidden muted <audio> keeps Chrome's hardware AEC3 engaged
-    const hiddenAudio = document.createElement('audio');
-    hiddenAudio.srcObject = stream;
-    hiddenAudio.muted = true;
-    hiddenAudio.setAttribute('playsinline', 'true');
-    hiddenAudio.style.display = 'none';
-    document.body.appendChild(hiddenAudio);
-    void hiddenAudio.play().catch(() => {});
-    link.hiddenAudio = hiddenAudio;
+    const audioEl = document.createElement('audio');
+    audioEl.srcObject = stream;
+    audioEl.autoplay = true;
+    audioEl.setAttribute('playsinline', 'true');
+    audioEl.style.display = 'none';
+    document.body.appendChild(audioEl);
+    link.audioEl = audioEl;
 
-    // 2. Web Audio Spatial + Priority Ducking Mixer
-    if (this.audioCtx) {
+    if (this.spatialEnabled && this.audioCtx) {
+      // Muted native <audio> keeps Chrome's hardware AEC3 engaged while StereoPannerNode renders output
+      audioEl.muted = true;
+      void audioEl.play().catch(() => {});
       if (this.audioCtx.state === 'suspended') {
         void this.audioCtx.resume().catch(() => {});
       }
       const source = this.audioCtx.createMediaStreamSource(stream);
-      const panner = this.audioCtx.createPanner();
-      panner.panningModel = 'HRTF';
-      panner.distanceModel = 'inverse';
-      panner.refDistance = 1;
-      panner.maxDistance = 10;
-      panner.rolloffFactor = 0.5;
-      panner.positionX.value = 0;
-      panner.positionY.value = 0;
-      panner.positionZ.value = -1;
-
+      const panner = this.audioCtx.createStereoPanner();
+      panner.pan.value = 0;
       const gain = this.audioCtx.createGain();
       gain.gain.value = 1.0;
 
@@ -502,53 +486,59 @@ export class SelectiveVoiceEngine {
       panner.connect(gain);
       gain.connect(this.audioCtx.destination);
 
-      let recGain: GainNode | null = null;
-      if (this.broadcastMixDest) {
-        recGain = this.audioCtx.createGain();
-        recGain.gain.value = 0;
-        source.connect(recGain);
-        recGain.connect(this.broadcastMixDest);
-      }
-
-      link.sourceNode = source;
-      link.pannerNode = panner;
-      link.gainNode = gain;
-      link.recordGainNode = recGain;
-      this.updateSpatialAndDucking();
+      link.spatialSourceNode = source;
+      link.spatialPannerNode = panner;
+      link.spatialGainNode = gain;
     } else {
-      // Fallback if Web Audio API is unavailable: unmute native <audio>
-      hiddenAudio.muted = false;
+      // Pure native <audio> playback — crystal-clear, zero resampling buzz!
+      audioEl.muted = false;
+      audioEl.volume = 1.0;
+      void audioEl.play().catch(() => {});
     }
+
+    // Isolated public-only recording tap (never routed to speakers)
+    if (this.audioCtx && this.broadcastMixDest) {
+      try {
+        const recSrc = this.audioCtx.createMediaStreamSource(stream);
+        const recGain = this.audioCtx.createGain();
+        recGain.gain.value = 0;
+        recSrc.connect(recGain);
+        recGain.connect(this.broadcastMixDest);
+        link.recordSourceNode = recSrc;
+        link.recordGainNode = recGain;
+      } catch {
+        // ignore recording tap failure
+      }
+    }
+
+    this.updateSpatialAndDucking();
   }
 
   private detachRemoteAudio(link: RemotePeerLink) {
     try {
-      link.sourceNode?.disconnect();
-      link.pannerNode?.disconnect();
-      link.gainNode?.disconnect();
+      link.spatialSourceNode?.disconnect();
+      link.spatialPannerNode?.disconnect();
+      link.spatialGainNode?.disconnect();
+      link.recordSourceNode?.disconnect();
       link.recordGainNode?.disconnect();
     } catch {
       // ignore
     }
-    link.sourceNode = null;
-    link.pannerNode = null;
-    link.gainNode = null;
+    link.spatialSourceNode = null;
+    link.spatialPannerNode = null;
+    link.spatialGainNode = null;
+    link.recordSourceNode = null;
     link.recordGainNode = null;
-    if (link.hiddenAudio) {
-      link.hiddenAudio.pause();
-      link.hiddenAudio.srcObject = null;
-      link.hiddenAudio.remove();
-      link.hiddenAudio = null;
+    if (link.audioEl) {
+      link.audioEl.pause();
+      link.audioEl.srcObject = null;
+      link.audioEl.remove();
+      link.audioEl = null;
     }
   }
 
-  /**
-   * Applies HRTF spatial separation (Broadcast = center, Private Whisper = ±0.55 side)
-   * and smooth -12 dB Teacher Priority Ducking when the Creator speaks to Everyone.
-   */
   private updateSpatialAndDucking() {
-    if (!this.audioCtx) return;
-    const now = this.audioCtx.currentTime;
+    const now = this.audioCtx?.currentTime ?? 0;
 
     const creatorBroadcasting = this.peers.some(
       (p) =>
@@ -566,46 +556,41 @@ export class SelectiveVoiceEngine {
       const targetingMe = isPeerTargetingMe(peer, this.myId, this.myRole, this.allowStudentsAll);
       const isPrivateWhisper = targetingMe && peer.targetMode !== 'all';
 
-      // Gentle 2-note soft chime when someone starts a private whisper to you
       const whisperingNow = isPrivateWhisper && peer.isSpeaking && !peer.isMuted;
       if (whisperingNow && !link.wasWhisperingToMe) {
         this.playSoftWhisperChime();
       }
       link.wasWhisperingToMe = whisperingNow;
 
-      if (link.pannerNode) {
-        const targetX = this.spatialEnabled && isPrivateWhisper ? link.panSide * 0.55 : 0;
-        const targetZ = this.spatialEnabled && isPrivateWhisper ? -0.82 : -1.0;
-        link.pannerNode.positionX.setTargetAtTime(targetX, now, 0.05);
-        link.pannerNode.positionZ.setTargetAtTime(targetZ, now, 0.05);
+      let targetGain = targetingMe ? 1.0 : 0.0;
+      if (
+        targetingMe &&
+        this.priorityDuckingEnabled &&
+        creatorBroadcasting &&
+        peer.role !== 'creator'
+      ) {
+        targetGain = 0.25;
       }
 
-      if (link.gainNode) {
-        let targetGain = targetingMe ? 1.0 : 0.0;
-        if (
-          targetingMe &&
-          this.priorityDuckingEnabled &&
-          creatorBroadcasting &&
-          peer.role !== 'creator'
-        ) {
-          // Smooth -12 dB duck so the Creator's room announcement is always crystal clear
-          targetGain = 0.25;
-        }
-        link.gainNode.gain.setTargetAtTime(targetGain, now, targetGain < 0.5 ? 0.04 : 0.12);
+      if (this.spatialEnabled && link.spatialPannerNode && link.spatialGainNode && this.audioCtx) {
+        const targetPan = isPrivateWhisper ? link.panSide * 0.48 : 0;
+        link.spatialPannerNode.pan.setTargetAtTime(targetPan, now, 0.05);
+        link.spatialGainNode.gain.setTargetAtTime(
+          targetGain,
+          now,
+          targetGain < 0.5 ? 0.04 : 0.12
+        );
+      } else if (link.audioEl) {
+        link.audioEl.volume = targetGain;
       }
 
-      // Public-only recording gate: private whispers NEVER enter the class audio recording!
-      if (link.recordGainNode) {
+      if (link.recordGainNode && this.audioCtx) {
         const publicRemote = peer.targetMode === 'all' && !peer.isMuted ? 1.0 : 0.0;
         link.recordGainNode.gain.setTargetAtTime(publicRemote, now, 0.03);
       }
     }
   }
 
-  /**
-   * Starts recording ONLY public room-broadcast ("Everyone") audio at 32 kbps Opus (~14 MB/hr).
-   * Private whispers are strictly excluded at the Web Audio routing level.
-   */
   startClassAudioRecording(): boolean {
     if (!this.broadcastMixDest || this.audioRecorder) return false;
     if (typeof MediaRecorder === 'undefined') return false;
@@ -663,10 +648,10 @@ export class SelectiveVoiceEngine {
       const osc = this.audioCtx.createOscillator();
       const gain = this.audioCtx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, now); // D5
-      osc.frequency.setValueAtTime(880, now + 0.055); // A5
+      osc.frequency.setValueAtTime(587.33, now);
+      osc.frequency.setValueAtTime(880, now + 0.055);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.045, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.04, now + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
       osc.connect(gain);
       gain.connect(this.audioCtx.destination);
@@ -702,7 +687,6 @@ export class SelectiveVoiceEngine {
         }
 
         await pc.setRemoteDescription(desc);
-        // Flush any ICE candidates received before remoteDescription was set
         for (const cand of link.pendingIce.splice(0)) {
           await pc.addIceCandidate(cand).catch(() => {});
         }
@@ -737,7 +721,6 @@ export class SelectiveVoiceEngine {
     if (!link) return;
     this.detachRemoteAudio(link);
     try {
-      link.outboundTrack?.stop();
       link.pc.close();
     } catch {
       // ignore
@@ -763,14 +746,15 @@ export class SelectiveVoiceEngine {
       this.closePeer(pid);
     }
     this.rawStream?.getTracks().forEach((t) => t.stop());
-    this.processedStream?.getTracks().forEach((t) => t.stop());
     this.rawStream = null;
-    this.processedStream = null;
+    this.rawTrack = null;
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
     }
     this.analyser = null;
+    this.broadcastMixDest = null;
+    this.localRecordGain = null;
     this.isMuted = true;
     this.isSpeaking = false;
   }

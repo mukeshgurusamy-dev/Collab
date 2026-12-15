@@ -229,7 +229,7 @@ export default function RoomPage() {
   const [voiceTargetIds, setVoiceTargetIds] = useState<string[]>([]);
   const [voicePeers, setVoicePeers] = useState<VoicePeerSnapshot[]>([]);
   const [voiceAllowStudentsAll, setVoiceAllowStudentsAll] = useState(true);
-  const [voiceSpatial, setVoiceSpatial] = useState(true);
+  const [voiceSpatial, setVoiceSpatial] = useState(false);
   const [voiceDucking, setVoiceDucking] = useState(true);
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);

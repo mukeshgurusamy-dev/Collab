@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useDeferredSwUpdate } from './lib/pwa';
+import { useVisualViewport } from './hooks/useVisualViewport';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
 const DemoRoomPage = lazy(() => import('./pages/DemoRoomPage'));
@@ -12,6 +13,7 @@ const ReplayPage = lazy(() => import('./pages/ReplayPage'));
 
 export default function App() {
   const { needRefresh, applyUpdate } = useDeferredSwUpdate();
+  useVisualViewport();
 
   return (
     <BrowserRouter>

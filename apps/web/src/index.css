@@ -27,7 +27,10 @@
 }
 
 html {
-  font-size: clamp(14px, 0.85vw + 10.5px, 20px);
+  /* Utopia-style fluid scale: 14px on 320px iPhone SE -> 16px on desktop -> 24px on 3840px 4K TV (ISO 9241 10-foot UI) */
+  font-size: clamp(14px, 0.32vw + 12.9px, 24px);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
@@ -35,7 +38,46 @@ body {
   background-color: var(--bg-paper);
   color: var(--ink-primary);
   overflow-x: hidden;
-  padding-bottom: env(safe-area-inset-bottom);
+  overscroll-behavior-y: none;
+}
+
+/* Hardware safe-area utilities (iPhone Dynamic Island, notch, landscape & home indicator) */
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.safe-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.safe-pb-dock {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+}
+
+/* 10-foot 4K Smart TV overscan safe-zone padding (>= 2560px) */
+@media (min-width: 160rem) {
+  .tv-safe-frame {
+    padding-left: clamp(1.25rem, 2.2vw, 3.5rem);
+    padding-right: clamp(1.25rem, 2.2vw, 3.5rem);
+    padding-top: clamp(0.75rem, 1.4vh, 2rem);
+    padding-bottom: clamp(0.75rem, 1.4vh, 2rem);
+  }
+}
+
+/* WCAG 2.2 SC 2.5.8 / Apple HIG touch ergonomics on coarse touchscreens */
+@media (pointer: coarse) {
+  .tap-target {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
+/* High-contrast keyboard & TV D-pad spatial focus ring */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2.5px solid #2563EB;
+  outline-offset: 2px;
 }
 
 h1, h2, h3, h4, .font-display {

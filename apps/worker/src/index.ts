@@ -543,6 +543,32 @@ const routes = app
     return c.json(snapshot);
   })
 
+  .post('/api/rooms/:roomId/voice-audio', async (c) => {
+    const roomId = c.req.param('roomId');
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    if (!auth.ok) return auth.res;
+    if (auth.participant.role !== 'creator') {
+      return c.json({ error: 'Only the creator can save class audio for replay' }, 403);
+    }
+    const formData = await c.req.formData();
+    const file = formData.get('audio');
+    if (!(file instanceof File) || file.size === 0) {
+      return c.json({ error: 'Audio clip missing' }, 400);
+    }
+    if (file.size > ROOM_LIMITS.MAX_VIDEO_BYTES) {
+      return c.json({ error: 'Audio clip exceeds limit' }, 413);
+    }
+    const startedAt = Number(formData.get('startedAt') ?? Date.now()) || Date.now();
+    const durationMs = Math.max(500, Number(formData.get('durationMs') ?? 1000) || 1000);
+    const r2Key = `rooms/${roomId}/audio/${crypto.randomUUID()}.webm`;
+    await c.env.MEDIA_BUCKET.put(r2Key, await file.arrayBuffer(), {
+      httpMetadata: { contentType: file.type || 'audio/webm' },
+    });
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    await stub.registerVoiceAudioClip({ r2Key, startedAt, durationMs });
+    return c.json({ ok: true, r2Key });
+  })
+
   // --- WebSocket Upgrade ---
   .get('/ws/rooms/:roomId', async (c) => {
     const roomId = c.req.param('roomId');

@@ -29,6 +29,7 @@ interface RemotePeerLink {
   sourceNode: MediaStreamAudioSourceNode | null;
   pannerNode: PannerNode | null;
   gainNode: GainNode | null;
+  recordGainNode: GainNode | null;
   panSide: number; // -1 or +1 for spatial whisper separation
   wasWhisperingToMe: boolean;
 }
@@ -158,6 +159,11 @@ export class SelectiveVoiceEngine {
   private rawStream: MediaStream | null = null;
   private processedStream: MediaStream | null = null;
   private analyser: AnalyserNode | null = null;
+  private broadcastMixDest: MediaStreamAudioDestinationNode | null = null;
+  private localRecordGain: GainNode | null = null;
+  private audioRecorder: MediaRecorder | null = null;
+  private audioRecChunks: Blob[] = [];
+  private audioRecStartedAt = 0;
   private meterTimer: number | null = null;
 
   private links = new Map<string, RemotePeerLink>();
@@ -228,10 +234,16 @@ export class SelectiveVoiceEngine {
       this.analyser.smoothingTimeConstant = 0.65;
 
       const dest = this.audioCtx.createMediaStreamDestination();
+      this.broadcastMixDest = this.audioCtx.createMediaStreamDestination();
+      this.localRecordGain = this.audioCtx.createGain();
+      this.localRecordGain.gain.value = 0;
+
       micSource.connect(highPass);
       highPass.connect(compressor);
       compressor.connect(this.analyser);
       compressor.connect(dest);
+      compressor.connect(this.localRecordGain);
+      this.localRecordGain.connect(this.broadcastMixDest);
 
       this.processedStream = dest.stream;
       this.startMeterLoop();
@@ -359,6 +371,11 @@ export class SelectiveVoiceEngine {
         link.outboundTrack.enabled = !this.isMuted && allowed.has(pid);
       }
     }
+    // Public-only recording gate: ONLY mix local mic into class recording when speaking to Everyone!
+    if (this.localRecordGain && this.audioCtx) {
+      const publicLocal = !this.isMuted && this.targetMode === 'all' ? 1.0 : 0.0;
+      this.localRecordGain.gain.setTargetAtTime(publicLocal, this.audioCtx.currentTime, 0.02);
+    }
   }
 
   private ensurePeerLink(remoteId: string): RemotePeerLink {
@@ -390,6 +407,7 @@ export class SelectiveVoiceEngine {
       sourceNode: null,
       pannerNode: null,
       gainNode: null,
+      recordGainNode: null,
       panSide: this.nextPanSign,
       wasWhisperingToMe: false,
     };
@@ -476,9 +494,18 @@ export class SelectiveVoiceEngine {
       panner.connect(gain);
       gain.connect(this.audioCtx.destination);
 
+      let recGain: GainNode | null = null;
+      if (this.broadcastMixDest) {
+        recGain = this.audioCtx.createGain();
+        recGain.gain.value = 0;
+        source.connect(recGain);
+        recGain.connect(this.broadcastMixDest);
+      }
+
       link.sourceNode = source;
       link.pannerNode = panner;
       link.gainNode = gain;
+      link.recordGainNode = recGain;
       this.updateSpatialAndDucking();
     } else {
       // Fallback if Web Audio API is unavailable: unmute native <audio>
@@ -491,12 +518,14 @@ export class SelectiveVoiceEngine {
       link.sourceNode?.disconnect();
       link.pannerNode?.disconnect();
       link.gainNode?.disconnect();
+      link.recordGainNode?.disconnect();
     } catch {
       // ignore
     }
     link.sourceNode = null;
     link.pannerNode = null;
     link.gainNode = null;
+    link.recordGainNode = null;
     if (link.hiddenAudio) {
       link.hiddenAudio.pause();
       link.hiddenAudio.srcObject = null;
@@ -556,7 +585,67 @@ export class SelectiveVoiceEngine {
         }
         link.gainNode.gain.setTargetAtTime(targetGain, now, targetGain < 0.5 ? 0.04 : 0.12);
       }
+
+      // Public-only recording gate: private whispers NEVER enter the class audio recording!
+      if (link.recordGainNode) {
+        const publicRemote = peer.targetMode === 'all' && !peer.isMuted ? 1.0 : 0.0;
+        link.recordGainNode.gain.setTargetAtTime(publicRemote, now, 0.03);
+      }
     }
+  }
+
+  /**
+   * Starts recording ONLY public room-broadcast ("Everyone") audio at 32 kbps Opus (~14 MB/hr).
+   * Private whispers are strictly excluded at the Web Audio routing level.
+   */
+  startClassAudioRecording(): boolean {
+    if (!this.broadcastMixDest || this.audioRecorder) return false;
+    if (typeof MediaRecorder === 'undefined') return false;
+    try {
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : '';
+      const rec = new MediaRecorder(this.broadcastMixDest.stream, {
+        ...(mimeType ? { mimeType } : {}),
+        audioBitsPerSecond: 32_000,
+      });
+      this.audioRecChunks = [];
+      this.audioRecStartedAt = Date.now();
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) this.audioRecChunks.push(ev.data);
+      };
+      rec.start(1000);
+      this.audioRecorder = rec;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async stopClassAudioRecording(): Promise<{
+    blob: Blob;
+    startedAt: number;
+    durationMs: number;
+  } | null> {
+    const rec = this.audioRecorder;
+    if (!rec) return null;
+    this.audioRecorder = null;
+    const startedAt = this.audioRecStartedAt;
+    const durationMs = Math.max(500, Date.now() - startedAt);
+    return new Promise((resolve) => {
+      rec.onstop = () => {
+        const blob = new Blob(this.audioRecChunks, { type: rec.mimeType || 'audio/webm' });
+        this.audioRecChunks = [];
+        resolve(blob.size > 0 ? { blob, startedAt, durationMs } : null);
+      };
+      try {
+        rec.stop();
+      } catch {
+        resolve(null);
+      }
+    });
   }
 
   private playSoftWhisperChime() {
@@ -642,6 +731,15 @@ export class SelectiveVoiceEngine {
   }
 
   destroy() {
+    if (this.audioRecorder) {
+      try {
+        this.audioRecorder.stop();
+      } catch {
+        // ignore
+      }
+      this.audioRecorder = null;
+      this.audioRecChunks = [];
+    }
     if (this.meterTimer !== null) {
       window.clearInterval(this.meterTimer);
       this.meterTimer = null;

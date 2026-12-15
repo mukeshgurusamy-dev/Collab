@@ -155,6 +155,13 @@ export class RoomDO extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_replay_events_seq ON replay_events(seq);
+      CREATE TABLE IF NOT EXISTS voice_audio_clips (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        r2_key TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
     const editRows = this.sql
       .exec<{ key: string; value: string }>("SELECT key, value FROM room_meta WHERE key LIKE 'doc_edit:%'")
@@ -645,8 +652,22 @@ export class RoomDO extends DurableObject<Env> {
         author_id: r.is_anonymous ? undefined : r.author_id,
       })),
       recordingChunks: chunks,
+      audioClips: this.sql
+        .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
+        .toArray(),
       captions,
     };
+  }
+
+  async registerVoiceAudioClip(params: { r2Key: string; startedAt: number; durationMs: number }) {
+    this.sql.exec(
+      'INSERT INTO voice_audio_clips (r2_key, started_at, duration_ms, created_at) VALUES (?, ?, ?, ?)',
+      params.r2Key,
+      params.startedAt,
+      params.durationMs,
+      Date.now()
+    );
+    return { ok: true as const };
   }
 
   private recordReplayEvent(
@@ -723,6 +744,9 @@ export class RoomDO extends DurableObject<Env> {
       docEdits: this.docEditsMap,
       operations: ops,
       replayEvents,
+      audioClips: this.sql
+        .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
+        .toArray(),
       questions: rawQuestions,
     };
   }

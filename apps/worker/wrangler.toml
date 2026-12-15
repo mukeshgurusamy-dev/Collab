@@ -15,7 +15,7 @@ APP_ORIGIN = "http://localhost:5173"
 [[d1_databases]]
 binding = "DB"
 database_name = "collab-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "c40548f0-acbc-4681-9326-ef1b9e524f8d"
 
 # Optional: R2 requires a payment card on file in Cloudflare.
 # Leave commented out for 100% Zero-Card Free Plan (files auto-store in RoomDO SQLite with 72h auto-cleanup).

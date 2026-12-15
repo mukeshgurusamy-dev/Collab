@@ -32,9 +32,9 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F7F4] text-[#18181B]">
+    <div className="min-h-[100dvh] bg-[#F8F7F4] text-[#18181B] safe-bottom tv-safe-frame">
       {/* Navigation */}
-      <header className="sticky top-0 z-30 border-b border-[#E2DFD7] bg-[#F8F7F4]/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 border-b border-[#E2DFD7] bg-[#F8F7F4]/95 backdrop-blur-sm safe-top safe-x">
         <div className="mx-auto flex h-14 sm:h-16 max-w-6xl 3xl:max-w-7xl 4xl:max-w-[1600px] items-center justify-between gap-2 px-3 sm:px-6">
           <Link to="/" className="flex items-center gap-2 shrink-0">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#18181B] text-xs font-bold text-[#F8F7F4]">

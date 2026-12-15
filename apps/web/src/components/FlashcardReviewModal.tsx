@@ -123,7 +123,7 @@ export default function FlashcardReviewModal({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white shadow-2xl"
+        className="flex max-h-[min(90dvh,calc(var(--vvh,100dvh)-1.5rem))] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[#E2DFD7] bg-[#F8F7F4] px-4 py-3">
@@ -233,7 +233,7 @@ export default function FlashcardReviewModal({
                   Show Answer
                 </button>
               ) : (
-                <div className="grid grid-cols-4 gap-2 text-xs">
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                   {(
                     [
                       { grade: Rating.Again as Grade, label: 'Again', cls: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100' },

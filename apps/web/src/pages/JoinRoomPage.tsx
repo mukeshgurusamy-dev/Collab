@@ -118,8 +118,8 @@ export default function JoinRoomPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#F8F7F4] p-4">
-      <div className="w-full max-w-md rounded-xl border border-[#E2DFD7] bg-white p-6 shadow-xs">
+    <div className="flex min-h-[100dvh] items-center justify-center bg-[#F8F7F4] p-4 safe-top safe-bottom safe-x tv-safe-frame">
+      <div className="w-full max-w-md rounded-xl border border-[#E2DFD7] bg-white p-5 shadow-xs sm:p-6">
         {roomMeta ? (
           <>
             <p className="text-xs font-medium text-[#2563EB]">StudyTogether Classroom</p>

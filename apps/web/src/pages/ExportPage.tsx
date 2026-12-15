@@ -150,8 +150,8 @@ export default function ExportPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#F8F7F4] px-3 py-6 sm:px-6 sm:py-10 text-[#18181B]">
-      <div className="mx-auto max-w-2xl">
+    <div className="min-h-[100dvh] bg-[#F8F7F4] px-3 py-6 text-[#18181B] safe-top safe-bottom safe-x tv-safe-frame sm:px-6 sm:py-10">
+      <div className="mx-auto max-w-2xl 4xl:max-w-3xl 5xl:max-w-4xl">
         {/* Top Navigation */}
         <div className="mb-4 flex items-center justify-between text-xs font-medium text-[#52525B]">
           <Link

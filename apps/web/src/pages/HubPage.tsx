@@ -97,8 +97,8 @@ export default function HubPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F7F4] text-[#18181B]">
-      <header className="border-b border-[#E2DFD7] bg-white">
+    <div className="min-h-[100dvh] bg-[#F8F7F4] text-[#18181B] safe-bottom tv-safe-frame">
+      <header className="border-b border-[#E2DFD7] bg-white safe-top safe-x">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
           <Link to="/" className="font-display text-base font-bold">
             StudyTogether
@@ -244,7 +244,7 @@ export default function HubPage() {
                 <label className="block text-xs font-medium text-[#52525B] mb-1.5">
                   Initial editing permission
                 </label>
-                <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
                   <button
                     type="button"
                     onClick={() => setDefaultCanEdit(false)}

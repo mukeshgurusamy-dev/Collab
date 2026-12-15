@@ -1178,13 +1178,13 @@ export default function AnnotationCanvas({
             return (
               <div
                 style={{
-                  left: `${Math.min(78, Math.max(2, t.x * 100))}%`,
+                  left: `${Math.min(72, Math.max(2, t.x * 100))}%`,
                   top: `max(36px, calc(${t.y * 100}% - 22px))`,
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
-                className={`pointer-events-auto absolute z-30 flex -translate-y-full items-center gap-1.5 rounded-lg border border-[#2563EB] px-2 py-1 text-[11px] font-semibold shadow-md ${
+                className={`pointer-events-auto absolute z-30 flex max-w-[calc(100%-1rem)] -translate-y-full flex-wrap items-center gap-1.5 rounded-lg border border-[#2563EB] px-2 py-1 text-[11px] font-semibold shadow-md ${
                   boardTheme === 'dark' ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-[#18181B]'
                 }`}
               >
@@ -1339,10 +1339,10 @@ export default function AnnotationCanvas({
             setTextEditor(null);
           }}
           style={{
-            left: `${Math.min(82, Math.max(2, textEditor.x * 100))}%`,
-            top: `${Math.min(90, Math.max(4, textEditor.y * 100))}%`,
+            left: `${Math.min(68, Math.max(2, textEditor.x * 100))}%`,
+            top: `${Math.min(86, Math.max(8, textEditor.y * 100))}%`,
           }}
-          className={`pointer-events-auto absolute z-40 flex -translate-y-1/2 items-center gap-1 rounded-lg border border-[#2563EB] p-1 shadow-lg ${
+          className={`pointer-events-auto absolute z-40 flex max-w-[calc(100%-1rem)] -translate-y-1/2 flex-wrap items-center gap-1 rounded-lg border border-[#2563EB] p-1.5 shadow-lg sm:flex-nowrap sm:p-1 ${
             boardTheme === 'dark' ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-[#18181B]'
           }`}
           onPointerDown={(e) => e.stopPropagation()}

@@ -12,6 +12,7 @@ import {
   Lock,
   NotebookPen,
   Package,
+  Play,
   Square,
   Video,
 } from 'lucide-react';
@@ -158,9 +159,18 @@ export default function ExportPage() {
             <ArrowLeft className="h-3.5 w-3.5" />
             Back to Room
           </Link>
-          <Link to="/hub" className="rounded-lg px-2 py-1 hover:bg-white hover:text-[#18181B]">
-            Hub
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link
+              to={`/replay/${roomId}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E2DFD7] bg-white px-2.5 py-1 text-[#2563EB] hover:bg-[#EFF6FF]"
+            >
+              <Play className="h-3 w-3" />
+              Watch Replay
+            </Link>
+            <Link to="/hub" className="rounded-lg px-2 py-1 hover:bg-white hover:text-[#18181B]">
+              Hub
+            </Link>
+          </div>
         </div>
 
         <div className="rounded-2xl border border-[#E2DFD7] bg-white p-5 sm:p-7 shadow-xs">

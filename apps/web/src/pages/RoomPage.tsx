@@ -30,6 +30,7 @@ import {
   MoreHorizontal,
   MousePointer2,
   PenTool,
+  Play,
   Plus,
   Radio,
   Redo2,
@@ -3140,6 +3141,18 @@ export default function RoomPage() {
                   </button>
                 )}
                 <div className={`my-1 h-px ${isDarkUi ? 'bg-zinc-800' : 'bg-[#E2DFD7]'}`} />
+                <button
+                  onClick={() => {
+                    setShowQuickMenu(false);
+                    navigate(`/replay/${roomId}`);
+                  }}
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium transition ${
+                    isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
+                  }`}
+                >
+                  <Play className="h-4 w-4 text-[#2563EB]" />
+                  Step-by-Step Replay
+                </button>
                 <button
                   onClick={() => {
                     setShowQuickMenu(false);

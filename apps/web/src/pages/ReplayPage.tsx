@@ -1,0 +1,603 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Bookmark,
+  Check,
+  Copy,
+  Download,
+  FastForward,
+  MessageSquare,
+  Moon,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  Sun,
+  Terminal,
+} from 'lucide-react';
+import PdfSurface from '../engine/PdfSurface';
+import {
+  compileReplayTimeline,
+  renderReplayInkToCanvas,
+  resolveReplayFrame,
+  type ReplaySnapshot,
+  type ResolvedReplayFrame,
+} from '../engine/replay-engine';
+import { getBookmarksForRoom, type BookmarkRecord } from '../lib/offline-db';
+
+function formatClock(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function ReplayInkOverlay({
+  frame,
+  darkMode,
+}: {
+  frame: ResolvedReplayFrame;
+  darkMode: boolean;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const parent = canvas.parentElement;
+    if (!parent) return;
+
+    const paint = () => {
+      const rect = parent.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderReplayInkToCanvas(
+        ctx,
+        frame.completedOps,
+        frame.animatingOp,
+        rect.width,
+        rect.height,
+        darkMode
+      );
+      ctx.restore();
+    };
+
+    paint();
+    const ro = new ResizeObserver(paint);
+    ro.observe(parent);
+    return () => ro.disconnect();
+  }, [frame, darkMode]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="pointer-events-none absolute inset-0 h-full w-full"
+    />
+  );
+}
+
+const SPEEDS = [0.5, 1, 1.5, 2, 4] as const;
+
+export default function ReplayPage() {
+  const { roomId = '' } = useParams();
+  const [snapshot, setSnapshot] = useState<ReplaySnapshot | null>(null);
+  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [isDark, setIsDark] = useState(false);
+
+  const [skipPauses, setSkipPauses] = useState(true);
+  const [filterDocId, setFilterDocId] = useState<string>('all');
+  const [speed, setSpeed] = useState<number>(1);
+  const [playing, setPlaying] = useState(false);
+  const [currentMs, setCurrentMs] = useState(0);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' })
+      .then(async (res) => {
+        if (!res.ok) {
+          setError('You do not have access to this session replay.');
+          return;
+        }
+        const data = (await res.json()) as ReplaySnapshot;
+        setSnapshot(data);
+      })
+      .catch(() => setError('Could not load session replay.'));
+
+    void getBookmarksForRoom(roomId).then(setBookmarks);
+  }, [roomId]);
+
+  const timeline = useMemo(() => {
+    if (!snapshot) return null;
+    return compileReplayTimeline(snapshot, bookmarks, {
+      skipPauses,
+      filterDocId: filterDocId === 'all' ? null : filterDocId,
+    });
+  }, [snapshot, bookmarks, skipPauses, filterDocId]);
+
+  // Reset playhead cleanly if filter changes
+  useEffect(() => {
+    setPlaying(false);
+    setCurrentMs(0);
+  }, [filterDocId]);
+
+  // 60fps requestAnimationFrame playback loop
+  useEffect(() => {
+    if (!playing || !timeline || timeline.totalDurationMs <= 0) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(80, Math.max(0, now - lastTs));
+      lastTs = now;
+      setCurrentMs((prev) => {
+        const next = prev + dt * speed;
+        if (next >= timeline.totalDurationMs) {
+          setPlaying(false);
+          return timeline.totalDurationMs;
+        }
+        return next;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [playing, speed, timeline]);
+
+  const frame = useMemo(() => {
+    if (!timeline || !snapshot) return null;
+    return resolveReplayFrame(timeline, snapshot, currentMs);
+  }, [timeline, snapshot, currentMs]);
+
+  const stepBy = (delta: -1 | 1) => {
+    if (!timeline || timeline.events.length === 0 || !frame) return;
+    setPlaying(false);
+    const nextIdx = Math.min(
+      timeline.events.length - 1,
+      Math.max(0, frame.cursorIndex + delta)
+    );
+    const ev = timeline.events[nextIdx];
+    setCurrentMs(ev.virtualMs + ev.durationMs);
+  };
+
+  // Keyboard shortcuts: Space = Play/Pause, Left/Right = Step Prev/Next
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaying((p) => {
+          if (!p && timeline && currentMs >= timeline.totalDurationMs) {
+            setCurrentMs(0);
+          }
+          return !p;
+        });
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        stepBy(1);
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        stepBy(-1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const activeDoc = useMemo(() => {
+    if (!snapshot || !frame) return null;
+    return snapshot.documents.find((d) => d.id === frame.activeDocId) ?? snapshot.documents[0] ?? null;
+  }, [snapshot, frame]);
+
+  const handleCopyCode = () => {
+    const text = frame?.codeState?.textContent;
+    if (!text) return;
+    void navigator.clipboard?.writeText(text);
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1800);
+  };
+
+  return (
+    <div
+      className={`flex h-screen flex-col overflow-hidden ${
+        isDark ? 'bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
+      }`}
+    >
+      {/* Top Header */}
+      <header
+        className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-5 ${
+          isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Link
+            to={`/room/${roomId}`}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium ${
+              isDark ? 'text-zinc-300 hover:bg-zinc-800' : 'text-[#52525B] hover:bg-[#F1EFEA]'
+            }`}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Room</span>
+          </Link>
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-sm font-bold">
+              {snapshot?.roomTitle ?? 'Loading Replay...'}
+            </h1>
+          </div>
+          {activeDoc && frame && (
+            <span
+              className={`hidden md:inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                isDark ? 'bg-blue-950/60 text-blue-300' : 'bg-[#EFF6FF] text-[#2563EB]'
+              }`}
+            >
+              {activeDoc.kind === 'whiteboard' ? 'Whiteboard' : activeDoc.title}
+              {activeDoc.kind === 'pdf' ? ` · p.${frame.activePage}` : ''}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {snapshot && snapshot.documents.length > 1 && (
+            <select
+              value={filterDocId}
+              onChange={(e) => setFilterDocId(e.target.value)}
+              className={`h-8 max-w-[160px] rounded-lg border px-2 text-xs font-medium ${
+                isDark
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                  : 'border-[#E2DFD7] bg-white text-[#18181B]'
+              }`}
+            >
+              <option value="all">Whole Session</option>
+              {snapshot.documents.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.kind === 'whiteboard' ? 'Whiteboard Only' : d.title}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setIsDark((v) => !v)}
+            title="Toggle Light/Dark theme"
+            className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border ${
+              isDark
+                ? 'border-zinc-700 bg-zinc-900 text-amber-300 hover:bg-zinc-800'
+                : 'border-[#E2DFD7] bg-white text-[#52525B] hover:bg-[#F1EFEA]'
+            }`}
+          >
+            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+
+          <Link
+            to={`/export/${roomId}`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Download Pack</span>
+          </Link>
+        </div>
+      </header>
+
+      {/* Main Stage */}
+      <main className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-3 sm:p-5">
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        {!error && snapshot && timeline && timeline.events.length === 0 && (
+          <div className="max-w-md rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center text-sm text-[#52525B]">
+            <p className="font-semibold text-[#18181B]">No steps recorded yet</p>
+            <p className="mt-1 text-xs">
+              Draw on the whiteboard, annotate a PDF/image, or edit/run code in the room — every step
+              will appear here automatically for instant replay.
+            </p>
+          </div>
+        )}
+
+        {!error && snapshot && timeline && timeline.events.length > 0 && frame && activeDoc && (
+          <div className="relative flex h-full w-full max-w-5xl flex-col items-center justify-center">
+            {/* Whiteboard Stage */}
+            {activeDoc.kind === 'whiteboard' && (
+              <div
+                className={`relative aspect-16/10 w-full max-h-full overflow-hidden rounded-2xl border shadow-sm ${
+                  isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
+                }`}
+                style={{
+                  backgroundImage: `radial-gradient(${
+                    isDark ? 'rgba(255,255,255,0.12)' : 'rgba(24,24,27,0.12)'
+                  } 1px, transparent 1px)`,
+                  backgroundSize: '24px 24px',
+                }}
+              >
+                <ReplayInkOverlay frame={frame} darkMode={isDark} />
+              </div>
+            )}
+
+            {/* PDF Stage */}
+            {activeDoc.kind === 'pdf' && activeDoc.r2_key && (
+              <div className="relative h-full w-full overflow-auto rounded-2xl border border-[#E2DFD7] bg-white p-2 shadow-sm dark:border-zinc-800 dark:bg-[#141417]">
+                <div className="relative mx-auto max-w-3xl">
+                  <PdfSurface
+                    url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeDoc.r2_key)}`}
+                    pageNumber={frame.activePage}
+                    darkMode={isDark}
+                  />
+                  <ReplayInkOverlay frame={frame} darkMode={isDark} />
+                </div>
+              </div>
+            )}
+
+            {/* Image Stage */}
+            {activeDoc.kind === 'image' && activeDoc.r2_key && (
+              <div className="relative inline-block max-h-full max-w-full overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white shadow-sm dark:border-zinc-800 dark:bg-[#141417]">
+                <img
+                  src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeDoc.r2_key)}`}
+                  alt={activeDoc.title}
+                  className="block max-h-[70vh] w-auto max-w-full select-none"
+                />
+                <ReplayInkOverlay frame={frame} darkMode={isDark} />
+              </div>
+            )}
+
+            {/* Code / Text / CSV Stage (Scrimba Pause & Copy + Canonical 880px Ink Alignment) */}
+            {activeDoc.kind === 'other' && (
+              <div
+                className={`flex h-full w-full flex-col overflow-hidden rounded-2xl border shadow-sm ${
+                  isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
+                }`}
+              >
+                <div
+                  className={`flex items-center justify-between border-b px-3 py-2 text-xs ${
+                    isDark ? 'border-zinc-800 bg-[#1B1B20]' : 'border-[#E2DFD7] bg-[#F8F7F4]'
+                  }`}
+                >
+                  <span className="font-mono font-semibold">{activeDoc.title}</span>
+                  {frame.codeState?.textContent && (
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#E2DFD7] bg-white px-2 py-1 text-[11px] font-medium text-[#18181B] hover:bg-[#F1EFEA] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    >
+                      {copiedCode ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-600" /> Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" /> Copy Code at This Step
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-auto p-3">
+                  <div className="relative mx-auto w-[880px] max-w-full">
+                    {frame.codeState?.textContent ? (
+                      <div className="flex font-mono text-[13px] leading-[22px]">
+                        <div
+                          className={`select-none border-r pr-2 text-right text-[11px] ${
+                            isDark
+                              ? 'border-zinc-800 text-zinc-500'
+                              : 'border-[#E2DFD7] text-[#A1A1AA]'
+                          }`}
+                          style={{ width: 44 }}
+                        >
+                          {frame.codeState.textContent.split('\n').map((_, idx) => (
+                            <div key={idx} className="h-[22px]">
+                              {idx + 1}
+                            </div>
+                          ))}
+                        </div>
+                        <pre className="min-w-0 flex-1 whitespace-pre pl-3">
+                          {frame.codeState.textContent}
+                        </pre>
+                      </div>
+                    ) : (
+                      <div className="py-12 text-center text-xs opacity-60">
+                        Viewing {activeDoc.title}
+                      </div>
+                    )}
+                    <ReplayInkOverlay frame={frame} darkMode={isDark} />
+                  </div>
+
+                  {frame.codeState?.runResult && (
+                    <div className="mx-auto mt-4 w-[880px] max-w-full rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 font-mono text-xs dark:border-emerald-900 dark:bg-emerald-950/30">
+                      <div className="mb-1 flex items-center gap-1.5 font-sans text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                        <Terminal className="h-3.5 w-3.5" />
+                        Program Output ({frame.codeState.runResult.runtimeLabel ?? 'Runner'} ·{' '}
+                        {frame.codeState.runResult.durationMs}ms)
+                      </div>
+                      {frame.codeState.runResult.stdout && (
+                        <pre className="whitespace-pre-wrap text-emerald-950 dark:text-emerald-100">
+                          {frame.codeState.runResult.stdout}
+                        </pre>
+                      )}
+                      {frame.codeState.runResult.stderr && (
+                        <pre className="mt-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
+                          {frame.codeState.runResult.stderr}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Floating Comment Bubble */}
+            {frame.activeComment && (
+              <div className="pointer-events-none absolute bottom-3 left-3 max-w-sm rounded-xl border border-blue-200 bg-white/95 px-3.5 py-2.5 text-xs shadow-lg backdrop-blur dark:border-blue-800 dark:bg-[#1B1B20]/95">
+                <div className="flex items-center gap-1.5 font-semibold text-[#2563EB]">
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  {frame.activeComment.author}
+                </div>
+                <p className="mt-0.5 line-clamp-2 opacity-90">{frame.activeComment.body}</p>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Bottom Transport & Chapter Scrubber Bar */}
+      {timeline && timeline.events.length > 0 && frame && (
+        <footer
+          className={`shrink-0 border-t px-3 py-2.5 sm:px-5 ${
+            isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
+          }`}
+        >
+          {/* Auto-Generated Semantic Chapter Pills */}
+          {timeline.chapters.length > 1 && (
+            <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {timeline.chapters.map((ch) => {
+                const isNear =
+                  frame.cursorIndex >= ch.eventIndex &&
+                  (!timeline.chapters.some(
+                    (other) =>
+                      other.eventIndex > ch.eventIndex && frame.cursorIndex >= other.eventIndex
+                  ));
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => {
+                      setCurrentMs(ch.virtualMs);
+                    }}
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                      isNear
+                        ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                        : isDark
+                        ? 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                        : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#52525B] hover:bg-[#F1EFEA]'
+                    }`}
+                  >
+                    {ch.kind === 'run' && <Terminal className="h-2.5 w-2.5" />}
+                    {ch.kind === 'comment' && <MessageSquare className="h-2.5 w-2.5" />}
+                    {ch.kind === 'bookmark' && <Bookmark className="h-2.5 w-2.5" />}
+                    <span className="max-w-[150px] truncate">{ch.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Timeline Scrubber with Chapter Ticks */}
+          <div className="relative flex items-center">
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, timeline.totalDurationMs)}
+              value={Math.min(currentMs, timeline.totalDurationMs)}
+              onChange={(e) => {
+                setPlaying(false);
+                setCurrentMs(Number(e.target.value));
+              }}
+              className="h-2 w-full cursor-pointer accent-[#2563EB]"
+            />
+          </div>
+
+          {/* Controls Row */}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => stepBy(-1)}
+                title="Previous step (←)"
+                className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border ${
+                  isDark
+                    ? 'border-zinc-700 bg-zinc-900 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-[#F8F7F4] hover:bg-[#F1EFEA]'
+                }`}
+              >
+                <SkipBack className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!playing && currentMs >= timeline.totalDurationMs) {
+                    setCurrentMs(0);
+                  }
+                  setPlaying((p) => !p);
+                }}
+                title="Play / Pause (Space)"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 font-semibold text-white hover:bg-[#1D4ED8]"
+              >
+                {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                {playing ? 'Pause' : 'Play'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => stepBy(1)}
+                title="Next step (→)"
+                className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border ${
+                  isDark
+                    ? 'border-zinc-700 bg-zinc-900 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-[#F8F7F4] hover:bg-[#F1EFEA]'
+                }`}
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+              </button>
+
+              <span className="ml-2 font-mono text-[11px] opacity-75">
+                {formatClock(currentMs)} / {formatClock(timeline.totalDurationMs)}
+              </span>
+              <span className="hidden sm:inline text-[11px] opacity-55">
+                · Step {Math.max(0, frame.cursorIndex + 1)} / {timeline.events.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSkipPauses((v) => !v)}
+                title="Compress silent pauses (>1.8s -> 0.6s)"
+                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold ${
+                  skipPauses
+                    ? 'border-emerald-500/60 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : isDark
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                    : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#71717A]'
+                }`}
+              >
+                <FastForward className="h-3 w-3" />
+                Skip Pauses
+              </button>
+
+              <div className="flex items-center rounded-lg border border-[#E2DFD7] p-0.5 dark:border-zinc-700">
+                {SPEEDS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setSpeed(s)}
+                    className={`cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
+                      speed === s
+                        ? 'bg-[#2563EB] text-white'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {s}×
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </footer>
+      )}
+    </div>
+  );
+}

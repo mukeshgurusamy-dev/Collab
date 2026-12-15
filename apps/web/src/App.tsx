@@ -8,6 +8,7 @@ const HubPage = lazy(() => import('./pages/HubPage'));
 const JoinRoomPage = lazy(() => import('./pages/JoinRoomPage'));
 const RoomPage = lazy(() => import('./pages/RoomPage'));
 const ExportPage = lazy(() => import('./pages/ExportPage'));
+const ReplayPage = lazy(() => import('./pages/ReplayPage'));
 
 export default function App() {
   const { needRefresh, applyUpdate } = useDeferredSwUpdate();
@@ -39,6 +40,7 @@ export default function App() {
           <Route path="/join/:roomId" element={<JoinRoomPage />} />
           <Route path="/room/:roomId" element={<RoomPage />} />
           <Route path="/export/:roomId" element={<ExportPage />} />
+          <Route path="/replay/:roomId" element={<ReplayPage />} />
         </Routes>
       </Suspense>
     </BrowserRouter>

@@ -52,10 +52,13 @@ import AttachmentPreview from '../components/AttachmentPreview';
 import CommentsPanel from '../components/CommentsPanel';
 import ConceptPollPanel, { type ConceptPollItem } from '../components/ConceptPollPanel';
 import CreatorInviteCard from '../components/CreatorInviteCard';
+import type { VoiceTargetMode } from '@studytogether/shared';
 import FocusPomodoroBar, { formatTimerClock, type SyncedTimerState } from '../components/FocusPomodoroBar';
 import NotificationToasts, { playNotificationChime, type RoomToast } from '../components/NotificationToasts';
 import PanelGrid from '../components/PanelGrid';
 import RichMathText from '../components/RichMathText';
+import VoiceControlBar from '../components/VoiceControlBar';
+import { SelectiveVoiceEngine, type VoicePeerSnapshot } from '../engine/voice-engine';
 import { focusAudio, type FocusNoiseKind } from '../lib/focus-audio';
 import type { RemoteCursorState } from '../engine/CursorOverlay';
 import {
@@ -216,7 +219,19 @@ export default function RoomPage() {
   const voicePeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const [voiceJoined, setVoiceJoined] = useState(false);
+  const [voiceJoining, setVoiceJoining] = useState(false);
   const [micMuted, setMicMuted] = useState(true);
+  const [voiceSpeaking, setVoiceSpeaking] = useState(false);
+  const [voiceMicLevel, setVoiceMicLevel] = useState(0);
+  const [voicePttMode, setVoicePttMode] = useState(true);
+  const [voiceTargetMode, setVoiceTargetMode] = useState<VoiceTargetMode>('all');
+  const [voiceTargetIds, setVoiceTargetIds] = useState<string[]>([]);
+  const [voicePeers, setVoicePeers] = useState<VoicePeerSnapshot[]>([]);
+  const [voiceAllowStudentsAll, setVoiceAllowStudentsAll] = useState(true);
+  const [voiceSpatial, setVoiceSpatial] = useState(true);
+  const [voiceDucking, setVoiceDucking] = useState(true);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const voiceEngineRef = useRef<SelectiveVoiceEngine | null>(null);
   const [remoteAudioStreams, setRemoteAudioStreams] = useState<Record<string, MediaStream>>({});
   const recorderRef = useRef<SessionRecorder | null>(null);
   const screenCleanupRef = useRef<(() => void) | null>(null);
@@ -308,6 +323,16 @@ export default function RoomPage() {
             if (Array.isArray(msg.state.polls)) {
               setPolls(msg.state.polls);
             }
+            if (msg.state.voiceRoom) {
+              const vPeers: VoicePeerSnapshot[] = msg.state.voiceRoom.peers ?? [];
+              const vAllow = Boolean(msg.state.voiceRoom.allowStudentsAll ?? true);
+              setVoicePeers(vPeers);
+              setVoiceAllowStudentsAll(vAllow);
+              voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
+            }
+            if (msg.state.me?.role === 'viewer') {
+              setVoiceTargetMode((prev) => (prev === 'all' ? 'staff' : prev));
+            }
             const maxOp = (msg.state.operations ?? []).reduce((m: number, o: any) => Math.max(m, o.seq), 0);
             const maxQ = (msg.state.questions ?? []).reduce((m: number, q: any) => Math.max(m, q.seq), 0);
             lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, maxOp, maxQ);
@@ -343,6 +368,34 @@ export default function RoomPage() {
           case 'PERMISSION_CHANGED':
             s.updatePermission(msg.participantId, msg.canEdit);
             break;
+          case 'VOICE_ROOM_STATE': {
+            const vPeers: VoicePeerSnapshot[] = msg.voiceRoom?.peers ?? [];
+            const vAllow = Boolean(msg.voiceRoom?.allowStudentsAll ?? true);
+            setVoicePeers(vPeers);
+            setVoiceAllowStudentsAll(vAllow);
+            voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
+            const myVoice = vPeers.find((p) => p.participantId === s.me?.id);
+            if (myVoice) {
+              setVoiceTargetMode(myVoice.targetMode);
+              setVoiceTargetIds(myVoice.targetIds);
+            }
+            break;
+          }
+          case 'VOICE_SIGNAL_RELAY': {
+            void voiceEngineRef.current?.handleSignal(
+              msg.fromParticipantId,
+              msg.signalType,
+              msg.payload
+            );
+            break;
+          }
+          case 'VOICE_FORCE_MUTE': {
+            voiceEngineRef.current?.setMuted(true);
+            setMicMuted(true);
+            setVoiceSpeaking(false);
+            s.setBannerNotice(`Your microphone was muted by ${msg.by || 'Creator'}.`);
+            break;
+          }
           case 'OP_BROADCAST':
             lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, msg.op.seq ?? 0);
             s.addOperation(msg.op);
@@ -1263,78 +1316,152 @@ export default function RoomPage() {
   };
 
   const joinQuietVoice = async () => {
-    if (voiceJoined) return;
+    if (voiceJoined || voiceJoining || !store.me) return;
+    setVoiceJoining(true);
+    setVoiceError(null);
+    const defaultTarget: VoiceTargetMode =
+      store.me.role === 'viewer' ? 'staff' : 'all';
+    const initialMode =
+      store.me.role === 'viewer' && voiceTargetMode === 'all' && !voiceAllowStudentsAll
+        ? 'staff'
+        : voiceTargetMode || defaultTarget;
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-        video: false,
+      const engine = new SelectiveVoiceEngine(store.me.id, store.me.role, {
+        onSignal: (targetParticipantId, signalType, payload) => {
+          sendWs({
+            type: 'VOICE_SIGNAL',
+            targetParticipantId,
+            signalType,
+            payload,
+          });
+        },
+        onSpeakingChange: (speaking) => {
+          setVoiceSpeaking(speaking);
+          sendWs({ type: 'VOICE_STATE_UPDATE', isSpeaking: speaking });
+        },
+        onMicLevel: (level) => setVoiceMicLevel(level),
+        onError: (msg) => setVoiceError(msg),
       });
-      // Start muted by default so students never feel forced to speak
-      stream.getAudioTracks().forEach((t) => {
-        t.enabled = false;
+      await engine.start();
+      engine.setAudioPreferences({
+        spatialEnabled: voiceSpatial,
+        priorityDuckingEnabled: voiceDucking,
       });
-      voiceStreamRef.current = stream;
+      engine.setTarget(initialMode, voiceTargetIds);
+      engine.setMuted(true);
+      voiceEngineRef.current = engine;
+
+      setVoiceTargetMode(initialMode);
       setMicMuted(true);
       setVoiceJoined(true);
-
-      const others = admittedParticipants.filter((p) => p.id !== store.me?.id);
-      for (const peer of others) {
-        if (voicePeersRef.current.has(peer.id)) continue;
-        const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-        voicePeersRef.current.set(peer.id, pc);
-        stream.getTracks().forEach((track) => {
-          const sender = pc.addTrack(track, stream);
-          const params = sender.getParameters();
-          if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-          params.encodings[0].maxBitrate = 24_000;
-          void sender.setParameters(params).catch(() => {});
-        });
-        pc.onicecandidate = (ev) => {
-          if (ev.candidate) {
-            sendWs({
-              type: 'RTC_SIGNAL',
-              targetParticipantId: peer.id,
-              signalType: 'ice',
-              payload: { __voice: true, data: ev.candidate },
-            });
-          }
-        };
-        pc.ontrack = (ev) => {
-          const remStream = ev.streams[0] ?? new MediaStream([ev.track]);
-          setRemoteAudioStreams((prev) => ({ ...prev, [peer.id]: remStream }));
-        };
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendWs({
-          type: 'RTC_SIGNAL',
-          targetParticipantId: peer.id,
-          signalType: 'offer',
-          payload: { __voice: true, data: offer },
-        });
-      }
-      store.setBannerNotice('Joined Quiet Library Voice (muted by default — click Mic to speak).');
-    } catch {
+      sendWs({
+        type: 'VOICE_JOIN',
+        targetMode: initialMode,
+        targetIds: voiceTargetIds,
+      });
+      engine.syncRoomState(voicePeers, voiceAllowStudentsAll);
+      store.setBannerNotice('Joined Studio Voice (Hold SPACE to talk or switch to Open Mic).');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Microphone access declined or unavailable.';
+      setVoiceError(msg);
       store.setBannerNotice('Microphone access declined or unavailable.');
+    } finally {
+      setVoiceJoining(false);
     }
   };
 
+  const applyVoiceMute = useCallback(
+    (nextMuted: boolean) => {
+      voiceEngineRef.current?.setMuted(nextMuted);
+      setMicMuted(nextMuted);
+      if (nextMuted) setVoiceSpeaking(false);
+      sendWs({
+        type: 'VOICE_STATE_UPDATE',
+        isMuted: nextMuted,
+        ...(nextMuted ? { isSpeaking: false } : {}),
+      });
+    },
+    [sendWs]
+  );
+
   const toggleVoiceMute = () => {
-    const nextMuted = !micMuted;
-    voiceStreamRef.current?.getAudioTracks().forEach((t) => {
-      t.enabled = !nextMuted;
+    applyVoiceMute(!micMuted);
+  };
+
+  const handleSetVoiceTarget = (mode: VoiceTargetMode, ids: string[]) => {
+    setVoiceTargetMode(mode);
+    setVoiceTargetIds(ids);
+    voiceEngineRef.current?.setTarget(mode, ids);
+    sendWs({
+      type: 'VOICE_STATE_UPDATE',
+      targetMode: mode,
+      targetIds: ids,
     });
-    setMicMuted(nextMuted);
   };
 
   const leaveQuietVoice = () => {
-    voiceStreamRef.current?.getTracks().forEach((t) => t.stop());
-    voiceStreamRef.current = null;
-    voicePeersRef.current.forEach((pc) => pc.close());
-    voicePeersRef.current.clear();
-    setRemoteAudioStreams({});
+    voiceEngineRef.current?.destroy();
+    voiceEngineRef.current = null;
+    sendWs({ type: 'VOICE_LEAVE' });
     setVoiceJoined(false);
     setMicMuted(true);
+    setVoiceSpeaking(false);
+    setVoiceMicLevel(0);
+    setVoiceError(null);
   };
+
+  // Hold SPACE for instant Push-to-Talk (safely ignored while typing in inputs, textareas, or code editors)
+  useEffect(() => {
+    if (!voiceJoined || !voicePttMode) return;
+    let pttHeld = false;
+    const isTypingTarget = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (el.isContentEditable) return true;
+      return Boolean(el.closest('[contenteditable="true"], .monaco-editor, .cm-editor'));
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
+      e.preventDefault();
+      if (!pttHeld) {
+        pttHeld = true;
+        applyVoiceMute(false);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !pttHeld) return;
+      e.preventDefault();
+      pttHeld = false;
+      applyVoiceMute(true);
+    };
+    const onBlur = () => {
+      if (pttHeld) {
+        pttHeld = false;
+        applyVoiceMute(true);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [voiceJoined, voicePttMode, applyVoiceMute]);
+
+  useEffect(() => {
+    return () => {
+      voiceEngineRef.current?.destroy();
+      voiceEngineRef.current = null;
+    };
+  }, []);
 
   const sendOfferToViewer = useCallback(
     async (viewerId: string, stream: MediaStream) => {
@@ -1782,6 +1909,65 @@ export default function RoomPage() {
             </button>
 
             {/* Personal Light / Dark Theme (Single clean toggle) */}
+            {store.me && (
+              <VoiceControlBar
+                myId={store.me.id}
+                myRole={store.me.role}
+                isDark={isDarkUi}
+                joined={voiceJoined}
+                joining={voiceJoining}
+                isMuted={micMuted}
+                isSpeaking={voiceSpeaking}
+                micLevel={voiceMicLevel}
+                pttMode={voicePttMode}
+                targetMode={voiceTargetMode}
+                targetIds={voiceTargetIds}
+                peers={voicePeers}
+                allowStudentsAll={voiceAllowStudentsAll}
+                spatialEnabled={voiceSpatial}
+                priorityDuckingEnabled={voiceDucking}
+                error={voiceError}
+                onJoin={() => void joinQuietVoice()}
+                onLeave={leaveQuietVoice}
+                onToggleMute={toggleVoiceMute}
+                onPttStart={() => applyVoiceMute(false)}
+                onPttEnd={() => applyVoiceMute(true)}
+                onSetPttMode={(ptt) => {
+                  setVoicePttMode(ptt);
+                  if (ptt) applyVoiceMute(true);
+                }}
+                onSetTarget={handleSetVoiceTarget}
+                onSetSpatial={(enabled) => {
+                  setVoiceSpatial(enabled);
+                  voiceEngineRef.current?.setAudioPreferences({ spatialEnabled: enabled });
+                }}
+                onSetPriorityDucking={(enabled) => {
+                  setVoiceDucking(enabled);
+                  voiceEngineRef.current?.setAudioPreferences({ priorityDuckingEnabled: enabled });
+                }}
+                onMutePeer={
+                  isCreator
+                    ? (participantId) =>
+                        sendWs({
+                          type: 'VOICE_MODERATE',
+                          action: 'mute_peer',
+                          targetParticipantId: participantId,
+                        })
+                    : undefined
+                }
+                onToggleAllowStudentsAll={
+                  isCreator
+                    ? (enabled) =>
+                        sendWs({
+                          type: 'VOICE_MODERATE',
+                          action: 'allow_students_all',
+                          enabled,
+                        })
+                    : undefined
+                }
+              />
+            )}
+
             <button
               onClick={() => store.setBoardTheme(isDarkUi ? 'paper' : 'dark')}
               className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border transition ${

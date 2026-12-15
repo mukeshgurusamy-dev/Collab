@@ -442,14 +442,17 @@ const routes = app
       );
     }
 
+    const maxGlobalBytes = c.env.MEDIA_BUCKET
+      ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
+      : 4.5 * 1024 * 1024 * 1024;
     try {
       const quotaRow = await c.env.DB.prepare(
         "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
       ).first<{ total_bytes: number }>();
       const currentBytes = quotaRow?.total_bytes ?? 0;
-      if (currentBytes + contentLength > ROOM_LIMITS.MAX_GLOBAL_R2_BYTES) {
+      if (currentBytes + contentLength > maxGlobalBytes) {
         return c.json(
-          { error: 'Free-tier storage limit (9.0 GB) reached. Download existing classes first.' },
+          { error: 'Free-tier storage limit reached. Download existing classes first.' },
           507
         );
       }
@@ -460,13 +463,21 @@ const routes = app
     const filename = c.req.query('filename') ?? 'file';
     const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
     const r2Key = `rooms/${roomId}/${kind}/${crypto.randomUUID()}-${safeName}`;
+    const contentType = c.req.header('Content-Type') ?? 'application/octet-stream';
 
-    const putRes = await c.env.MEDIA_BUCKET.put(r2Key, c.req.raw.body, {
-      httpMetadata: { contentType: c.req.header('Content-Type') ?? 'application/octet-stream' },
-    });
+    let written = contentLength;
+    if (c.env.MEDIA_BUCKET) {
+      const putRes = await c.env.MEDIA_BUCKET.put(r2Key, c.req.raw.body, {
+        httpMetadata: { contentType },
+      });
+      written = putRes?.size ?? contentLength;
+    } else {
+      const buf = await c.req.arrayBuffer();
+      const putRes = await stub.putMedia(r2Key, contentType, buf);
+      written = putRes.size;
+    }
 
     try {
-      const written = putRes?.size ?? contentLength;
       await c.env.DB.prepare(
         "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
       )
@@ -543,11 +554,19 @@ const routes = app
       return c.json({ error: 'Forbidden' }, 403);
     }
 
-    const obj = await c.env.MEDIA_BUCKET.get(key);
-    if (!obj) return c.json({ error: 'Not found' }, 404);
-
     const headers = new Headers();
-    obj.writeHttpMetadata(headers);
+    let body: ReadableStream | ArrayBuffer | null = null;
+    if (c.env.MEDIA_BUCKET) {
+      const obj = await c.env.MEDIA_BUCKET.get(key);
+      if (!obj) return c.json({ error: 'Not found' }, 404);
+      obj.writeHttpMetadata(headers);
+      body = obj.body;
+    } else {
+      const media = await stub.getMedia(key);
+      if (!media) return c.json({ error: 'Not found' }, 404);
+      headers.set('Content-Type', media.contentType);
+      body = media.data;
+    }
     const ct = headers.get('Content-Type') ?? 'application/octet-stream';
     const isSafeInline =
       (ct.startsWith('image/') && !ct.includes('svg')) ||
@@ -561,7 +580,7 @@ const routes = app
       headers.set('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
     }
     headers.set('Cache-Control', 'private, max-age=3600');
-    return new Response(obj.body, { headers });
+    return new Response(body, { headers });
   })
 
   .get('/api/rooms/:roomId/export', async (c) => {
@@ -604,14 +623,17 @@ const routes = app
     if (file.size > ROOM_LIMITS.MAX_VIDEO_BYTES) {
       return c.json({ error: 'Audio clip exceeds limit' }, 413);
     }
+    const maxGlobalBytes = c.env.MEDIA_BUCKET
+      ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
+      : 4.5 * 1024 * 1024 * 1024;
     try {
       const quotaRow = await c.env.DB.prepare(
         "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
       ).first<{ total_bytes: number }>();
       const currentBytes = quotaRow?.total_bytes ?? 0;
-      if (currentBytes + file.size > ROOM_LIMITS.MAX_GLOBAL_R2_BYTES) {
+      if (currentBytes + file.size > maxGlobalBytes) {
         return c.json(
-          { error: 'Free-tier storage limit (9.0 GB) reached. Download existing classes first.' },
+          { error: 'Free-tier storage limit reached. Download existing classes first.' },
           507
         );
       }
@@ -622,11 +644,17 @@ const routes = app
     const durationMs = Math.max(500, Number(formData.get('durationMs') ?? 1000) || 1000);
     const r2Key = `rooms/${roomId}/audio/${crypto.randomUUID()}.webm`;
     const buf = await file.arrayBuffer();
-    const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
-      httpMetadata: { contentType: file.type || 'audio/webm' },
-    });
+    let written = buf.byteLength;
+    if (c.env.MEDIA_BUCKET) {
+      const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
+        httpMetadata: { contentType: file.type || 'audio/webm' },
+      });
+      written = putRes?.size ?? buf.byteLength;
+    } else {
+      const putRes = await stub.putMedia(r2Key, file.type || 'audio/webm', buf);
+      written = putRes.size;
+    }
     try {
-      const written = putRes?.size ?? buf.byteLength;
       await c.env.DB.prepare(
         "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
       )
@@ -680,21 +708,31 @@ async function purgeExpiredRooms(env: Env): Promise<void> {
 
   for (const room of expiredRows) {
     let freedBytes = 0;
-    let cursor: string | undefined;
-    do {
-      const listed = await env.MEDIA_BUCKET.list({
-        prefix: `rooms/${room.id}/`,
-        cursor,
-      });
-      if (listed.objects.length > 0) {
-        const keys = listed.objects.map((o) => {
-          freedBytes += o.size ?? 0;
-          return o.key;
+    if (env.MEDIA_BUCKET) {
+      let cursor: string | undefined;
+      do {
+        const listed = await env.MEDIA_BUCKET.list({
+          prefix: `rooms/${room.id}/`,
+          cursor,
         });
-        await env.MEDIA_BUCKET.delete(keys);
+        if (listed.objects.length > 0) {
+          const keys = listed.objects.map((o) => {
+            freedBytes += o.size ?? 0;
+            return o.key;
+          });
+          await env.MEDIA_BUCKET.delete(keys);
+        }
+        cursor = listed.truncated ? listed.cursor : undefined;
+      } while (cursor);
+    } else {
+      try {
+        const stub = env.ROOM_DO.get(env.ROOM_DO.idFromName(room.id));
+        const res = await stub.purgeAllMedia();
+        freedBytes = res.freedBytes;
+      } catch {
+        // Ignore if DO already evicted
       }
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
+    }
 
     if (freedBytes > 0) {
       try {

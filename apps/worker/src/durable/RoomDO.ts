@@ -2404,6 +2404,108 @@ export class RoomDO extends DurableObject<Env> {
     }
   }
 
+  private ensureMediaTables() {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS media_meta (
+        r2_key TEXT PRIMARY KEY,
+        content_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        chunk_count INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS media_chunks (
+        r2_key TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (r2_key, chunk_index)
+      );
+    `);
+  }
+
+  async putMedia(
+    r2Key: string,
+    contentType: string,
+    data: ArrayBuffer
+  ): Promise<{ size: number }> {
+    this.ensureMediaTables();
+    const bytes = new Uint8Array(data);
+    const CHUNK_SIZE = 512 * 1024; // 512 KB per SQLite row (well under 2 MB DO row limit)
+    const chunkCount = Math.max(1, Math.ceil(bytes.byteLength / CHUNK_SIZE));
+    const now = Date.now();
+
+    this.sql.exec('DELETE FROM media_chunks WHERE r2_key = ?', r2Key);
+    this.sql.exec(
+      `INSERT OR REPLACE INTO media_meta (r2_key, content_type, size, chunk_count, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      r2Key,
+      contentType || 'application/octet-stream',
+      bytes.byteLength,
+      chunkCount,
+      now
+    );
+
+    for (let i = 0; i < chunkCount; i++) {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(bytes.byteLength, start + CHUNK_SIZE);
+      const slice = bytes.slice(start, end);
+      this.sql.exec(
+        'INSERT INTO media_chunks (r2_key, chunk_index, data) VALUES (?, ?, ?)',
+        r2Key,
+        i,
+        slice
+      );
+    }
+
+    return { size: bytes.byteLength };
+  }
+
+  async getMedia(
+    r2Key: string
+  ): Promise<{ contentType: string; data: ArrayBuffer } | null> {
+    this.ensureMediaTables();
+    const meta = this.sql
+      .exec(
+        'SELECT content_type, size, chunk_count FROM media_meta WHERE r2_key = ?',
+        r2Key
+      )
+      .toArray()[0] as { content_type: string; size: number; chunk_count: number } | undefined;
+    if (!meta) return null;
+
+    const rows = this.sql
+      .exec(
+        'SELECT chunk_index, data FROM media_chunks WHERE r2_key = ? ORDER BY chunk_index ASC',
+        r2Key
+      )
+      .toArray() as Array<{ chunk_index: number; data: ArrayBuffer | Uint8Array }>;
+
+    const out = new Uint8Array(meta.size);
+    let offset = 0;
+    for (const row of rows) {
+      const chunk =
+        row.data instanceof Uint8Array
+          ? row.data
+          : new Uint8Array(row.data);
+      const len = Math.min(chunk.byteLength, out.byteLength - offset);
+      if (len > 0) {
+        out.set(chunk.subarray(0, len), offset);
+        offset += len;
+      }
+    }
+
+    return { contentType: meta.content_type, data: out.buffer };
+  }
+
+  async purgeAllMedia(): Promise<{ freedBytes: number }> {
+    this.ensureMediaTables();
+    const row = this.sql
+      .exec('SELECT COALESCE(SUM(size), 0) AS total FROM media_meta')
+      .toArray()[0] as { total?: number } | undefined;
+    const freedBytes = Number(row?.total ?? 0);
+    this.sql.exec('DELETE FROM media_chunks');
+    this.sql.exec('DELETE FROM media_meta');
+    return { freedBytes };
+  }
+
   private broadcastAdmitted(payload: unknown, excludeParticipantId?: string) {
     const admittedIds = this.getAdmittedIdsSet();
     const json = JSON.stringify(payload);

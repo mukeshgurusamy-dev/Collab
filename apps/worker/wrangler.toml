@@ -1,20 +1,27 @@
-name = "studytogether-worker"
+name = "collab"
 main = "src/index.ts"
 compatibility_date = "2025-03-21"
 compatibility_flags = ["nodejs_compat"]
 
+# Unified Frontend + Backend deploy on Cloudflare Workers Free Plan (Zero-Card)
+[assets]
+directory = "../web/dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/ws/*"]
+
 [vars]
 APP_ORIGIN = "http://localhost:5173"
-R2_BUCKET_NAME = "studytogether-media"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "studytogether-db"
+database_name = "collab-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 
-[[r2_buckets]]
-binding = "MEDIA_BUCKET"
-bucket_name = "studytogether-media"
+# Optional: R2 requires a payment card on file in Cloudflare.
+# Leave commented out for 100% Zero-Card Free Plan (files auto-store in RoomDO SQLite with 72h auto-cleanup).
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "collab-media"
 
 [durable_objects]
 bindings = [

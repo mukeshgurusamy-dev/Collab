@@ -120,8 +120,12 @@ export function useSmoothScrollSync({
         const diffY = targetY - el.scrollTop;
         const diffX = targetX - el.scrollLeft;
 
-        // Instant snap on huge jumps (e.g. jump-to-top/bottom), otherwise ultra-snappy 120-240fps glide (lambda=48 -> 95% settled in ~62ms)
-        if ((maxY > 0 && Math.abs(diffY) > maxY * 0.65) || (Math.abs(diffY) < 0.6 && Math.abs(diffX) < 0.6 && now - targetUpdatedAt > 90)) {
+        // Instant snap on huge jumps (vertical OR horizontal), otherwise ultra-snappy 120-240fps glide (lambda=48 -> 95% settled in ~62ms)
+        if (
+          (maxY > 0 && Math.abs(diffY) > maxY * 0.65) ||
+          (maxX > 0 && Math.abs(diffX) > maxX * 0.65) ||
+          (Math.abs(diffY) < 0.6 && Math.abs(diffX) < 0.6 && now - targetUpdatedAt > 90)
+        ) {
           el.scrollTop = targetY;
           el.scrollLeft = targetX;
           rafId = 0;
@@ -155,8 +159,22 @@ export function useSmoothScrollSync({
       ? subscribeEphemeralScroll(panelId, (scroll: EphemeralScroll) => applyIncoming(scroll))
       : undefined;
 
+    // Re-apply horizontal & vertical targets whenever zoom/layout resizes scrollWidth or scrollHeight
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (target) {
+          targetUpdatedAt = performance.now();
+          kickLoop();
+        }
+      });
+      ro.observe(el);
+      if (el.firstElementChild) ro.observe(el.firstElementChild);
+    }
+
     return () => {
       unsub?.();
+      ro?.disconnect();
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [

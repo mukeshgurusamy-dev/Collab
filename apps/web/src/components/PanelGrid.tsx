@@ -186,7 +186,7 @@ function PanelBodyScrollContainer({
       !delegateInnerScroll && onPresenterScroll
         ? (ratioY, ratioX) => onPresenterScroll(panelId, docId, ratioY, ratioX, zoomRef.current)
         : undefined,
-    bindKey: `${docId}-${delegateInnerScroll}`,
+    bindKey: `${docId}-${delegateInnerScroll}-${zoom}`,
   });
 
   return (
@@ -920,7 +920,7 @@ function PanelGrid({
                   if (doc.kind === 'pdf' && doc.r2_key) {
                     return (
                       <div
-                        className={`flex min-h-full min-w-full items-start justify-center p-2 ${
+                        className={`block min-h-full min-w-full p-2 ${
                           isDark ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
                         }`}
                       >
@@ -942,13 +942,13 @@ function PanelGrid({
 
                   return (
                     <div
-                      className={`flex min-h-full min-w-full items-start justify-center p-1.5 ${
+                      className={`block min-h-full min-w-full p-1.5 ${
                         isDark ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
                       }`}
                     >
-                      {/* Canonical 16:10 Virtual Whiteboard Stage — pixel-exact aspect ratio across 320px Mobile & 4K PC */}
+                      {/* Canonical 16:10 Virtual Whiteboard Stage — pixel-exact aspect ratio & full horizontal scroll when zoomed */}
                       <div
-                        className="relative mx-auto h-auto shrink-0 rounded-lg shadow-xs transition-colors duration-200"
+                        className="relative mx-auto h-auto rounded-lg shadow-xs transition-colors duration-200"
                         style={{
                           ...getWhiteboardSurfaceStyle(boardTheme, boardTemplate),
                           width: `${Math.round(effectiveZoom * 100)}%`,

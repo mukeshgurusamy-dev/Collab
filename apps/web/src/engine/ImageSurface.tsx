@@ -20,13 +20,15 @@ export default function ImageSurface({
 
   return (
     <div
-      className={`flex min-h-full min-w-full items-center justify-center p-2 ${
+      className={`${
+        isZoomed ? 'block' : 'flex items-center justify-center'
+      } min-h-full min-w-full p-2 ${
         darkMode ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
       }`}
     >
-      {/* Asset-bound stage: hugs the exact rendered image bounds (zero letterbox drift across PC & Mobile!) */}
+      {/* Asset-bound stage: hugs the exact rendered image bounds & scrolls horizontally cleanly when zoomed */}
       <div
-        className="relative inline-block leading-none shadow-xs"
+        className={`relative ${isZoomed ? 'mx-auto block' : 'inline-block'} leading-none shadow-xs`}
         style={{
           ...(isZoomed
             ? { width: `${Math.round(zoom * 100)}%` }

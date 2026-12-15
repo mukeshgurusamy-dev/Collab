@@ -10,7 +10,12 @@ import {
   renderNormalizedStrokeToCanvas,
   type NormalizedPoint,
 } from './ink-utils';
+import {
+  buildOfflineReplayHtml,
+  type OfflineReplayDocMeta,
+} from './offline-replay-html';
 import { resolveDrawableOperations } from './op-resolver';
+import type { ReplayEventRow } from './replay-engine';
 
 export interface ExportDocEdit {
   isTable?: boolean;
@@ -43,14 +48,19 @@ export interface ExportSnapshot {
   operations: Array<{
     seq: number;
     op_id: string;
+    author_id?: string;
     doc_id: string;
     doc_version: number;
     page: number;
     kind: string;
     payload_json: string;
+    undone?: number;
+    created_at?: number;
   }>;
+  replayEvents?: ReplayEventRow[];
   questions: Array<{
     id: string;
+    seq?: number;
     doc_id: string;
     doc_version: number;
     page: number;
@@ -61,6 +71,7 @@ export interface ExportSnapshot {
     resolution_status: string;
     supporter_count: number;
     video_timestamp: number | null;
+    created_at?: number;
   }>;
   replies: Array<{
     id: string;
@@ -83,6 +94,7 @@ export interface ExportOptions {
   packMode?: PackMode;
   selectedDocIds?: string[];
   includePrivateNotes?: boolean;
+  includeReplay?: boolean;
   includeLargeMedia?: boolean;
   onProgress?: (pct: number, label: string) => void;
 }
@@ -887,6 +899,7 @@ export async function buildStudyPackZip(
     packMode = 'both',
     selectedDocIds,
     includePrivateNotes = true,
+    includeReplay = true,
     includeLargeMedia = false,
     onProgress,
   } = options;
@@ -1066,9 +1079,57 @@ export async function buildStudyPackZip(
 
   // Class Comments PDF (only if there are actual comments)
   if (includeAnnotated && snapshot.questions.length > 0) {
-    onProgress?.(90, 'Adding Class Comments...');
+    onProgress?.(88, 'Adding Class Comments...');
     const commentsPdf = await buildCommentsPdf(snapshot);
     addUniqueEntry(`${workDir}Class-Comments.pdf`, commentsPdf);
+  }
+
+  // Optional Offline Step-by-Step Interactive Replay
+  if (includeAnnotated && includeReplay) {
+    onProgress?.(91, 'Building offline Step-by-Step Replay...');
+    const replayDocsMeta: OfflineReplayDocMeta[] = docs.map((d) => {
+      const origFilename = cleanFilename(d.r2_key, d.title);
+      const { base } = splitNameAndExt(origFilename);
+      return {
+        id: d.id,
+        kind: d.kind,
+        title: d.kind === 'whiteboard' ? 'Whiteboard' : d.title,
+        imageSrc:
+          d.kind === 'image' && d.r2_key
+            ? includeOriginals
+              ? `../${origDir}${origFilename}`
+              : `./${base} (annotated).png`
+            : undefined,
+      };
+    });
+    const replayHtml = buildOfflineReplayHtml(
+      {
+        roomTitle: snapshot.roomTitle,
+        snapshotSeq: snapshot.snapshotSeq,
+        documents: docs.map((d) => ({ ...d, created_at: 0 })),
+        docEdits: snapshot.docEdits,
+        operations: snapshot.operations.map((o) => ({
+          ...o,
+          author_id: o.author_id ?? '',
+          undone: o.undone ?? 0,
+          created_at: o.created_at ?? o.seq * 100,
+        })),
+        replayEvents: snapshot.replayEvents ?? [],
+        questions: snapshot.questions.map((q, idx) => ({
+          id: q.id,
+          seq: q.seq ?? idx + 1,
+          author_display: q.author_display,
+          is_anonymous: q.is_anonymous,
+          doc_id: q.doc_id,
+          page: q.page,
+          body: q.body,
+          created_at: q.created_at ?? (q.seq ?? idx + 1) * 100,
+        })),
+      },
+      replayDocsMeta,
+      includePrivateNotes ? bookmarks : []
+    );
+    addUniqueEntry(`${workDir}Step-by-Step-Replay.html`, replayHtml);
   }
 
   // Optional screen-share recordings

@@ -44,6 +44,7 @@ export default function ExportPage() {
 
   const [packMode, setPackMode] = useState<PackMode>('both');
   const [includePrivateNotes, setIncludePrivateNotes] = useState(true);
+  const [includeReplay, setIncludeReplay] = useState(true);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [showFilePicker, setShowFilePicker] = useState(false);
 
@@ -91,6 +92,7 @@ export default function ExportPage() {
         packMode,
         selectedDocIds,
         includePrivateNotes,
+        includeReplay,
         includeLargeMedia,
         onProgress: (pct, label) => setProgress({ pct, label }),
       });
@@ -263,39 +265,59 @@ export default function ExportPage() {
                         2. With Class Work &amp; Notes/
                       </span>{' '}
                       — Whiteboard PNG, annotated PDFs &amp; images, final code + drawings snapshot
-                      {includePrivateNotes ? ', with your Private Notes right below each file' : ''}
+                      {includePrivateNotes ? ', your Private Notes right below each file' : ''}
+                      {includeReplay ? ', and offline Step-by-Step Replay' : ''}
                     </p>
                   )}
                 </div>
               </div>
 
-              {/* 2. Single Privacy Toggle */}
+              {/* 2. Clean Optional Toggles */}
               {packMode !== 'originals' && (
-                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
-                  <div>
-                    <p className="text-xs font-semibold text-[#18181B]">
-                      Include my Private Notes &amp; Bookmarks
-                      {(privateNotes.length > 0 || bookmarks.length > 0) && (
-                        <span className="ml-1.5 font-normal text-[#71717A]">
-                          ({privateNotes.length} {privateNotes.length === 1 ? 'note' : 'notes'}
-                          {bookmarks.length > 0
-                            ? ` · ${bookmarks.length} ${bookmarks.length === 1 ? 'bookmark' : 'bookmarks'}`
-                            : ''}
-                          )
-                        </span>
-                      )}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#71717A]">
-                      Placed directly below each file. Uncheck to share a clean pack with classmates.
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={includePrivateNotes}
-                    onChange={(e) => setIncludePrivateNotes(e.target.checked)}
-                    className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
-                  />
-                </label>
+                <div className="space-y-2">
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
+                    <div>
+                      <p className="text-xs font-semibold text-[#18181B]">
+                        Include my Private Notes &amp; Bookmarks
+                        {(privateNotes.length > 0 || bookmarks.length > 0) && (
+                          <span className="ml-1.5 font-normal text-[#71717A]">
+                            ({privateNotes.length} {privateNotes.length === 1 ? 'note' : 'notes'}
+                            {bookmarks.length > 0
+                              ? ` · ${bookmarks.length} ${bookmarks.length === 1 ? 'bookmark' : 'bookmarks'}`
+                              : ''}
+                            )
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#71717A]">
+                        Placed directly below each file. Uncheck to share a clean pack with classmates.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={includePrivateNotes}
+                      onChange={(e) => setIncludePrivateNotes(e.target.checked)}
+                      className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
+                    <div>
+                      <p className="text-xs font-semibold text-[#18181B]">
+                        Include Offline Step-by-Step Replay
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#71717A]">
+                        Play back drawings &amp; code step-by-step offline forever. Uncheck for static files only.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={includeReplay}
+                      onChange={(e) => setIncludeReplay(e.target.checked)}
+                      className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
+                    />
+                  </label>
+                </div>
               )}
 
               {/* Optional Collapsible File Picker */}

@@ -583,7 +583,14 @@ export class RoomDO extends DurableObject<Env> {
 
     const ops = this.sql
       .exec(
-        'SELECT seq, op_id, doc_id, doc_version, page, kind, payload_json, undone FROM operations WHERE seq <= ? AND undone = 0 ORDER BY seq ASC',
+        'SELECT seq, op_id, doc_id, doc_version, page, kind, payload_json, undone, created_at FROM operations WHERE seq <= ? AND undone = 0 ORDER BY seq ASC',
+        maxSeq
+      )
+      .toArray();
+
+    const replayEvents = this.sql
+      .exec(
+        'SELECT id, seq, kind, doc_id, page, actor_name, payload_json, created_at FROM replay_events WHERE seq <= ? ORDER BY id ASC LIMIT 2500',
         maxSeq
       )
       .toArray();
@@ -628,6 +635,7 @@ export class RoomDO extends DurableObject<Env> {
       documents: docs,
       docEdits: this.docEditsMap,
       operations: ops,
+      replayEvents,
       questions: rawQuestions.map((q) => ({
         ...q,
         author_id: q.is_anonymous ? undefined : q.author_id,

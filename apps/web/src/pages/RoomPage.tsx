@@ -1862,13 +1862,13 @@ export default function RoomPage() {
 
   return (
     <div
-      className={`flex h-[100dvh] flex-col overflow-hidden transition-colors ${
+      className={`flex h-[var(--vvh,100dvh)] flex-col overflow-hidden transition-colors tv-safe-frame ${
         isDarkUi ? 'dark bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
       }`}
     >
       {/* Clean, Uncluttered 2-Row Studio Header */}
       <header
-        className={`shrink-0 border-b transition-colors ${
+        className={`shrink-0 border-b transition-colors safe-top safe-x ${
           isDarkUi ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
         }`}
       >
@@ -2103,7 +2103,7 @@ export default function RoomPage() {
 
             <button
               onClick={() => store.setBoardTheme(isDarkUi ? 'paper' : 'dark')}
-              className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border transition ${
+              className={`hidden sm:inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border transition ${
                 isDarkUi
                   ? 'border-zinc-800 bg-zinc-900 text-amber-300 hover:bg-zinc-800'
                   : 'border-[#E2DFD7] bg-white text-[#52525B] hover:bg-[#F1EFEA]'
@@ -2144,13 +2144,33 @@ export default function RoomPage() {
               </button>
 
               {showHostMenu && (
-                <div
-                  className={`absolute right-0 top-10 z-40 w-60 space-y-1.5 rounded-xl border p-2 text-xs shadow-xl ${
-                    isDarkUi
-                      ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
-                      : 'border-[#E2DFD7] bg-white text-[#18181B]'
-                  }`}
-                >
+                <>
+                  <div
+                    onClick={() => setShowHostMenu(false)}
+                    className="fixed inset-0 z-30 bg-black/35 md:hidden"
+                  />
+                  <div
+                    className={`fixed inset-x-3 bottom-3 z-40 max-h-[82dvh] space-y-1.5 overflow-y-auto rounded-2xl border p-2.5 text-xs shadow-2xl safe-pb-dock md:absolute md:inset-auto md:right-0 md:top-10 md:w-60 md:rounded-xl md:p-2 md:pb-2 ${
+                      isDarkUi
+                        ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
+                        : 'border-[#E2DFD7] bg-white text-[#18181B]'
+                    }`}
+                  >
+                  <button
+                    onClick={() => {
+                      store.setBoardTheme(isDarkUi ? 'paper' : 'dark');
+                      setShowHostMenu(false);
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 sm:hidden ${
+                      isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {isDarkUi ? <Sun className="h-3.5 w-3.5 text-amber-300" /> : <Moon className="h-3.5 w-3.5" />}
+                      {isDarkUi ? 'Light Mode' : 'Dark Mode'}
+                    </span>
+                    <span className="text-[11px] opacity-70">{isDarkUi ? 'Dark' : 'Light'}</span>
+                  </button>
                   <p className="px-2 pt-0.5 text-[10px] font-semibold uppercase tracking-wider opacity-60">
                     Focus &amp; Audio
                   </p>
@@ -2321,7 +2341,21 @@ export default function RoomPage() {
                       </button>
                     </>
                   )}
+                  <button
+                    onClick={async () => {
+                      setShowHostMenu(false);
+                      await flushVoiceRecordingBeforeExit();
+                      sendWs({ type: 'LEAVE_EARLY' });
+                    }}
+                    className={`mt-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 font-medium sm:hidden ${
+                      isDarkUi ? 'bg-zinc-800 text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
+                    }`}
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Leave Classroom
+                  </button>
                 </div>
+                </>
               )}
 
               {showTimerMenu && (
@@ -2348,7 +2382,7 @@ export default function RoomPage() {
                 await flushVoiceRecordingBeforeExit();
                 sendWs({ type: 'LEAVE_EARLY' });
               }}
-              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+              className={`hidden sm:inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
                 isDarkUi
                   ? 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
                   : 'border-[#E2DFD7] bg-white text-[#18181B] hover:bg-[#F1EFEA]'
@@ -2483,13 +2517,18 @@ export default function RoomPage() {
                 <Plus className="h-3.5 w-3.5" /> Add File
               </button>
               {showAddMenu && (
-                <div
-                  className={`absolute right-0 top-9 z-40 w-44 space-y-1 rounded-xl border p-1.5 text-xs shadow-xl ${
-                    isDarkUi
-                      ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
-                      : 'border-[#E2DFD7] bg-white text-[#18181B]'
-                  }`}
-                >
+                <>
+                  <div
+                    onClick={() => setShowAddMenu(false)}
+                    className="fixed inset-0 z-30 bg-black/35 md:hidden"
+                  />
+                  <div
+                    className={`fixed inset-x-3 bottom-3 z-40 space-y-1 rounded-2xl border p-2 text-xs shadow-2xl safe-pb-dock md:absolute md:inset-auto md:right-0 md:top-9 md:w-44 md:rounded-xl md:p-1.5 md:pb-1.5 ${
+                      isDarkUi
+                        ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
+                        : 'border-[#E2DFD7] bg-white text-[#18181B]'
+                    }`}
+                  >
                   <label
                     className={`flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 ${
                       isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
@@ -2523,6 +2562,7 @@ export default function RoomPage() {
                     <input type="file" className="hidden" onChange={(e) => { setShowAddMenu(false); void handleUploadMaterial(e, 'other'); }} />
                   </label>
                 </div>
+                </>
               )}
             </div>
           )}
@@ -2609,11 +2649,11 @@ export default function RoomPage() {
             isDarkUi ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
           }`}
         >
-          {/* Clean, Centered Floating Studio Toolbar (Zero Overflow, Progressive Disclosure) */}
+          {/* Adaptive Studio Toolbar: Top Floating Bar on Tablet/Desktop (>=768px), Thumb-Zone Bottom Dock on Mobile (<768px) */}
           {canEdit && !openPrivateFile && (
-            <div className="relative z-20 mx-auto mb-2 flex max-w-full shrink-0 items-center justify-center">
+            <div className="relative z-20 order-last mx-auto mt-1.5 flex w-full max-w-full shrink-0 items-center justify-center safe-bottom lg:order-first lg:mb-2 lg:mt-0 lg:w-auto lg:pb-0">
               <div
-                className={`flex max-w-full flex-wrap items-center justify-center gap-0.5 rounded-xl border px-1.5 py-1 shadow-xs ${
+                className={`no-scrollbar flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto rounded-xl border px-1.5 py-1 shadow-xs lg:flex-wrap lg:justify-center lg:overflow-visible ${
                   isDarkUi
                     ? 'border-zinc-800 bg-[#1B1B20] text-zinc-100'
                     : 'border-[#E2DFD7] bg-white text-[#18181B]'
@@ -2677,13 +2717,18 @@ export default function RoomPage() {
                   </button>
 
                   {showStyleMenu && (
-                    <div
-                      className={`absolute left-1/2 top-10 z-40 w-64 -translate-x-1/2 space-y-3 rounded-xl border p-3 text-xs shadow-xl ${
-                        isDarkUi
-                          ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
-                          : 'border-[#E2DFD7] bg-white text-[#18181B]'
-                      }`}
-                    >
+                    <>
+                      <div
+                        onClick={() => setShowStyleMenu(false)}
+                        className="fixed inset-0 z-30 bg-black/35 lg:hidden"
+                      />
+                      <div
+                        className={`fixed inset-x-3 bottom-16 z-40 max-h-[75dvh] space-y-3 overflow-y-auto rounded-2xl border p-3.5 text-xs shadow-2xl safe-pb-dock lg:absolute lg:inset-auto lg:left-1/2 lg:top-10 lg:w-64 lg:-translate-x-1/2 lg:rounded-xl lg:p-3 lg:pb-3 ${
+                          isDarkUi
+                            ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
+                            : 'border-[#E2DFD7] bg-white text-[#18181B]'
+                        }`}
+                      >
                       <div>
                         <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider opacity-60">
                           Color
@@ -2793,6 +2838,7 @@ export default function RoomPage() {
                         </select>
                       </div>
                     </div>
+                    </>
                   )}
                 </div>
 
@@ -2997,7 +3043,7 @@ export default function RoomPage() {
           )}
 
           {/* 1-4 Panel Collaborative Grid (scales from 320px phone -> 4K/TV, independent scrollbars per panel) */}
-          <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 3xl:max-w-[1520px] 4xl:max-w-[1840px] 5xl:max-w-[2300px]">
+          <div className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col gap-3 3xl:max-w-[1680px] 4xl:max-w-[2160px] 5xl:max-w-[3200px]">
             {isScreenShareActive && (
               lowDataMode && !isCreator ? (
                 <div className="rounded-xl border border-[#15803D]/30 bg-[#F0FDF4] p-4 text-xs text-[#15803D]">
@@ -3205,8 +3251,12 @@ export default function RoomPage() {
             </div>
           )}
 
-          {/* On-Demand Quick Actions Trigger (keeps 100% of board/file unobstructed until clicked!) */}
-          <div className="absolute bottom-3.5 right-3.5 z-30 flex flex-col items-end gap-2">
+          {/* On-Demand Quick Actions Trigger (clears mobile bottom drawing dock cleanly) */}
+          <div
+            className={`absolute right-3.5 z-30 flex flex-col items-end gap-2 ${
+              canEdit && !openPrivateFile ? 'bottom-16 lg:bottom-3.5' : 'bottom-3.5'
+            }`}
+          >
             {showQuickMenu && (
               <div
                 className={`w-52 space-y-1 rounded-2xl border p-2 text-xs shadow-2xl backdrop-blur-md ${
@@ -3339,7 +3389,8 @@ export default function RoomPage() {
               onClick={() => setDrawerTab(null)}
               className="fixed inset-0 z-30 bg-black/30 lg:hidden"
             />
-            <aside className="fixed inset-x-0 bottom-0 z-40 flex h-[74dvh] flex-col rounded-t-2xl border-t border-[#E2DFD7] bg-white shadow-2xl dark:border-zinc-800 dark:bg-[#141417] dark:text-zinc-100 lg:static lg:z-auto lg:h-auto lg:w-80 lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:shadow-none xl:w-96 4xl:w-[420px]">
+            <aside className="fixed inset-x-0 bottom-0 z-40 flex h-[min(76dvh,calc(var(--vvh,100dvh)-3.25rem))] flex-col rounded-t-2xl border-t border-[#E2DFD7] bg-white shadow-2xl safe-bottom dark:border-zinc-800 dark:bg-[#141417] dark:text-zinc-100 lg:static lg:z-auto lg:h-auto lg:w-80 lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:pb-0 lg:shadow-none xl:w-96 4xl:w-[420px] 5xl:w-[480px]">
+              <div className="mx-auto mt-2 mb-0.5 h-1 w-10 shrink-0 rounded-full bg-zinc-300 dark:bg-zinc-700 lg:hidden" />
               <div className="flex items-center justify-between border-b border-[#E2DFD7] pr-2 text-xs font-medium dark:border-zinc-800">
                 <div className="flex flex-1">
                   <button

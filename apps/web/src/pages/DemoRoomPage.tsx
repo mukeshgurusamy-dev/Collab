@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Eraser, HelpCircle, Highlighter, PenTool, StickyNote, Undo2 } from 'lucide-react';
 import AnnotationCanvas from '../engine/AnnotationCanvas';
@@ -6,6 +6,12 @@ import { useRoomStore } from '../store/useRoomStore';
 
 export default function DemoRoomPage() {
   const store = useRoomStore();
+  useEffect(() => {
+    useRoomStore.getState().resetRoomState();
+    return () => {
+      useRoomStore.getState().resetRoomState();
+    };
+  }, []);
   const [demoCanEdit, setDemoCanEdit] = useState(true);
   const [questionBody, setQuestionBody] = useState('');
   const [isAnonymous, setIsAnonymous] = useState(false);

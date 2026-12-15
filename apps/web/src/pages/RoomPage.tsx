@@ -264,6 +264,10 @@ export default function RoomPage() {
   useEffect(() => {
     let closedByUser = false;
     let reconnectTimer: number | undefined;
+    useRoomStore.getState().resetRoomState();
+    resetEphemeralPresence();
+    lastSeenSeqRef.current = 0;
+    wasDisconnectedRef.current = false;
 
     const connect = () => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

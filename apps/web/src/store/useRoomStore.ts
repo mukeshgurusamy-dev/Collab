@@ -198,6 +198,7 @@ interface RoomStoreState {
   addReply: (r: RoomReply) => void;
   updateQuestionSupport: (questionId: string, count: number) => void;
   updateQuestionResolution: (questionId: string, status: ResolutionStatus) => void;
+  resetRoomState: () => void;
 }
 
 export const useRoomStore = create<RoomStoreState>((set) => ({
@@ -263,7 +264,14 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         activePage: state.presenterPage,
       };
     }),
-  setActiveView: (activeDocId, activePage) => set({ activeDocId, activePage }),
+  setActiveView: (activeDocId, activePage) =>
+    set((state) => ({
+      activeDocId,
+      activePage,
+      panels: state.panels.map((p, i) =>
+        i === 0 ? { ...p, docId: activeDocId, page: activePage } : p
+      ),
+    })),
   setBannerNotice: (bannerNotice) => set({ bannerNotice }),
 
   hydrateRoomState: (s) =>
@@ -468,7 +476,14 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
       const isMe = state.me?.id === participantId;
       return {
         participants: updated,
-        me: isMe && state.me ? { ...state.me, can_edit: canEdit ? 1 : 0 } : state.me,
+        me:
+          isMe && state.me
+            ? {
+                ...state.me,
+                can_edit: canEdit ? 1 : 0,
+                role: state.me.role === 'creator' ? 'creator' : canEdit ? 'editor' : 'viewer',
+              }
+            : state.me,
         bannerNotice: isMe
           ? canEdit
             ? 'Editing was enabled for you.'
@@ -638,4 +653,36 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         q.id === questionId ? { ...q, resolution_status: status } : q
       ),
     })),
+
+  resetRoomState: () =>
+    set({
+      tool: 'pen',
+      boardTemplate: 'blank',
+      connectionState: 'connecting',
+      followPresenter: true,
+      draftMode: false,
+      activeDocId: 'wb-default',
+      activePage: 1,
+      panelCount: 1,
+      panels: [{ panelId: 'p1', docId: 'wb-default', page: 1, videoTime: 0, isPlaying: false }],
+      presenterDocId: 'wb-default',
+      presenterPage: 1,
+      presenterPanelCount: 1,
+      presenterPanels: [{ panelId: 'p1', docId: 'wb-default', page: 1, videoTime: 0, isPlaying: false }],
+      presenterScrolls: {},
+      me: null,
+      participants: [],
+      documents: [],
+      docEdits: {},
+      stagedDocEdits: {},
+      docCollab: {},
+      linePresence: {},
+      operations: [],
+      stagedOps: [],
+      stagedRedoOps: [],
+      liveDraws: {},
+      questions: [],
+      replies: [],
+      bannerNotice: null,
+    }),
 }));

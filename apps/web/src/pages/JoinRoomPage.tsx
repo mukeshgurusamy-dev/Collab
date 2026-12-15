@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Clock, Lock, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
+import { BrandLogo } from '../components/BrandLogo';
 
 export default function JoinRoomPage() {
   const { roomId = '' } = useParams();
@@ -122,7 +123,12 @@ export default function JoinRoomPage() {
       <div className="w-full max-w-md rounded-xl border border-[#E2DFD7] bg-white p-5 shadow-xs sm:p-6">
         {roomMeta ? (
           <>
-            <p className="text-xs font-medium text-[#2563EB]">StudyTogether Classroom</p>
+            <div className="mb-3 flex items-center justify-between">
+              <BrandLogo size="sm" tile />
+              <span className="rounded-full bg-[#EFF6FF] px-2.5 py-0.5 text-[11px] font-medium text-[#2563EB]">
+                Live Classroom
+              </span>
+            </div>
             <h1 className="font-display mt-1 text-2xl font-bold">{roomMeta.title}</h1>
             <p className="mt-1 text-sm text-[#52525B]">Hosted by {roomMeta.creatorName}</p>
           </>

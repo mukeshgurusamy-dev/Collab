@@ -50,6 +50,7 @@ import {
 } from 'lucide-react';
 import { ROOM_LIMITS, type PanelConfig } from '@studytogether/shared';
 import AttachmentPreview from '../components/AttachmentPreview';
+import { BrandLogo } from '../components/BrandLogo';
 import CommentsPanel from '../components/CommentsPanel';
 import ConceptPollPanel, { type ConceptPollItem } from '../components/ConceptPollPanel';
 import CreatorInviteCard from '../components/CreatorInviteCard';
@@ -1875,16 +1876,7 @@ export default function RoomPage() {
         {/* Row 1: Brand + Live Status (Left) & 5 Essential Controls (Right) */}
         <div className="flex h-12 items-center justify-between gap-2 px-3 sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold md:hidden ${
-                isDarkUi ? 'bg-zinc-100 text-[#18181B]' : 'bg-[#18181B] text-[#F8F7F4]'
-              }`}
-            >
-              ST
-            </span>
-            <span className="font-display hidden text-sm font-bold tracking-tight md:inline">
-              StudyTogether
-            </span>
+            <BrandLogo size="sm" hideWordmarkOnMobile />
             <span
               title={store.connectionState === 'saved' ? 'Connected & synced' : 'Reconnecting...'}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${

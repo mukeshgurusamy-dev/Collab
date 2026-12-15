@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BrainCircuit, Copy, Check, LogIn, Plus, UserPlus } from 'lucide-react';
 import { api } from '../lib/api';
+import { BrandLogo } from '../components/BrandLogo';
 import { getAllFlashcards, type FlashcardRecord } from '../lib/offline-db';
 
 const FlashcardReviewModal = lazy(() => import('../components/FlashcardReviewModal'));
@@ -100,8 +101,8 @@ export default function HubPage() {
     <div className="min-h-[100dvh] bg-[#F8F7F4] text-[#18181B] safe-bottom tv-safe-frame">
       <header className="border-b border-[#E2DFD7] bg-white safe-top safe-x">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
-          <Link to="/" className="font-display text-base font-bold">
-            StudyTogether
+          <Link to="/" className="inline-flex items-center">
+            <BrandLogo size="sm" tile />
           </Link>
           {creator && (
             <span className="text-sm text-[#52525B]">

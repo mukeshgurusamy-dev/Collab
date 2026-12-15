@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { BrandLogo } from '../components/BrandLogo';
 import {
   ArrowRight,
   Bookmark,
@@ -343,13 +344,8 @@ export default function HomePage() {
       {/* 1. Sticky SaaS Navbar */}
       <header className="sticky top-0 z-30 border-b border-[#E2DFD7]/90 bg-[#F8F7F4]/90 backdrop-blur-md safe-top safe-x">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:h-16 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
-          <Link to="/" className="flex shrink-0 items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#18181B] text-xs font-bold text-[#F8F7F4] shadow-xs">
-              ST
-            </span>
-            <span className="font-display text-base font-bold tracking-tight sm:text-lg">
-              StudyTogether
-            </span>
+          <Link to="/" className="flex shrink-0 items-center">
+            <BrandLogo size="md" tile />
           </Link>
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-[#52525B] lg:flex">
@@ -960,9 +956,12 @@ export default function HomePage() {
       </section>
 
       <footer className="border-t border-[#E2DFD7] py-8 text-center text-xs text-[#52525B]">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          StudyTogether — Built with React 19, TypeScript, WebRTC, PDF.js, Pyodide &amp; Cloudflare
-          Workers / Durable Objects / R2.
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-center gap-2.5 px-4 sm:px-6">
+          <BrandLogo size="xs" wordmarkClassName="text-[#18181B]" />
+          <p>
+            Built with React 19, TypeScript, WebRTC, PDF.js, Pyodide &amp; Cloudflare Workers /
+            Durable Objects / R2.
+          </p>
         </div>
       </footer>
     </div>

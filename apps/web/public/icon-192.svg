@@ -1,6 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" fill="none">
-  <rect width="192" height="192" rx="40" fill="#18181B"/>
-  <rect x="34" y="42" width="124" height="108" rx="14" fill="#F8F7F4"/>
-  <path d="M56 76h80M56 98h54" stroke="#18181B" stroke-width="8" stroke-linecap="round"/>
-  <path d="M56 124c16-12 32 8 48-4s22-14 32-8" stroke="#2563EB" stroke-width="8" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192" fill="none">
+  <defs>
+    <linearGradient id="st-blue" x1="40" y1="40" x2="124" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="st-emerald" x1="72" y1="72" x2="154" y2="154" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="st-glass" x1="74" y1="74" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#A5F3FC"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <clipPath id="st-clip">
+      <rect x="40" y="40" width="78" height="78" rx="20"/>
+    </clipPath>
+  </defs>
+  <rect x="4" y="4" width="184" height="184" rx="44" fill="#FFFFFF" stroke="#E2DFD7" stroke-width="4"/>
+  <g transform="rotate(-18 96 96)">
+    <rect x="40" y="40" width="78" height="78" rx="20" fill="url(#st-blue)"/>
+    <rect x="74" y="74" width="78" height="78" rx="20" fill="url(#st-emerald)"/>
+    <g clip-path="url(#st-clip)">
+      <rect x="74" y="74" width="78" height="78" rx="20" fill="url(#st-glass)"/>
+    </g>
+  </g>
 </svg>

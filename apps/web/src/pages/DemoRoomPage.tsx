@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, CheckCircle2, Eraser, HelpCircle, Highlighter, MousePointer2, PenTool, Square, StickyNote, Type, Undo2 } from 'lucide-react';
 import AnnotationCanvas from '../engine/AnnotationCanvas';
+import { BrandLogo } from '../components/BrandLogo';
 import { useRoomStore } from '../store/useRoomStore';
 
 export default function DemoRoomPage() {
@@ -54,8 +55,8 @@ export default function DemoRoomPage() {
     <div className="flex h-[var(--vvh,100dvh)] flex-col overflow-hidden bg-[#F8F7F4] text-[#18181B] tv-safe-frame">
       <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2DFD7] bg-white px-3 py-1.5 safe-top safe-x sm:px-4">
         <div className="flex items-center gap-2 sm:gap-3">
-          <Link to="/" className="font-display text-sm font-bold">
-            StudyTogether
+          <Link to="/" className="inline-flex items-center">
+            <BrandLogo size="sm" />
           </Link>
           <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-medium text-[#2563EB]">
             Demo

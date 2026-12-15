@@ -142,7 +142,40 @@ export default function ReplayPage() {
   const [audioClipIdx, setAudioClipIdx] = useState(0);
   const [decodedAudioMs, setDecodedAudioMs] = useState(0);
   const audioClips = snapshot?.audioClips ?? [];
-  const primaryAudioClip = audioClips[audioClipIdx] ?? audioClips[0] ?? null;
+  const audioClipRanges = useMemo(() => {
+    let cursor = 0;
+    return audioClips.map((clip, idx) => {
+      const dur = Math.max(500, clip.duration_ms || 1000);
+      const range = { idx, clip, startMs: cursor, endMs: cursor + dur };
+      cursor += dur;
+      return range;
+    });
+  }, [audioClips]);
+  const totalClipsMs =
+    audioClipRanges.length > 0 ? audioClipRanges[audioClipRanges.length - 1].endMs : 0;
+  const activeClipRange = audioClipRanges[audioClipIdx] ?? audioClipRanges[0] ?? null;
+  const primaryAudioClip = activeClipRange?.clip ?? null;
+
+  const seekAudioToMs = (targetMs: number) => {
+    if (audioClipRanges.length === 0) return;
+    const matched =
+      audioClipRanges.find((r) => targetMs >= r.startMs && targetMs < r.endMs) ??
+      (targetMs >= totalClipsMs
+        ? audioClipRanges[audioClipRanges.length - 1]
+        : audioClipRanges[0]);
+    if (!matched) return;
+    if (matched.idx !== audioClipIdx) {
+      pendingAudioSeekSecRef.current = Math.max(0, (targetMs - matched.startMs) / 1000);
+      setAudioClipIdx(matched.idx);
+      return;
+    }
+    const audio = audioRef.current;
+    if (audio && Number.isFinite(audio.duration)) {
+      const localSec = Math.max(0, (targetMs - matched.startMs) / 1000);
+      audio.currentTime = Math.min(localSec, Math.max(0, audio.duration - 0.05));
+    }
+  };
+  const pendingAudioSeekSecRef = useRef<number | null>(null);
 
   useEffect(() => {
     fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' })
@@ -171,6 +204,7 @@ export default function ReplayPage() {
   useEffect(() => {
     setPlaying(false);
     setCurrentMs(0);
+    setAudioClipIdx(0);
   }, [filterDocId]);
 
   // Sync optional recorded class audio track with Play / Pause / Speed / Scrub
@@ -182,24 +216,28 @@ export default function ReplayPage() {
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !primaryAudioClip) return;
+    if (!audio || !primaryAudioClip || !activeClipRange) return;
     if (playing) {
-      const targetSec = Math.max(0, currentMs / 1000);
+      if (currentMs >= activeClipRange.endMs && audioClipIdx + 1 >= audioClipRanges.length) {
+        audio.pause();
+        return;
+      }
+      const targetSec = Math.max(0, (currentMs - activeClipRange.startMs) / 1000);
       if (Math.abs(audio.currentTime - targetSec) > 0.45 && Number.isFinite(audio.duration)) {
-        audio.currentTime = Math.min(targetSec, Math.max(0, audio.duration - 0.1));
+        audio.currentTime = Math.min(targetSec, Math.max(0, audio.duration - 0.05));
       }
       void audio.play().catch(() => {});
     } else {
       audio.pause();
     }
-  }, [playing, primaryAudioClip]);
+  }, [playing, primaryAudioClip, activeClipRange, audioClipIdx, audioClipRanges.length]);
 
   const effectiveTotalMs = useMemo(() => {
     const base = timeline?.totalDurationMs ?? 0;
-    return Math.max(base, decodedAudioMs);
-  }, [timeline, decodedAudioMs]);
+    return Math.max(base, totalClipsMs, decodedAudioMs);
+  }, [timeline, totalClipsMs, decodedAudioMs]);
 
-  // 60fps requestAnimationFrame playback loop
+  // 60fps requestAnimationFrame playback loop (with gentle audio drift correction)
   useEffect(() => {
     if (!playing || !timeline || effectiveTotalMs <= 0) return;
     let rafId = 0;
@@ -209,7 +247,20 @@ export default function ReplayPage() {
       const dt = Math.min(80, Math.max(0, now - lastTs));
       lastTs = now;
       setCurrentMs((prev) => {
-        const next = prev + dt * speed;
+        let next = prev + dt * speed;
+        const audio = audioRef.current;
+        if (
+          audio &&
+          activeClipRange &&
+          !audio.paused &&
+          !audio.ended &&
+          Number.isFinite(audio.currentTime)
+        ) {
+          const audioGlobalMs = activeClipRange.startMs + audio.currentTime * 1000;
+          if (Math.abs(audioGlobalMs - next) > 650 && next < totalClipsMs) {
+            next = audioGlobalMs;
+          }
+        }
         if (next >= effectiveTotalMs) {
           setPlaying(false);
           return effectiveTotalMs;
@@ -220,7 +271,7 @@ export default function ReplayPage() {
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, speed, timeline, effectiveTotalMs]);
+  }, [playing, speed, timeline, effectiveTotalMs, activeClipRange, totalClipsMs]);
 
   const frame = useMemo(() => {
     if (!timeline || !snapshot) return null;
@@ -235,32 +286,38 @@ export default function ReplayPage() {
       Math.max(0, frame.cursorIndex + delta)
     );
     const ev = timeline.events[nextIdx];
-    setCurrentMs(ev.virtualMs + ev.durationMs);
+    const targetMs = ev.virtualMs + ev.durationMs;
+    setCurrentMs(targetMs);
+    seekAudioToMs(targetMs);
   };
 
-  // Keyboard shortcuts: Space = Play/Pause, Left/Right = Step Prev/Next
+  const keyStateRef = useRef({ currentMs, effectiveTotalMs, stepBy });
+  keyStateRef.current = { currentMs, effectiveTotalMs, stepBy };
+
+  // Keyboard shortcuts: Space = Play/Pause, Left/Right = Step Prev/Next (bound once!)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if (e.code === 'Space') {
         e.preventDefault();
-        setPlaying((p) => {
-          if (!p && effectiveTotalMs > 0 && currentMs >= effectiveTotalMs) {
-            setCurrentMs(0);
-          }
-          return !p;
-        });
+        const { currentMs: cur, effectiveTotalMs: total } = keyStateRef.current;
+        if (total > 0 && cur >= total) {
+          setCurrentMs(0);
+          setAudioClipIdx(0);
+          if (audioRef.current) audioRef.current.currentTime = 0;
+        }
+        setPlaying((p) => !p);
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        stepBy(1);
+        keyStateRef.current.stepBy(1);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        stepBy(-1);
+        keyStateRef.current.stepBy(-1);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const activeDoc = useMemo(() => {
     if (!snapshot || !frame) return null;
@@ -610,6 +667,7 @@ export default function ReplayPage() {
                     type="button"
                     onClick={() => {
                       setCurrentMs(ch.virtualMs);
+                      seekAudioToMs(ch.virtualMs);
                     }}
                     className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
                       isNear
@@ -639,7 +697,15 @@ export default function ReplayPage() {
               onLoadedMetadata={(e) => {
                 const dur = e.currentTarget.duration;
                 if (Number.isFinite(dur) && dur > 0) {
-                  setDecodedAudioMs(Math.round(dur * 1000));
+                  const startOffset = activeClipRange?.startMs ?? 0;
+                  setDecodedAudioMs((prev) => Math.max(prev, startOffset + Math.round(dur * 1000)));
+                  if (pendingAudioSeekSecRef.current !== null) {
+                    e.currentTarget.currentTime = Math.min(
+                      pendingAudioSeekSecRef.current,
+                      Math.max(0, dur - 0.05)
+                    );
+                    pendingAudioSeekSecRef.current = null;
+                  }
                 }
               }}
               onEnded={() => {
@@ -662,12 +728,7 @@ export default function ReplayPage() {
                 const nextMs = Number(e.target.value);
                 setPlaying(false);
                 setCurrentMs(nextMs);
-                if (audioRef.current && Number.isFinite(audioRef.current.duration)) {
-                  audioRef.current.currentTime = Math.min(
-                    nextMs / 1000,
-                    Math.max(0, audioRef.current.duration - 0.1)
-                  );
-                }
+                seekAudioToMs(nextMs);
               }}
               className="h-2 w-full cursor-pointer accent-[#2563EB]"
             />
@@ -694,6 +755,7 @@ export default function ReplayPage() {
                 onClick={() => {
                   if (!playing && currentMs >= effectiveTotalMs) {
                     setCurrentMs(0);
+                    setAudioClipIdx(0);
                     if (audioRef.current) audioRef.current.currentTime = 0;
                   }
                   setPlaying((p) => !p);

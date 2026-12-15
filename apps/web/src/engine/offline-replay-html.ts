@@ -45,7 +45,7 @@ export function buildOfflineReplayHtml(
       p: ev.page,
       ms: ev.virtualMs,
       dur: ev.durationMs,
-      op: ev.op ? { k: ev.op.kind, pl: ev.op.payload } : undefined,
+      op: ev.op ? { id: ev.op.opId, k: ev.op.kind, pl: ev.op.payload } : undefined,
       ed: ev.editPayload,
       cm: ev.comment,
     })),
@@ -266,9 +266,13 @@ export function buildOfflineReplayHtml(
           ctx.lineCap = 'round'; ctx.lineJoin = 'round';
           if (pl.shape === 'rect') {
             ctx.strokeRect(Math.min(x1,x2), Math.min(y1,y2), Math.abs(x2-x1), Math.abs(y2-y1));
+          } else if (pl.shape === 'circle') {
+            ctx.beginPath();
+            ctx.ellipse((x1+x2)/2, (y1+y2)/2, Math.max(1, Math.abs(x2-x1)/2), Math.max(1, Math.abs(y2-y1)/2), 0, 0, Math.PI*2);
+            ctx.stroke();
           } else {
             ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
-            if (prog > 0.75) {
+            if (pl.shape !== 'line' && prog > 0.75) {
               var ang = Math.atan2(y2-y1, x2-x1), hd = (10+(pl.size||4))*sc;
               ctx.beginPath();
               ctx.moveTo(x2-hd*Math.cos(ang-Math.PI/6), y2-hd*Math.sin(ang-Math.PI/6));
@@ -292,6 +296,56 @@ export function buildOfflineReplayHtml(
       ctx.restore();
     }
 
+    function clamp01(v){ return Math.min(1, Math.max(0, v)); }
+
+    function resolveOps(rawOps){
+      var map = new Map();
+      var order = [];
+      for (var i=0; i<rawOps.length; i++) {
+        var o = rawOps[i];
+        var pl = o.pl || {};
+        if (o.k === 'stroke' || o.k === 'highlighter' || o.k === 'shape' || o.k === 'text') {
+          var id = o.id || ('op_' + i);
+          if (!map.has(id)) order.push(id);
+          map.set(id, { id: id, k: o.k, pl: JSON.parse(JSON.stringify(pl)) });
+        } else if (o.k === 'erase' && Array.isArray(pl.targetOpIds)) {
+          for (var j=0; j<pl.targetOpIds.length; j++) map.delete(pl.targetOpIds[j]);
+        } else if (o.k === 'move' && pl.targetOpId) {
+          var t = map.get(pl.targetOpId);
+          if (!t) continue;
+          var dx = Number(pl.dx)||0, dy = Number(pl.dy)||0;
+          if ((t.k === 'stroke' || t.k === 'highlighter') && Array.isArray(t.pl.points)) {
+            t.pl.points = t.pl.points.map(function(pt){ return [clamp01((pt[0]||0)+dx), clamp01((pt[1]||0)+dy), pt[2]===undefined?0.5:pt[2]]; });
+          } else if (t.k === 'shape') {
+            t.pl.x1 = clamp01(t.pl.x1+dx); t.pl.y1 = clamp01(t.pl.y1+dy);
+            t.pl.x2 = clamp01(t.pl.x2+dx); t.pl.y2 = clamp01(t.pl.y2+dy);
+          } else if (t.k === 'text') {
+            t.pl.x = clamp01(t.pl.x+dx); t.pl.y = clamp01(t.pl.y+dy);
+          }
+        } else if (o.k === 'edit_text' && pl.targetOpId) {
+          var tt = map.get(pl.targetOpId);
+          if (tt && tt.k === 'text') {
+            if (typeof pl.text === 'string') tt.pl.text = pl.text;
+            if (typeof pl.fontSize === 'number') tt.pl.fontSize = pl.fontSize;
+            if (typeof pl.color === 'string') tt.pl.color = pl.color;
+          }
+        } else if (o.k === 'edit_style' && pl.targetOpId) {
+          var ts = map.get(pl.targetOpId);
+          if (ts) {
+            if (typeof pl.size === 'number') ts.pl.size = pl.size;
+            if (typeof pl.fontSize === 'number') ts.pl.fontSize = pl.fontSize;
+            if (typeof pl.color === 'string') ts.pl.color = pl.color;
+          }
+        }
+      }
+      var out = [];
+      for (var m=0; m<order.length; m++) {
+        var item = map.get(order[m]);
+        if (item) out.push(item);
+      }
+      return out;
+    }
+
     function render(){
       var cur = findCursor(currentMs);
       var evs = DATA.events;
@@ -303,7 +357,7 @@ export function buildOfflineReplayHtml(
       scrubber.value = String(Math.min(currentMs, DATA.totalMs));
       clockEl.textContent = fmt(currentMs) + ' / ' + fmt(DATA.totalMs) + '  ·  Step ' + Math.max(0, cur+1) + '/' + evs.length;
 
-      var ops = [], anim = null, codeState = null, activeCm = null;
+      var rawOps = [], anim = null, codeState = null, activeCm = null;
       for (var i=0; i<=cur; i++) {
         var e = evs[i];
         if (e.d === activeDocId && (e.t === 'doc_edit' || e.t === 'code_run') && e.ed) {
@@ -311,12 +365,18 @@ export function buildOfflineReplayHtml(
         }
         if (e.t === 'comment' && e.cm && currentMs - e.ms <= 3600) activeCm = e.cm;
         if (e.t === 'op' && e.op && e.d === activeDocId && e.p === activePage) {
-          if (e.op.k === 'clear') { ops = []; anim = null; }
-          else if (i === cur && e.dur > 0 && currentMs < e.ms + e.dur) {
+          if (e.op.k === 'clear') { rawOps = []; anim = null; }
+          else if (
+            i === cur &&
+            e.dur > 0 &&
+            currentMs < e.ms + e.dur &&
+            (e.op.k === 'stroke' || e.op.k === 'highlighter' || e.op.k === 'shape' || e.op.k === 'text')
+          ) {
             anim = { op: e.op, prog: Math.min(1, Math.max(0.05, (currentMs - e.ms) / e.dur)) };
-          } else { ops.push(e.op); }
+          } else { rawOps.push(e.op); }
         }
       }
+      var ops = resolveOps(rawOps);
       if (!codeState && DATA.docEdits[activeDocId]) codeState = DATA.docEdits[activeDocId];
 
       if (activeCm) {

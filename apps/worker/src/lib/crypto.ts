@@ -116,8 +116,18 @@ export async function signJwt(
     .sign(key);
 }
 
-export async function verifyJwt<T>(token: string, secret: string): Promise<T> {
+export async function verifyJwt<T>(
+  token: string,
+  secret: string,
+  expectedKind?: 'creator' | 'participant'
+): Promise<T> {
   const key = new TextEncoder().encode(secret);
   const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'] });
+  if (typeof payload.sub !== 'string' || !payload.sub) {
+    throw new Error('Invalid JWT subject');
+  }
+  if (expectedKind && payload.kind !== expectedKind) {
+    throw new Error(`Invalid JWT kind: expected ${expectedKind}`);
+  }
   return payload as unknown as T;
 }

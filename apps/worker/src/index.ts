@@ -70,7 +70,7 @@ async function verifyRoomParticipant(
   }
   let participant: ParticipantJwtPayload;
   try {
-    participant = await verifyJwt<ParticipantJwtPayload>(token, getJwtSecret(env));
+    participant = await verifyJwt<ParticipantJwtPayload>(token, getJwtSecret(env), 'participant');
   } catch {
     return {
       ok: false,
@@ -92,10 +92,26 @@ async function verifyRoomParticipant(
   return { ok: true, participant };
 }
 
+function resolveAllowedOrigin(origin: string | undefined, env: Env): string {
+  const configured = (env.APP_ORIGIN || 'http://localhost:5173').replace(/\/+$/, '');
+  if (!origin) return configured;
+  const normalized = origin.replace(/\/+$/, '');
+  if (normalized === configured) return origin;
+  const isLocalEnv =
+    configured.includes('localhost') || configured.includes('127.0.0.1');
+  if (
+    isLocalEnv &&
+    /^http:\/\/(localhost|127\.0\.0\.1):(5173|4173|8787)$/.test(normalized)
+  ) {
+    return origin;
+  }
+  return configured;
+}
+
 app.use(
   '/api/*',
   cors({
-    origin: (origin, c) => origin || c.env.APP_ORIGIN,
+    origin: (origin, c) => resolveAllowedOrigin(origin, c.env),
     credentials: true,
   })
 );
@@ -198,7 +214,7 @@ const routes = app
     const token = getCookie(c, 'st_creator');
     if (!token) return c.json({ creator: null });
     try {
-      const payload = await verifyJwt<CreatorJwtPayload>(token, getJwtSecret(c.env));
+      const payload = await verifyJwt<CreatorJwtPayload>(token, getJwtSecret(c.env), 'creator');
       return c.json({
         creator: { id: payload.sub, email: payload.email, displayName: payload.displayName },
       });
@@ -214,7 +230,7 @@ const routes = app
 
     let creator: CreatorJwtPayload;
     try {
-      creator = await verifyJwt<CreatorJwtPayload>(token, getJwtSecret(c.env));
+      creator = await verifyJwt<CreatorJwtPayload>(token, getJwtSecret(c.env), 'creator');
     } catch {
       return c.json({ error: 'Invalid session' }, 401);
     }
@@ -498,7 +514,12 @@ const routes = app
     }
 
     const key = c.req.query('key');
-    if (!key || !key.startsWith(`rooms/${roomId}/`)) {
+    if (
+      !key ||
+      key.includes('..') ||
+      key.includes('\\') ||
+      !key.startsWith(`rooms/${roomId}/`)
+    ) {
       return c.json({ error: 'Forbidden' }, 403);
     }
 
@@ -577,7 +598,11 @@ const routes = app
 
     let participant: ParticipantJwtPayload;
     try {
-      participant = await verifyJwt<ParticipantJwtPayload>(token, getJwtSecret(c.env));
+      participant = await verifyJwt<ParticipantJwtPayload>(
+        token,
+        getJwtSecret(c.env),
+        'participant'
+      );
     } catch {
       return c.text('Unauthorized', 401);
     }

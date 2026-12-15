@@ -26,14 +26,15 @@ describe('Worker crypto & passcode helpers', () => {
     expect(await verifySecret('a9#kL2', hash, salt)).toBe(false); // case-sensitive
   });
 
-  it('signs and verifies HS256 JWT tokens', async () => {
+  it('signs and verifies HS256 JWT tokens and rejects cross-kind confusion', async () => {
     const secret = 'test-secret-key-at-least-32-chars-long';
     const token = await signJwt(
       { sub: 'u1', email: 'm@example.com', displayName: 'Mukesh', kind: 'creator' },
       secret
     );
-    const decoded = await verifyJwt<CreatorJwtPayload>(token, secret);
+    const decoded = await verifyJwt<CreatorJwtPayload>(token, secret, 'creator');
     expect(decoded.sub).toBe('u1');
     expect(decoded.displayName).toBe('Mukesh');
+    await expect(verifyJwt(token, secret, 'participant')).rejects.toThrow(/Invalid JWT kind/);
   });
 });

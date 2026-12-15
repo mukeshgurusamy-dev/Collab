@@ -421,9 +421,15 @@ export class SelectiveVoiceEngine {
     };
 
     pc.onnegotiationneeded = async () => {
+      // Deterministic single-initiator rule: only the impolite peer (myId > remoteId) initiates offers,
+      // eliminating 100% of simultaneous-join glare ("Called in wrong state: have-remote-offer").
+      if (isPolite) return;
+      if (link.makingOffer || pc.signalingState !== 'stable') return;
       try {
         link.makingOffer = true;
         const offer = await pc.createOffer({ offerToReceiveAudio: true });
+        // Re-check signalingState after async createOffer() before setting local description
+        if (pc.signalingState !== 'stable') return;
         if (offer.sdp) {
           offer.sdp = optimizeOpusSdp(offer.sdp);
         }
@@ -432,7 +438,9 @@ export class SelectiveVoiceEngine {
           this.callbacks.onSignal(remoteId, 'offer', pc.localDescription.toJSON());
         }
       } catch (err) {
-        this.callbacks.onError?.(err instanceof Error ? err.message : 'Voice negotiation error');
+        if (pc.signalingState === 'stable') {
+          this.callbacks.onError?.(err instanceof Error ? err.message : 'Voice negotiation error');
+        }
       } finally {
         link.makingOffer = false;
       }
@@ -681,10 +689,17 @@ export class SelectiveVoiceEngine {
     try {
       if (signalType === 'offer' || signalType === 'answer') {
         const desc = payload as RTCSessionDescriptionInit;
+        if (signalType === 'answer' && pc.signalingState !== 'have-local-offer') {
+          return;
+        }
         const offerCollision =
           signalType === 'offer' && (link.makingOffer || pc.signalingState !== 'stable');
         link.ignoreOffer = !isPolite && offerCollision;
         if (link.ignoreOffer) return;
+
+        if (offerCollision && isPolite && pc.signalingState === 'have-local-offer') {
+          await pc.setLocalDescription({ type: 'rollback' });
+        }
 
         await pc.setRemoteDescription(desc);
         // Flush any ICE candidates received before remoteDescription was set

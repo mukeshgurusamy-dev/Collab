@@ -391,7 +391,12 @@ export function compileReplayTimeline(
   }
 
   const lastEv = events[events.length - 1];
-  const totalDurationMs = lastEv ? lastEv.virtualMs + lastEv.durationMs + 500 : 0;
+  const eventsDurationMs = lastEv ? lastEv.virtualMs + lastEv.durationMs + 500 : 0;
+  const totalAudioDurationMs = (snapshot.audioClips ?? []).reduce(
+    (acc, clip) => acc + Math.max(0, clip.duration_ms || 0),
+    0
+  );
+  const totalDurationMs = Math.max(eventsDurationMs, totalAudioDurationMs);
   const fallbackDoc =
     (filterDocId ? docMap.get(filterDocId) : undefined) ?? snapshot.documents[0];
 

@@ -162,6 +162,15 @@ export function buildOfflineReplayHtml(
     var themeBtn = document.getElementById('themeBtn');
     var audioEl = document.getElementById('replayAudio');
     scrubber.max = Math.max(1, DATA.totalMs);
+    if (audioEl) {
+      audioEl.addEventListener('loadedmetadata', function(){
+        if (isFinite(audioEl.duration) && audioEl.duration > 0) {
+          DATA.totalMs = Math.max(DATA.totalMs, Math.round(audioEl.duration * 1000));
+          scrubber.max = Math.max(1, DATA.totalMs);
+          render();
+        }
+      });
+    }
 
     function fmt(ms){ var s=Math.max(0,Math.floor(ms/1000)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
     function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }

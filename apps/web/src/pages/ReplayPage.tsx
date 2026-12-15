@@ -140,6 +140,7 @@ export default function ReplayPage() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [audioMuted, setAudioMuted] = useState(false);
   const [audioClipIdx, setAudioClipIdx] = useState(0);
+  const [decodedAudioMs, setDecodedAudioMs] = useState(0);
   const audioClips = snapshot?.audioClips ?? [];
   const primaryAudioClip = audioClips[audioClipIdx] ?? audioClips[0] ?? null;
 
@@ -193,9 +194,14 @@ export default function ReplayPage() {
     }
   }, [playing, primaryAudioClip]);
 
+  const effectiveTotalMs = useMemo(() => {
+    const base = timeline?.totalDurationMs ?? 0;
+    return Math.max(base, decodedAudioMs);
+  }, [timeline, decodedAudioMs]);
+
   // 60fps requestAnimationFrame playback loop
   useEffect(() => {
-    if (!playing || !timeline || timeline.totalDurationMs <= 0) return;
+    if (!playing || !timeline || effectiveTotalMs <= 0) return;
     let rafId = 0;
     let lastTs = performance.now();
 
@@ -204,9 +210,9 @@ export default function ReplayPage() {
       lastTs = now;
       setCurrentMs((prev) => {
         const next = prev + dt * speed;
-        if (next >= timeline.totalDurationMs) {
+        if (next >= effectiveTotalMs) {
           setPlaying(false);
-          return timeline.totalDurationMs;
+          return effectiveTotalMs;
         }
         return next;
       });
@@ -214,7 +220,7 @@ export default function ReplayPage() {
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, speed, timeline]);
+  }, [playing, speed, timeline, effectiveTotalMs]);
 
   const frame = useMemo(() => {
     if (!timeline || !snapshot) return null;
@@ -239,7 +245,7 @@ export default function ReplayPage() {
       if (e.code === 'Space') {
         e.preventDefault();
         setPlaying((p) => {
-          if (!p && timeline && currentMs >= timeline.totalDurationMs) {
+          if (!p && effectiveTotalMs > 0 && currentMs >= effectiveTotalMs) {
             setCurrentMs(0);
           }
           return !p;
@@ -393,7 +399,7 @@ export default function ReplayPage() {
           </div>
         )}
 
-        {!error && snapshot && timeline && timeline.events.length === 0 && (
+        {!error && snapshot && timeline && timeline.events.length === 0 && !primaryAudioClip && (
           <div className="max-w-md rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center text-sm text-[#52525B]">
             <p className="font-semibold text-[#18181B]">No steps recorded yet</p>
             <p className="mt-1 text-xs">
@@ -403,7 +409,7 @@ export default function ReplayPage() {
           </div>
         )}
 
-        {!error && snapshot && timeline && timeline.events.length > 0 && frame && activeDoc && (
+        {!error && snapshot && timeline && (timeline.events.length > 0 || Boolean(primaryAudioClip)) && frame && activeDoc && (
           <div className="relative flex h-full w-full max-w-5xl flex-col items-center justify-center">
             {/* Whiteboard Stage */}
             {activeDoc.kind === 'whiteboard' && (
@@ -582,7 +588,7 @@ export default function ReplayPage() {
       </main>
 
       {/* Bottom Transport & Chapter Scrubber Bar */}
-      {timeline && timeline.events.length > 0 && frame && (
+      {timeline && (timeline.events.length > 0 || Boolean(primaryAudioClip)) && frame && (
         <footer
           className={`shrink-0 border-t px-3 py-2.5 sm:px-5 ${
             isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
@@ -630,6 +636,12 @@ export default function ReplayPage() {
               src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(primaryAudioClip.r2_key)}`}
               muted={audioMuted}
               preload="auto"
+              onLoadedMetadata={(e) => {
+                const dur = e.currentTarget.duration;
+                if (Number.isFinite(dur) && dur > 0) {
+                  setDecodedAudioMs(Math.round(dur * 1000));
+                }
+              }}
               onEnded={() => {
                 if (audioClipIdx + 1 < audioClips.length) {
                   setAudioClipIdx((i) => i + 1);
@@ -644,8 +656,8 @@ export default function ReplayPage() {
             <input
               type="range"
               min={0}
-              max={Math.max(1, timeline.totalDurationMs)}
-              value={Math.min(currentMs, timeline.totalDurationMs)}
+              max={Math.max(1, effectiveTotalMs)}
+              value={Math.min(currentMs, effectiveTotalMs)}
               onChange={(e) => {
                 const nextMs = Number(e.target.value);
                 setPlaying(false);
@@ -680,8 +692,9 @@ export default function ReplayPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!playing && currentMs >= timeline.totalDurationMs) {
+                  if (!playing && currentMs >= effectiveTotalMs) {
                     setCurrentMs(0);
+                    if (audioRef.current) audioRef.current.currentTime = 0;
                   }
                   setPlaying((p) => !p);
                 }}
@@ -706,7 +719,7 @@ export default function ReplayPage() {
               </button>
 
               <span className="ml-2 font-mono text-[11px] opacity-75">
-                {formatClock(currentMs)} / {formatClock(timeline.totalDurationMs)}
+                {formatClock(currentMs)} / {formatClock(effectiveTotalMs)}
               </span>
               <span className="hidden sm:inline text-[11px] opacity-55">
                 · Step {Math.max(0, frame.cursorIndex + 1)} / {timeline.events.length}

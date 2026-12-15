@@ -257,6 +257,9 @@ export default function ExportPage() {
                     <p>
                       <span className="font-semibold text-[#18181B]">1. Clean Originals/</span> —{' '}
                       untouched uploaded files before any drawing or editing
+                      {packMode === 'originals' && includeReplay
+                        ? ' + offline Step-by-Step Replay'
+                        : ''}
                     </p>
                   )}
                   {(packMode === 'both' || packMode === 'annotated') && (
@@ -273,8 +276,8 @@ export default function ExportPage() {
               </div>
 
               {/* 2. Clean Optional Toggles */}
-              {packMode !== 'originals' && (
-                <div className="space-y-2">
+              <div className="space-y-2">
+                {packMode !== 'originals' && (
                   <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
                     <div>
                       <p className="text-xs font-semibold text-[#18181B]">
@@ -300,25 +303,25 @@ export default function ExportPage() {
                       className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
                     />
                   </label>
+                )}
 
-                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
-                    <div>
-                      <p className="text-xs font-semibold text-[#18181B]">
-                        Include Offline Step-by-Step Replay
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[#71717A]">
-                        Play back drawings &amp; code step-by-step offline forever. Uncheck for static files only.
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={includeReplay}
-                      onChange={(e) => setIncludeReplay(e.target.checked)}
-                      className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
-                    />
-                  </label>
-                </div>
-              )}
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
+                  <div>
+                    <p className="text-xs font-semibold text-[#18181B]">
+                      Include Offline Step-by-Step Replay
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#71717A]">
+                      Play back drawings, code &amp; class audio offline forever. Uncheck for static files only.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={includeReplay}
+                    onChange={(e) => setIncludeReplay(e.target.checked)}
+                    className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
+                  />
+                </label>
+              </div>
 
               {/* Optional Collapsible File Picker */}
               {snapshot.documents.length > 1 && (

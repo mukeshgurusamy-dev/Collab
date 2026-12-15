@@ -1007,6 +1007,26 @@ export async function buildStudyPackZip(
       addUniqueEntry(`${origDir}${origFilename}`, rawBytes);
     }
 
+    // Decode text/CSV baseline even in Clean Originals mode so optional offline Replay has full file contents!
+    if (doc.kind === 'other' && rawBytes && TEXT_EXTENSIONS.has(ext.toLowerCase())) {
+      try {
+        const rawTxt = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes);
+        const isCsvFile = ext.toLowerCase() === 'csv' || ext.toLowerCase() === 'tsv';
+        decodedOtherTexts.set(doc.id, {
+          text: rawTxt.slice(0, 120_000),
+          rows: isCsvFile
+            ? rawTxt
+                .split(/\r?\n/)
+                .filter((l) => l.trim().length > 0)
+                .slice(0, 120)
+                .map((l) => l.split(','))
+            : undefined,
+        });
+      } catch {
+        // ignore decode error
+      }
+    }
+
     if (!includeAnnotated) continue;
 
     // 3) PDF -> self-contained annotated PDF with drawings + Private Notes page right below
@@ -1109,9 +1129,10 @@ export async function buildStudyPackZip(
     addUniqueEntry(`${workDir}Class-Comments.pdf`, commentsPdf);
   }
 
-  // Optional Offline Step-by-Step Interactive Replay
-  if (includeAnnotated && includeReplay) {
+  // Optional Offline Step-by-Step Interactive Replay (available in ALL modes, including Clean Originals Only!)
+  if (includeReplay) {
     onProgress?.(91, 'Building offline Step-by-Step Replay...');
+    const replayPrefix = includeAnnotated ? workDir : '';
     const replayDocsMeta: OfflineReplayDocMeta[] = docs.map((d) => {
       const origFilename = cleanFilename(d.r2_key, d.title);
       const { base } = splitNameAndExt(origFilename);
@@ -1123,7 +1144,9 @@ export async function buildStudyPackZip(
         imageSrc:
           d.kind === 'image' && d.r2_key
             ? includeOriginals
-              ? `../${origDir}${origFilename}`
+              ? includeAnnotated
+                ? `../${origDir}${origFilename}`
+                : `./${origDir}${origFilename}`
               : `./${base} (annotated).png`
             : undefined,
         initialText: baseDecoded?.text,
@@ -1135,7 +1158,7 @@ export async function buildStudyPackZip(
     if (firstClip?.r2_key) {
       const audioBytes = await fetchMediaBytes(firstClip.r2_key);
       if (audioBytes) {
-        addUniqueEntry(`${workDir}class-audio.webm`, audioBytes);
+        addUniqueEntry(`${replayPrefix}class-audio.webm`, audioBytes);
         bundledAudioRelPath = './class-audio.webm';
       }
     }
@@ -1164,10 +1187,10 @@ export async function buildStudyPackZip(
         })),
       },
       replayDocsMeta,
-      includePrivateNotes ? bookmarks : [],
+      includeAnnotated && includePrivateNotes ? bookmarks : [],
       bundledAudioRelPath
     );
-    addUniqueEntry(`${workDir}Step-by-Step-Replay.html`, replayHtml);
+    addUniqueEntry(`${replayPrefix}Step-by-Step-Replay.html`, replayHtml);
   }
 
   // Optional screen-share recordings

@@ -1363,7 +1363,15 @@ export default function RoomPage() {
         targetIds: voiceTargetIds,
       });
       engine.syncRoomState(voicePeers, voiceAllowStudentsAll);
-      store.setBannerNotice('Joined Studio Voice (Hold SPACE to talk or switch to Open Mic).');
+      if (store.me.role === 'creator') {
+        const startedRec = engine.startClassAudioRecording();
+        setVoiceRecordingAudio(startedRec);
+      }
+      store.setBannerNotice(
+        store.me.role === 'creator'
+          ? 'Joined Studio Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).'
+          : 'Joined Studio Voice (Hold SPACE to talk or switch to Open Mic).'
+      );
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Microphone access declined or unavailable.';
@@ -3197,8 +3205,13 @@ export default function RoomPage() {
                 )}
                 <div className={`my-1 h-px ${isDarkUi ? 'bg-zinc-800' : 'bg-[#E2DFD7]'}`} />
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     setShowQuickMenu(false);
+                    if (voiceRecordingAudio && voiceEngineRef.current) {
+                      setVoiceRecordingAudio(false);
+                      const clip = await voiceEngineRef.current.stopClassAudioRecording();
+                      if (clip) await uploadRecordedVoiceClip(clip);
+                    }
                     navigate(`/replay/${roomId}`);
                   }}
                   className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium transition ${
@@ -3209,8 +3222,13 @@ export default function RoomPage() {
                   Step-by-Step Replay
                 </button>
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     setShowQuickMenu(false);
+                    if (voiceRecordingAudio && voiceEngineRef.current) {
+                      setVoiceRecordingAudio(false);
+                      const clip = await voiceEngineRef.current.stopClassAudioRecording();
+                      if (clip) await uploadRecordedVoiceClip(clip);
+                    }
                     navigate(`/export/${roomId}`);
                   }}
                   className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium transition ${

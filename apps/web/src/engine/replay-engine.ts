@@ -282,6 +282,25 @@ export function compileReplayTimeline(
     }
   }
 
+  // Ensure EVERY uploaded room material (PDF, Image, Code, CSV, Whiteboard) appears on the replay timeline
+  // even if the teacher only explained it over Voice without drawing a stroke on it!
+  for (const doc of snapshot.documents) {
+    if (doc.kind === 'video') continue;
+    if (filterDocId && doc.id !== filterDocId) continue;
+    const hasAnyEventForDoc = raw.some((r) => r.docId === doc.id);
+    if (!hasAnyEventForDoc) {
+      raw.push({
+        id: `doc-intro:${doc.id}`,
+        type: 'navigate',
+        docId: doc.id,
+        page: 1,
+        seq: 0,
+        rawCreatedAt: doc.created_at || 0,
+        durationMs: 120,
+      });
+    }
+  }
+
   raw.sort((a, b) => a.rawCreatedAt - b.rawCreatedAt || a.seq - b.seq);
 
   // asciinema-style Idle-Time Compression: clamp long silent pauses so revision feels crisp

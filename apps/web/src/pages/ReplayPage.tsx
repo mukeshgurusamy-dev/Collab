@@ -15,6 +15,8 @@ import {
   SkipForward,
   Sun,
   Terminal,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import PdfSurface from '../engine/PdfSurface';
 import {
@@ -136,7 +138,10 @@ export default function ReplayPage() {
     Record<string, { text?: string; rows?: string[][] }>
   >({});
   const audioRef = useRef<HTMLAudioElement>(null);
-  const primaryAudioClip = snapshot?.audioClips?.[0] ?? null;
+  const [audioMuted, setAudioMuted] = useState(false);
+  const [audioClipIdx, setAudioClipIdx] = useState(0);
+  const audioClips = snapshot?.audioClips ?? [];
+  const primaryAudioClip = audioClips[audioClipIdx] ?? audioClips[0] ?? null;
 
   useEffect(() => {
     fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' })
@@ -623,7 +628,13 @@ export default function ReplayPage() {
             <audio
               ref={audioRef}
               src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(primaryAudioClip.r2_key)}`}
+              muted={audioMuted}
               preload="auto"
+              onEnded={() => {
+                if (audioClipIdx + 1 < audioClips.length) {
+                  setAudioClipIdx((i) => i + 1);
+                }
+              }}
               className="hidden"
             />
           )}
@@ -703,6 +714,28 @@ export default function ReplayPage() {
             </div>
 
             <div className="flex items-center gap-2">
+              {primaryAudioClip && (
+                <button
+                  type="button"
+                  onClick={() => setAudioMuted((m) => !m)}
+                  title={audioMuted ? 'Unmute recorded class audio' : 'Mute recorded class audio'}
+                  className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold ${
+                    !audioMuted
+                      ? 'border-blue-500/60 bg-blue-50 text-[#2563EB] dark:bg-blue-950/40 dark:text-blue-300'
+                      : isDark
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                      : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#71717A]'
+                  }`}
+                >
+                  {audioMuted ? (
+                    <VolumeX className="h-3 w-3" />
+                  ) : (
+                    <Volume2 className="h-3 w-3" />
+                  )}
+                  Class Audio
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSkipPauses((v) => !v)}

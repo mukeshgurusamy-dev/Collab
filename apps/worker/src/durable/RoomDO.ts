@@ -540,6 +540,9 @@ export class RoomDO extends DurableObject<Env> {
       actorName: p.display_name,
       actorRole: p.role,
     });
+    if (params.kind !== 'video') {
+      this.recordReplayEvent('navigate', docId, 1, p.display_name, { docId, page: 1 });
+    }
     return { ok: true as const, document: doc };
   }
 
@@ -1322,8 +1325,15 @@ export class RoomDO extends DurableObject<Env> {
       case 'LAYOUT_UPDATE': {
         if (sender.role !== 'creator') return;
         const layout = { panelCount: msg.panelCount, panels: msg.panels };
-        this.setMeta('layout', JSON.stringify(layout));
         this.broadcastAdmitted({ type: 'LAYOUT_UPDATED', layout });
+        this.setMeta('layout', JSON.stringify(layout));
+        const lead = msg.panels[0];
+        if (lead?.docId) {
+          this.recordReplayEvent('navigate', lead.docId, lead.page ?? 1, attachment.displayName, {
+            docId: lead.docId,
+            page: lead.page ?? 1,
+          });
+        }
         break;
       }
       case 'BOARD_TEMPLATE_SET': {

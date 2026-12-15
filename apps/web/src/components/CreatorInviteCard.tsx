@@ -90,11 +90,18 @@ export default function CreatorInviteCard({
 
   const containerClass =
     variant === 'popover'
-      ? 'absolute right-0 top-10 z-50 w-80 overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white shadow-xl'
-      : 'overflow-hidden rounded-xl border border-[#E2DFD7] bg-white shadow-xs';
+      ? 'fixed inset-x-3 bottom-3 z-50 max-h-[84dvh] overflow-y-auto rounded-2xl border border-[#E2DFD7] bg-white shadow-2xl dark:border-zinc-700 dark:bg-[#1B1B20] dark:text-zinc-100 md:absolute md:inset-auto md:right-0 md:top-10 md:w-80'
+      : 'overflow-hidden rounded-xl border border-[#E2DFD7] bg-white shadow-xs dark:border-zinc-800 dark:bg-[#1B1B20] dark:text-zinc-100';
 
   return (
-    <div className={containerClass}>
+    <>
+      {variant === 'popover' && onClose && (
+        <div
+          onClick={onClose}
+          className="fixed inset-0 z-40 bg-black/35 md:hidden"
+        />
+      )}
+      <div className={containerClass}>
       {/* Stylish Studio Ink Header */}
       <div className="flex items-center justify-between bg-gradient-to-r from-[#18181B] via-[#1E293B] to-[#1D4ED8] px-3.5 py-2.5 text-white">
         <div className="flex min-w-0 items-center gap-2">
@@ -236,6 +243,7 @@ export default function CreatorInviteCard({
           )}
         </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 }

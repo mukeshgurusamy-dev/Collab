@@ -76,7 +76,12 @@ export default function FocusPomodoroBar({
   };
 
   return (
-    <div className="absolute right-0 top-10 z-40 w-80 max-w-[92vw] rounded-xl border border-[#E2DFD7] bg-white p-3.5 text-xs shadow-xl dark:border-zinc-700 dark:bg-[#1B1B20] dark:text-zinc-100">
+    <>
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-30 bg-black/35 md:hidden"
+      />
+      <div className="fixed inset-x-3 bottom-3 z-40 max-h-[82dvh] overflow-y-auto rounded-2xl border border-[#E2DFD7] bg-white p-3.5 text-xs shadow-2xl safe-pb-dock dark:border-zinc-700 dark:bg-[#1B1B20] dark:text-zinc-100 md:absolute md:inset-auto md:right-0 md:top-10 md:w-80 md:max-w-[92vw] md:rounded-xl md:pb-3.5">
       <div className="flex items-center justify-between border-b border-[#E2DFD7] pb-2 dark:border-zinc-800">
         <div>
           <p className="font-display text-sm font-bold text-[#18181B] dark:text-zinc-100">
@@ -240,6 +245,7 @@ export default function FocusPomodoroBar({
           </div>
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 }

@@ -262,7 +262,7 @@ export default function VoiceControlBar({
             ) : (
               <Radio className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
             )}
-            <span className="max-w-[92px] truncate">{targetLabel}</span>
+            <span className="hidden max-w-[92px] truncate sm:inline">{targetLabel}</span>
             <ChevronDown className="h-3 w-3 opacity-60" />
           </button>
         </div>
@@ -287,15 +287,20 @@ export default function VoiceControlBar({
         </div>
       )}
 
-      {/* Selective Voice Popover */}
+      {/* Selective Voice Popover (Bottom Sheet on Mobile <640px, Anchored Popover on Tablet/Desktop) */}
       {joined && open && (
-        <div
-          className={`absolute right-0 top-10 z-50 w-80 rounded-2xl border p-3.5 text-xs shadow-2xl ${
-            isDark
-              ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
-              : 'border-[#E2DFD7] bg-white text-[#18181B]'
-          }`}
-        >
+        <>
+          <div
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-40 bg-black/35 md:hidden"
+          />
+          <div
+            className={`fixed inset-x-3 bottom-3 z-50 max-h-[82dvh] overflow-y-auto rounded-2xl border p-3.5 text-xs shadow-2xl safe-pb-dock md:absolute md:inset-auto md:right-0 md:top-10 md:w-80 md:max-h-[78dvh] md:pb-3.5 ${
+              isDark
+                ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
+                : 'border-[#E2DFD7] bg-white text-[#18181B]'
+            }`}
+          >
           <div className="flex items-center justify-between border-b pb-2.5 border-zinc-200 dark:border-zinc-800">
             <div className="flex items-center gap-1.5 font-bold">
               <Headphones className="h-4 w-4 text-emerald-600" />
@@ -566,6 +571,7 @@ export default function VoiceControlBar({
             Leave Voice
           </button>
         </div>
+        </>
       )}
     </div>
   );

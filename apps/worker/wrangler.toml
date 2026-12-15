@@ -2,6 +2,7 @@ name = "collab"
 main = "src/index.ts"
 compatibility_date = "2025-03-21"
 compatibility_flags = ["nodejs_compat"]
+workers_dev = true
 
 # Unified Frontend + Backend deploy on Cloudflare Workers Free Plan (Zero-Card)
 [assets]
@@ -10,7 +11,7 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api/*", "/ws/*"]
 
 [vars]
-APP_ORIGIN = "http://localhost:5173"
+APP_ORIGIN = "https://collab.mukeshgv-1927.workers.dev"
 
 [[d1_databases]]
 binding = "DB"

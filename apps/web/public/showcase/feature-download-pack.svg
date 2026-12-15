@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <filter id="sh" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#18181B" flood-opacity="0.09"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="720" fill="#F8F7F4"/>
+  <!-- Outer Export Studio Card -->
+  <rect x="88" y="48" width="1104" height="624" rx="24" fill="#FFFFFF" stroke="#E2DFD7" stroke-width="2" filter="url(#sh)"/>
+  <!-- Header -->
+  <text x="132" y="98" font-family="Inter,sans-serif" font-size="13" font-weight="800" fill="#2563EB">2-FOLDER NATIVE STUDY PACK (.ZIP)</text>
+  <text x="132" y="132" font-family="Inter,sans-serif" font-size="26" font-weight="800" fill="#18181B">Clean Originals + Class Work &amp; Private Notes</text>
+  <text x="132" y="158" font-family="Inter,sans-serif" font-size="14" fill="#52525B">Opens natively on any phone or laptop — real PDFs, PNGs, runnable code &amp; offline Replay.</text>
+
+  <!-- Folder 1 Card -->
+  <rect x="132" y="190" width="484" height="354" rx="18" fill="#F8F7F4" stroke="#E2DFD7" stroke-width="1.8"/>
+  <rect x="158" y="216" width="46" height="46" rx="12" fill="#2563EB"/>
+  <text x="181" y="246" text-anchor="middle" font-family="Inter,sans-serif" font-size="20" font-weight="800" fill="#FFFFFF">1</text>
+  <text x="220" y="236" font-family="Inter,sans-serif" font-size="18" font-weight="800" fill="#18181B">1. Clean Originals/</text>
+  <text x="220" y="258" font-family="Inter,sans-serif" font-size="13" fill="#52525B">Untouched files for fresh exam practice</text>
+
+  <g font-family="JetBrains Mono,monospace" font-size="13" fill="#18181B">
+    <rect x="158" y="286" width="432" height="50" rx="12" fill="#FFFFFF" stroke="#E2DFD7"/>
+    <text x="180" y="316" font-weight="600">📄 OS_Scheduling.pdf</text>
+    <rect x="158" y="348" width="432" height="50" rx="12" fill="#FFFFFF" stroke="#E2DFD7"/>
+    <text x="180" y="378" font-weight="600">💻 dijkstra.py</text>
+    <rect x="158" y="410" width="432" height="50" rx="12" fill="#FFFFFF" stroke="#E2DFD7"/>
+    <text x="180" y="440" font-weight="600">📊 lab_results.csv</text>
+    <rect x="158" y="472" width="432" height="46" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+    <text x="180" y="500" font-family="Inter,sans-serif" font-size="12" font-weight="700" fill="#2563EB">Zero drawings · Ready to re-solve yourself</text>
+  </g>
+
+  <!-- Folder 2 Card -->
+  <rect x="644" y="190" width="504" height="354" rx="18" fill="#F0FDF4" stroke="#86EFAC" stroke-width="2"/>
+  <rect x="670" y="216" width="46" height="46" rx="12" fill="#15803D"/>
+  <text x="693" y="246" text-anchor="middle" font-family="Inter,sans-serif" font-size="20" font-weight="800" fill="#FFFFFF">2</text>
+  <text x="732" y="236" font-family="Inter,sans-serif" font-size="18" font-weight="800" fill="#18181B">2. With Class Work &amp; Notes/</text>
+  <text x="732" y="258" font-family="Inter,sans-serif" font-size="13" fill="#166534">Everything annotated + Private Notes below</text>
+
+  <g font-family="JetBrains Mono,monospace" font-size="12.5" fill="#18181B">
+    <rect x="670" y="284" width="452" height="42" rx="10" fill="#FFFFFF" stroke="#BBF7D0"/>
+    <text x="688" y="310" font-weight="600">🎨 Whiteboard.png  +  OS_Scheduling (annotated).pdf</text>
+    <rect x="670" y="336" width="452" height="42" rx="10" fill="#FFFFFF" stroke="#BBF7D0"/>
+    <text x="688" y="362" font-weight="600">💻 dijkstra (final).py  +  (with-drawings).png</text>
+    <rect x="670" y="388" width="452" height="42" rx="10" fill="#FFFFFF" stroke="#BBF7D0"/>
+    <text x="688" y="414" font-weight="600">📝 Private Notes placed right under each file</text>
+    <rect x="670" y="440" width="452" height="42" rx="10" fill="#FFFFFF" stroke="#BBF7D0"/>
+    <text x="688" y="466" font-weight="600">🔖 Saved-Bookmarks/  +  Class-Comments.pdf</text>
+    <rect x="670" y="492" width="452" height="40" rx="10" fill="#18181B"/>
+    <text x="688" y="517" font-family="Inter,sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">▶ Step-by-Step-Replay.html  (Offline Forever)</text>
+  </g>
+
+  <!-- Bottom Download CTA Bar -->
+  <rect x="132" y="572" width="1016" height="64" rx="16" fill="#2563EB"/>
+  <text x="640" y="611" text-anchor="middle" font-family="Inter,sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">⬇ Download Complete Study Pack (.zip) — Works Offline Forever</text>
+</svg>

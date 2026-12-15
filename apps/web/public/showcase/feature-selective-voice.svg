@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <filter id="sh" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#18181B" flood-opacity="0.09"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="720" fill="#F8F7F4"/>
+  <!-- Center Studio Voice Window -->
+  <rect x="110" y="56" width="1060" height="608" rx="24" fill="#FFFFFF" stroke="#E2DFD7" stroke-width="2" filter="url(#sh)"/>
+  <!-- Top Bar -->
+  <rect x="110" y="56" width="1060" height="78" rx="24" fill="#F8F7F4"/>
+  <rect x="110" y="106" width="1060" height="28" fill="#F8F7F4"/>
+  <line x1="110" y1="134" x2="1170" y2="134" stroke="#E2DFD7" stroke-width="1.5"/>
+  <rect x="144" y="76" width="42" height="42" rx="12" fill="#15803D"/>
+  <circle cx="165" cy="94" r="6" fill="none" stroke="#FFFFFF" stroke-width="2.5"/>
+  <path d="M155 96 C155 104 175 104 175 96" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/>
+  <text x="202" y="95" font-family="Inter,system-ui,sans-serif" font-size="19" font-weight="800" fill="#18181B">Selective Studio Voice Room</text>
+  <text x="202" y="116" font-family="Inter,system-ui,sans-serif" font-size="13" fill="#52525B">Opus 48kHz · Hardware AEC3 · 0-Packet Privacy Gating</text>
+  <!-- Hold SPACE Pill -->
+  <rect x="890" y="76" width="246" height="42" rx="12" fill="#15803D"/>
+  <circle cx="916" cy="97" r="6" fill="#86EFAC"/>
+  <text x="934" y="103" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Hold SPACE to Talk</text>
+
+  <!-- Target Mode Selector Row -->
+  <text x="148" y="176" font-family="Inter,sans-serif" font-size="12" font-weight="700" fill="#71717A">WHO HEARS YOUR VOICE RIGHT NOW</text>
+  <rect x="148" y="192" width="308" height="86" rx="16" fill="#F0FDF4" stroke="#86EFAC" stroke-width="2"/>
+  <text x="174" y="226" font-family="Inter,sans-serif" font-size="17" font-weight="800" fill="#15803D">Everyone</text>
+  <text x="174" y="252" font-family="Inter,sans-serif" font-size="13" fill="#166534">Public class broadcast · Auto-recorded</text>
+
+  <rect x="476" y="192" width="308" height="86" rx="16" fill="#EFF6FF" stroke="#93C5FD" stroke-width="2"/>
+  <text x="502" y="226" font-family="Inter,sans-serif" font-size="17" font-weight="800" fill="#2563EB">Creator &amp; Editors</text>
+  <text x="502" y="252" font-family="Inter,sans-serif" font-size="13" fill="#1E40AF">Direct staff channel · Zero disruption</text>
+
+  <rect x="804" y="192" width="330" height="86" rx="16" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2.5"/>
+  <text x="830" y="226" font-family="Inter,sans-serif" font-size="17" font-weight="800" fill="#B45309">🔒 Select People (Private)</text>
+  <text x="830" y="252" font-family="Inter,sans-serif" font-size="13" fill="#92400E">0 packets sent to anyone else</text>
+
+  <!-- Live Audio Waveform & Ducking Card -->
+  <rect x="148" y="308" width="986" height="126" rx="18" fill="#141417"/>
+  <text x="180" y="344" font-family="Inter,sans-serif" font-size="13" font-weight="700" fill="#93C5FD">ACTIVE AUDIO ROUTING</text>
+  <rect x="866" y="324" width="240" height="30" rx="15" fill="#2563EB"/>
+  <text x="986" y="344" text-anchor="middle" font-family="Inter,sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">−12 dB Teacher Priority Ducking</text>
+  <!-- Crisp Soundwave Bars -->
+  <g fill="#34D399">
+    <rect x="180" y="376" width="8" height="24" rx="4"/>
+    <rect x="198" y="366" width="8" height="44" rx="4"/>
+    <rect x="216" y="356" width="8" height="64" rx="4"/>
+    <rect x="234" y="370" width="8" height="36" rx="4"/>
+    <rect x="252" y="360" width="8" height="56" rx="4"/>
+    <rect x="270" y="378" width="8" height="20" rx="4"/>
+    <rect x="288" y="368" width="8" height="40" rx="4"/>
+    <rect x="306" y="358" width="8" height="60" rx="4"/>
+    <rect x="324" y="374" width="8" height="28" rx="4"/>
+  </g>
+  <text x="366" y="386" font-family="Inter,sans-serif" font-size="17" font-weight="700" fill="#FFFFFF">Whispering privately to Mukesh &amp; Priya</text>
+  <text x="366" y="410" font-family="Inter,sans-serif" font-size="13" fill="#A1A1AA">Private whispers are automatically excluded from Class Replay audio recordings.</text>
+
+  <!-- Participant Pills -->
+  <g font-family="Inter,sans-serif">
+    <rect x="148" y="464" width="312" height="72" rx="16" fill="#F8F7F4" stroke="#15803D" stroke-width="2"/>
+    <circle cx="188" cy="500" r="20" fill="#18181B"/>
+    <text x="188" y="506" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">MK</text>
+    <text x="220" y="495" font-size="15" font-weight="700" fill="#18181B">Mukesh · Creator</text>
+    <text x="220" y="516" font-size="12" font-weight="600" fill="#15803D">● Receiving your whisper</text>
+
+    <rect x="484" y="464" width="312" height="72" rx="16" fill="#F8F7F4" stroke="#15803D" stroke-width="2"/>
+    <circle cx="524" cy="500" r="20" fill="#2563EB"/>
+    <text x="524" y="506" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">PR</text>
+    <text x="556" y="495" font-size="15" font-weight="700" fill="#18181B">Priya · Editor</text>
+    <text x="556" y="516" font-size="12" font-weight="600" fill="#15803D">● Receiving your whisper</text>
+
+    <rect x="820" y="464" width="314" height="72" rx="16" fill="#F8F7F4" stroke="#E2DFD7" stroke-width="1.5"/>
+    <circle cx="860" cy="500" r="20" fill="#A1A1AA"/>
+    <text x="860" y="506" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">AJ</text>
+    <text x="892" y="495" font-size="15" font-weight="700" fill="#71717A">Ajay · Student</text>
+    <text x="892" y="516" font-size="12" fill="#71717A">Not targeted (0 packets)</text>
+  </g>
+
+  <!-- Footer Status -->
+  <rect x="148" y="564" width="986" height="64" rx="14" fill="#F0FDF4" stroke="#BBF7D0"/>
+  <text x="176" y="601" font-family="Inter,sans-serif" font-size="14" font-weight="700" fill="#15803D">● Recording Public Class Audio for Step-by-Step Replay</text>
+  <text x="954" y="601" font-family="JetBrains Mono,monospace" font-size="13" font-weight="700" fill="#166534">32 kbps Opus · Synced</text>
+</svg>

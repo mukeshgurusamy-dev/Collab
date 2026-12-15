@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <filter id="sh" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#18181B" flood-opacity="0.09"/>
+    </filter>
+    <filter id="toastSh" x="-12%" y="-12%" width="124%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#2563EB" flood-opacity="0.18"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="720" fill="#F8F7F4"/>
+  <!-- Outer App Frame -->
+  <rect x="64" y="48" width="1152" height="624" rx="22" fill="#FFFFFF" stroke="#E2DFD7" stroke-width="2" filter="url(#sh)"/>
+  <!-- Header -->
+  <rect x="64" y="48" width="1152" height="58" rx="22" fill="#F8F7F4"/>
+  <rect x="64" y="84" width="1152" height="22" fill="#F8F7F4"/>
+  <line x1="64" y1="106" x2="1216" y2="106" stroke="#E2DFD7" stroke-width="1.5"/>
+  <circle cx="96" cy="77" r="6" fill="#F87171"/>
+  <circle cx="116" cy="77" r="6" fill="#FBBF24"/>
+  <circle cx="136" cy="77" r="6" fill="#34D399"/>
+  <text x="166" y="82" font-family="Inter,system-ui,sans-serif" font-size="16" font-weight="700" fill="#18181B">Physics &amp; Algorithms — Threaded Comments &amp; Spatial Pins</text>
+  <rect x="980" y="62" width="212" height="30" rx="15" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="1086" y="82" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-size="12" font-weight="700" fill="#2563EB">Instant Ask · Anonymous Ready</text>
+
+  <!-- Left Diagram with Spatial Pin #1 -->
+  <rect x="92" y="132" width="520" height="512" rx="16" fill="#F8F7F4" stroke="#E2DFD7" stroke-width="1.5"/>
+  <text x="116" y="164" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="700" fill="#52525B">LECTURE_GRAPH.PDF · PAGE 14</text>
+  <rect x="116" y="182" width="472" height="436" rx="12" fill="#FFFFFF" stroke="#E2DFD7"/>
+  <!-- Clean Graph Nodes -->
+  <line x1="210" y1="310" x2="360" y2="250" stroke="#CBD5E1" stroke-width="3"/>
+  <line x1="210" y1="310" x2="360" y2="410" stroke="#2563EB" stroke-width="4"/>
+  <line x1="360" y1="250" x2="500" y2="330" stroke="#CBD5E1" stroke-width="3"/>
+  <line x1="360" y1="410" x2="500" y2="330" stroke="#2563EB" stroke-width="4"/>
+  <circle cx="210" cy="310" r="28" fill="#18181B"/>
+  <text x="210" y="316" text-anchor="middle" font-family="Inter,sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">A</text>
+  <circle cx="360" cy="250" r="26" fill="#F1EFEA" stroke="#18181B" stroke-width="2"/>
+  <text x="360" y="256" text-anchor="middle" font-family="Inter,sans-serif" font-size="16" font-weight="700" fill="#18181B">B</text>
+  <circle cx="360" cy="410" r="28" fill="#EFF6FF" stroke="#2563EB" stroke-width="3"/>
+  <text x="360" y="416" text-anchor="middle" font-family="Inter,sans-serif" font-size="16" font-weight="700" fill="#2563EB">C</text>
+  <circle cx="500" cy="330" r="26" fill="#F0FDF4" stroke="#15803D" stroke-width="2.5"/>
+  <text x="500" y="336" text-anchor="middle" font-family="Inter,sans-serif" font-size="16" font-weight="700" fill="#15803D">D</text>
+  <!-- Edge weights -->
+  <rect x="266" y="346" width="32" height="22" rx="6" fill="#EFF6FF"/>
+  <text x="282" y="361" text-anchor="middle" font-family="JetBrains Mono,monospace" font-size="12" font-weight="700" fill="#2563EB">2</text>
+  <rect x="422" y="360" width="32" height="22" rx="6" fill="#EFF6FF"/>
+  <text x="438" y="375" text-anchor="middle" font-family="JetBrains Mono,monospace" font-size="12" font-weight="700" fill="#2563EB">3</text>
+  <!-- Spatial Pin #1 -->
+  <circle cx="394" cy="382" r="20" fill="#2563EB" stroke="#FFFFFF" stroke-width="3.5"/>
+  <text x="394" y="388" text-anchor="middle" font-family="Inter,sans-serif" font-size="15" font-weight="800" fill="#FFFFFF">1</text>
+  <!-- Formula Banner -->
+  <rect x="144" y="528" width="416" height="62" rx="12" fill="#F8F7F4" stroke="#E2DFD7"/>
+  <text x="352" y="566" text-anchor="middle" font-family="Georgia,serif" font-size="21" font-style="italic" fill="#18181B">dist[v] = min(dist[v], dist[u] + w(u, v))</text>
+
+  <!-- Right Threaded Comments & Visual Reply Map -->
+  <rect x="636" y="132" width="552" height="512" rx="16" fill="#F8F7F4" stroke="#E2DFD7" stroke-width="1.5"/>
+  <text x="662" y="164" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="700" fill="#18181B">Comments &amp; Visual Reply Map (3)</text>
+
+  <!-- Root Question Card -->
+  <rect x="660" y="182" width="504" height="126" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8"/>
+  <rect x="678" y="198" width="88" height="22" rx="6" fill="#EEF2FF"/>
+  <text x="722" y="213" text-anchor="middle" font-family="Inter,sans-serif" font-size="11" font-weight="700" fill="#4338CA">Anonymous</text>
+  <rect x="774" y="198" width="60" height="22" rx="6" fill="#EFF6FF"/>
+  <text x="804" y="213" text-anchor="middle" font-family="Inter,sans-serif" font-size="11" font-weight="700" fill="#2563EB">Pin #1</text>
+  <text x="678" y="246" font-family="Inter,sans-serif" font-size="15" font-weight="600" fill="#18181B">Why does A → C → D beat A → B → D here?</text>
+  <rect x="678" y="264" width="174" height="26" rx="8" fill="#F0FDF4" stroke="#BBF7D0"/>
+  <text x="765" y="281" text-anchor="middle" font-family="Inter,sans-serif" font-size="12" font-weight="700" fill="#15803D">✓ I understand now</text>
+
+  <!-- Tree Connector Line -->
+  <path d="M 692 308 L 692 536" stroke="#CBD5E1" stroke-width="2.5" stroke-dasharray="4 4"/>
+  <path d="M 692 362 L 722 362" stroke="#2563EB" stroke-width="2.5"/>
+  <path d="M 692 496 L 748 496" stroke="#15803D" stroke-width="2.5"/>
+
+  <!-- Reply 1 -->
+  <rect x="722" y="324" width="442" height="106" rx="14" fill="#FFFFFF" stroke="#E2DFD7" stroke-width="1.5"/>
+  <circle cx="748" cy="350" r="13" fill="#2563EB"/>
+  <text x="748" y="355" text-anchor="middle" font-family="Inter,sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">MK</text>
+  <text x="770" y="355" font-family="Inter,sans-serif" font-size="13" font-weight="700" fill="#18181B">Mukesh (Creator)</text>
+  <rect x="740" y="372" width="62" height="22" rx="6" fill="#EFF6FF"/>
+  <text x="771" y="387" text-anchor="middle" font-family="Inter,sans-serif" font-size="12" font-weight="700" fill="#2563EB">@Priya</text>
+  <text x="810" y="387" font-family="Inter,sans-serif" font-size="13" fill="#3F3F46">Total cost 2 + 3 = 5 vs 4 + 4 = 8!</text>
+  <text x="740" y="414" font-family="Georgia,serif" font-size="13" font-style="italic" fill="#2563EB">Rendered LaTeX: Σ w(e) = 5 &lt; 8</text>
+
+  <!-- Nested Reply 2 -->
+  <rect x="748" y="448" width="416" height="94" rx="14" fill="#FFFFFF" stroke="#BBF7D0" stroke-width="1.5"/>
+  <circle cx="774" cy="474" r="13" fill="#15803D"/>
+  <text x="774" y="479" text-anchor="middle" font-family="Inter,sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">PR</text>
+  <text x="796" y="479" font-family="Inter,sans-serif" font-size="13" font-weight="700" fill="#18181B">Priya → replied to Mukesh</text>
+  <rect x="766" y="496" width="76" height="22" rx="6" fill="#EFF6FF"/>
+  <text x="804" y="511" text-anchor="middle" font-family="Inter,sans-serif" font-size="12" font-weight="700" fill="#2563EB">@Mukesh</text>
+  <text x="850" y="511" font-family="Inter,sans-serif" font-size="13" fill="#3F3F46">Crystal clear now — saved as Card!</text>
+
+  <!-- Live Mention Toast Notification -->
+  <rect x="866" y="564" width="322" height="62" rx="14" fill="#18181B" filter="url(#toastSh)"/>
+  <circle cx="894" cy="595" r="12" fill="#2563EB"/>
+  <text x="894" y="600" text-anchor="middle" font-family="Inter,sans-serif" font-size="12" font-weight="800" fill="#FFFFFF">@</text>
+  <text x="916" y="589" font-family="Inter,sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">Priya tagged you in Comments</text>
+  <text x="916" y="609" font-family="Inter,sans-serif" font-size="11" fill="#A1A1AA">Click to jump straight to Pin #1 →</text>
+</svg>

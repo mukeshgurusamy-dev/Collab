@@ -1,44 +1,33 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Bookmark,
   BrainCircuit,
   Check,
-  CheckCircle2,
   ChevronDown,
   Code2,
   Download,
-  Eye,
-  EyeOff,
-  FileCode2,
-  FileSpreadsheet,
   FileText,
-  FolderArchive,
   Gauge,
   Headphones,
   Layers,
-  LayoutGrid,
   Lock,
   MessageSquare,
-  Mic,
   Minus,
   Monitor,
-  PenTool,
+  Pause,
   Play,
-  Radio,
   ScanText,
-  ShieldCheck,
+  SkipBack,
+  SkipForward,
   Sparkles,
-  Terminal,
   Timer,
   Users,
+  Video,
   Volume2,
-  Zap,
 } from 'lucide-react';
 import { usePwaInstall } from '../lib/pwa';
-
-type ShowcaseTab = 'code' | 'voice' | 'grid' | 'replay' | 'pack';
 
 const LANGUAGES = [
   { name: 'Python', tag: 'In-Browser' },
@@ -65,13 +54,145 @@ const LANGUAGES = [
   { name: 'Zig', tag: '0.16' },
 ] as const;
 
-const COMPARISON_ROWS: Array<{
-  feature: string;
-  st: string;
-  meet: string;
-  miro: string;
-  replit: string;
-}> = [
+const VIDEO_CHAPTERS = [
+  {
+    id: 'overview',
+    title: '1. Instant Classroom Studio',
+    durationLabel: '0:00',
+    image: '/showcase/hero-studio-overview.jpg',
+    caption:
+      'Open a classroom in 3 seconds. Students join with just a link and 6-char password — zero signup, 120–240Hz live sync.',
+  },
+  {
+    id: 'multifile',
+    title: '2. Multi-File & 1–4 Grid Multitasking',
+    durationLabel: '0:08',
+    image: '/showcase/feature-multifile-grid.jpg',
+    caption:
+      'Upload multiple PDFs, images, spreadsheets, DOCX, videos & 22+ language code files. Creators, editors & students multitask freely.',
+  },
+  {
+    id: 'concurrent',
+    title: '3. One File Live Sync (Zoom, Scroll, Edit, Draw)',
+    durationLabel: '0:16',
+    image: '/showcase/feature-concurrent-twolayer.jpg',
+    caption:
+      'Zoom in, scroll, edit code, run programs, and draw with Two-Layer Teaching Glass — every single action reflects live to every user.',
+  },
+  {
+    id: 'private',
+    title: '4. Private Local Files & Threaded @Comments',
+    durationLabel: '0:24',
+    image: '/showcase/feature-comments-tags.svg',
+    caption:
+      'Open private files on your own device without touching the shared board, tag anyone with @mentions, and pin questions with LaTeX math.',
+  },
+  {
+    id: 'voice',
+    title: '5. Selective Studio Voice & Push-to-Talk',
+    durationLabel: '0:32',
+    image: '/showcase/feature-selective-voice.svg',
+    caption:
+      'Speak to Everyone, Staff only, or whisper privately to selected people with 0-packet privacy gating and Hold SPACE Push-to-Talk.',
+  },
+  {
+    id: 'replay-pack',
+    title: '6. Step-by-Step Replay & 2-Folder Study Pack',
+    durationLabel: '0:40',
+    image: '/showcase/feature-download-pack.svg',
+    caption:
+      'Download a clean 2-folder ZIP (Clean Originals + Annotated Class Work & Private Notes) plus an Offline Step-by-Step Replay forever.',
+  },
+] as const;
+
+const FEATURE_STORIES = [
+  {
+    badge: 'Multiple Files · Multitasking Workspace',
+    title: 'Upload multiple files & multitask in a 1–4 panel live grid',
+    desc: 'Drop PDFs, images, 22+ code files, CSV/XLSX spreadsheets, DOCX, Markdown, Mermaid diagrams, and videos into one room. Creators, editors, and students can each perform multiple tasks at the same time — following Grid 1 live or exploring other files in Free View.',
+    bullets: [
+      'Upload up to 3 PDFs, 5 Images, 10 Code/Docs & 1 Video alongside the Shared Whiteboard',
+      'Grid 1 is clearly highlighted as the Shared Live Board; every panel has its own scrollbar & zoom',
+      'Students switch freely between Free View and 1-click smooth Follow Live anytime',
+    ],
+    image: '/showcase/feature-multifile-grid.jpg',
+    alt: 'StudyTogether 4-panel multitasking grid with live PDF, dot-grid whiteboard, CSV spreadsheet, and Python code',
+  },
+  {
+    badge: 'One File → Multiple Users · 120–240Hz Reflection',
+    title: 'Zoom, scroll, edit, draw & run code on any file — reflected live to everyone',
+    desc: 'Multiple users can work concurrently on the exact same file. Whether you zoom in on a diagram, scroll through 300 lines of Python, edit a CSV cell, run C++ code, or draw arrows over a PDF, every movement reflects smoothly at 120–240Hz to every user.',
+    bullets: [
+      'Two-Layer Teaching Glass: draw, highlight, arrow & label right over 22+ language code without altering the code',
+      'Choose per file: "At a Time" (Concurrent) for simultaneous co-work, or "One After Another" (Turn-Taking) where the turn holder drives scroll, zoom & pages',
+      'Private Draft mode: work silently and press Ctrl+S when ready to Push Live or discard — plus per-user Undo/Redo',
+    ],
+    image: '/showcase/feature-concurrent-twolayer.jpg',
+    alt: 'Multiple users editing and drawing concurrently over live code with Two-Layer Teaching Glass and Ctrl+S Private Draft',
+  },
+  {
+    badge: '100% On-Device Privacy · IndexedDB',
+    title: 'Private Personal Files & Multi-File Private Notes',
+    desc: 'Every Creator, Editor, and Student can open their own personal PDFs, code, CSV, DOCX, images, or audio right inside the classroom without ever uploading them or disturbing the shared board.',
+    bullets: [
+      'Private Files View stays 100% on your device — never visible to the host, editors, or other students',
+      'Scrolling or editing a private file never affects anyone else’s shared board view',
+      'Link a single Private Note to 1 or multiple class files so it lands right underneath each file in your Download Pack',
+    ],
+    image: '/showcase/feature-private-workspace.jpg',
+    alt: 'Private local PDF study sheet viewer paired with multi-file linked Private Notes stored on-device',
+  },
+  {
+    badge: 'Visual Reply Maps · @mentions · $LaTeX$',
+    title: 'Threaded Comments, @tagging & Spatial Pins that never get lost',
+    desc: 'Ask immediately — even anonymously — by pinning a question directly onto a PDF diagram, code line, or video timestamp. Tag any member with @name and follow clean visual reply trees showing exactly who replied to whom.',
+    bullets: [
+      'Instant @mention notifications with clean toast alerts and chimes (mute anytime)',
+      'Full KaTeX math rendering ($E = mc^2$), file/image/audio attachments & asker-only "I understand now" resolution',
+      'Anonymous "Need More Time" slow-down pulse so shy students never get left behind',
+    ],
+    image: '/showcase/feature-comments-tags.svg',
+    alt: 'Spatial question pin on a graph diagram paired with threaded replies, @mentions, LaTeX math, and live notification toast',
+  },
+  {
+    badge: 'Opus 48kHz · 0-Packet Privacy Gating',
+    title: 'Built-in Selective Studio Voice Room & Push-to-Talk',
+    desc: 'Talk to the exact people you need without interrupting 40 classmates. Creators, Editors, and Students each get precision role-based voice routing with true WebRTC sender gating.',
+    bullets: [
+      'Creator: Everyone / Editors Only / Select People · Editor: Everyone / Creator / Selected · Student: Creator & Editors / Selected / Everyone',
+      'Hold SPACE for instant Push-to-Talk (safely ignored while typing in code editors or comments)',
+      '−12 dB Teacher Priority Ducking + automatic public-only class audio recording synced to Replay',
+    ],
+    image: '/showcase/feature-selective-voice.svg',
+    alt: 'Selective Studio Voice Room showing Everyone, Creator & Editors, and Select People private whisper routing with Hold SPACE PTT',
+  },
+  {
+    badge: 'Online & 100% Offline Forever',
+    title: 'Step-by-Step Session Replay with Synced Class Audio',
+    desc: 'Revise an entire 1-hour lecture in 7 minutes. Watch every participant’s strokes, code edits, program outputs, CSV updates, PDF page turns, comments, and bookmarks play back progressively with synced class audio.',
+    bullets: [
+      'Auto-generated semantic chapter pills (Whiteboard, Code, Run Output, PDF pages & Bookmarks)',
+      'Idle-pause compression + 0.5× to 4× playback speeds + Space/Arrow keyboard scrubbing',
+      'Bundled as a standalone Step-by-Step-Replay.html inside your ZIP — plays offline forever with zero internet',
+    ],
+    image: '/showcase/feature-step-replay.svg',
+    alt: 'Khan-Academy-style Step-by-Step Session Replay player with progressive vector strokes, code output, chapter pills, and synced class audio',
+  },
+  {
+    badge: '2-Folder Native ZIP · Zero Lock-In',
+    title: 'Download Pack: Clean Originals + Annotated Class Work & Notes',
+    desc: 'Leave at the end of class — or leave early — and download a clean, native 2-folder ZIP that opens directly on any phone or laptop with real PDFs, PNGs, and runnable code.',
+    bullets: [
+      '1. Clean Originals/ — untouched uploaded files before any drawing or editing for fresh exam practice',
+      '2. With Class Work & Notes/ — Whiteboard PNG, vector-annotated PDFs, final runnable code + drawings snapshot, Saved Moment Bookmarks & Class Comments PDF',
+      'Your Private Notes appear directly underneath each linked file (uncheck 1 toggle to share a clean pack with classmates)',
+    ],
+    image: '/showcase/feature-download-pack.svg',
+    alt: '2-Folder Native Study Pack ZIP preview showing Clean Originals and With Class Work & Notes plus Offline Replay HTML',
+  },
+] as const;
+
+const COMPARISON_ROWS = [
   {
     feature: 'Zero student account (6-char password join)',
     st: 'Yes',
@@ -80,28 +201,28 @@ const COMPARISON_ROWS: Array<{
     replit: 'No',
   },
   {
-    feature: 'Two-Layer Teaching Glass over live 22+ language code',
-    st: 'Yes',
-    meet: 'No',
-    miro: 'No',
-    replit: 'No',
-  },
-  {
-    feature: '120–240Hz smooth live ink, laser & scroll sync',
-    st: 'Yes',
-    meet: 'No',
-    miro: 'Partial',
-    replit: 'No',
-  },
-  {
-    feature: 'Concurrent ("At a Time") + Turn-Taking + Private Draft (Ctrl+S)',
+    feature: 'One file live zoom, scroll, edit, draw & 22+ language code sync',
     st: 'Yes',
     meet: 'No',
     miro: 'Partial',
     replit: 'Partial',
   },
   {
-    feature: 'Selective Voice Room (Everyone / Staff / Private Whispers)',
+    feature: 'Two-Layer Teaching Glass over runnable code (never breaks code)',
+    st: 'Yes',
+    meet: 'No',
+    miro: 'No',
+    replit: 'No',
+  },
+  {
+    feature: 'Private Local Files (IndexedDB) + Multi-File Private Notes',
+    st: 'Yes',
+    meet: 'No',
+    miro: 'No',
+    replit: 'No',
+  },
+  {
+    feature: 'Selective Studio Voice Room (Everyone / Staff / Private Whispers)',
     st: 'Yes',
     meet: 'No',
     miro: 'No',
@@ -115,50 +236,70 @@ const COMPARISON_ROWS: Array<{
     replit: 'No',
   },
   {
-    feature: 'Low-Data Mode (~87% savings) + Private Local Files + FSRS Cards',
+    feature: '100% Free Student-First Architecture (320px iPhone → 4K TV)',
     st: 'Yes',
-    meet: 'No',
+    meet: 'Partial',
     miro: 'No',
     replit: 'No',
   },
-];
+] as const;
 
 const FAQS = [
   {
-    q: 'Do students need an account or paid plan to join a classroom?',
-    a: 'Never. Only the room creator signs in so room ownership and controls survive refreshes. Students open the link, enter their display name and the 6-character case-sensitive password, and enter once admitted.',
+    q: 'Do students need an account or paid plan to join?',
+    a: 'No. Only the room creator signs in so ownership survives refreshes. Students open the link, enter their display name and the 6-character case-sensitive password, and enter once admitted.',
   },
   {
-    q: 'How does Two-Layer Teaching Glass work over code without breaking it?',
-    a: 'Every file in StudyTogether runs on two clean layers: Layer 1 is the interactive, runnable file (22+ programming languages, CSV/XLSX tables, DOCX, Markdown, PDFs, or Images), and Layer 2 is a Retina visual teaching canvas locked to the exact lines of code. Teachers and editors can draw arrows, highlight loops, and place labels over code without ever inserting a single character into the source file.',
+    q: 'If I zoom in, scroll, edit, or draw on a file, does everyone see it live?',
+    a: 'Yes! On any file (PDF, 22+ language code, CSV/XLSX, DOCX, Image, or Whiteboard), drawing, editing, running code, zooming, scrolling, and flipping pages reflect smoothly at 120–240Hz to everyone in Follow Live mode. Creators can also choose "At a Time" (Concurrent) or "One After Another" (Turn-Taking) per file.',
   },
   {
-    q: 'What is the difference between "At a Time" and "One After Another" collaboration?',
-    a: 'The creator sets the mode per file. In "At a Time" (Concurrent) mode, everyone with edit access works together simultaneously with zero forced scroll hijacking. In "One After Another" (Turn-Taking) mode, one member holds the turn and drives scroll, zoom, and PDF page navigation for that file until they click Stop Turn. In any mode, Private Draft lets you work silently and press Ctrl+S when ready to Push Live or discard.',
+    q: 'Are Private Local Files and Private Voice Whispers truly private?',
+    a: '100%. Private Local Files and Private Notes stay strictly in your own browser IndexedDB — never uploaded or visible to anyone else. Selective Voice whispers are gated at the WebRTC sender level (0 packets sent to excluded peers) and excluded from class replay audio.',
   },
   {
-    q: 'Are private voice whispers and Private Local Files truly private?',
-    a: 'Yes. In the Selective Studio Voice Room, audio tracks are gated at the WebRTC sender level (0 packets sent to excluded peers), and class audio recording captures only public "Everyone" speech. Private Local Files and Private Notes are stored 100% in your own browser IndexedDB — never uploaded to the server or visible to anyone else.',
+    q: 'How does the built-in Video Explainer & Offline Step-by-Step Replay work?',
+    a: 'On the homepage you can watch the interactive walkthrough right away. Inside any live room, every stroke, code edit, run output, PDF page turn, comment, bookmark, and public class audio clip is automatically recorded into a Step-by-Step Replay you can watch online or download as an offline HTML file forever.',
   },
   {
-    q: 'What is inside the 2-Folder Download Study Pack?',
-    a: 'Your native ZIP contains two clean folders: "1. Clean Originals/" (untouched uploaded files for fresh exam practice) and "2. With Class Work & Notes/" (Whiteboard PNG, vector-annotated PDFs, annotated images, runnable final code + visual drawing snapshots, Saved Moment Bookmarks, Threaded Class Comments PDF, Private Notes placed right under each linked file, and an optional standalone offline Step-by-Step-Replay.html with synced class audio).',
-  },
-  {
-    q: 'What happens if my internet drops mid-class, and what are the room limits?',
-    a: 'Your personal notes, private files, and queued questions stay safely stored on your device and sync automatically when you reconnect. Rooms support up to 3 active PDFs (20 MB each), 5 active images (5 MB each), 10 code/document files (25 MB each), 1 video (50 MB), up to 4 live grid panels, and 72-hour export retention.',
+    q: 'What are the room limits and offline recovery guarantees?',
+    a: 'Rooms support up to 3 active PDFs (20 MB each), 5 active images (5 MB each), 10 code/document files (25 MB each), 1 video (50 MB), up to 4 live grid panels, and 72-hour export retention. If your internet drops mid-class, your notes, private files, and queued questions stay safe on-device and sync on reconnect.',
   },
 ];
 
 export default function HomePage() {
   const navigate = useNavigate();
   const { promptInstall } = usePwaInstall();
-  const [showcaseTab, setShowcaseTab] = useState<ShowcaseTab>('code');
-  const [showGlassLayer, setShowGlassLayer] = useState(true);
-  const [demoCollabMode, setDemoCollabMode] = useState<'concurrent' | 'turn'>('concurrent');
-  const [demoReplaySpeed, setDemoReplaySpeed] = useState<number>(1.5);
+  const [hasRealVideo, setHasRealVideo] = useState(true);
+  const [chapterIdx, setChapterIdx] = useState(0);
+  const [isPlayingTour, setIsPlayingTour] = useState(false);
+  const [chapterProgress, setChapterProgress] = useState(0);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [installNotice, setInstallNotice] = useState<string | null>(null);
+
+  // Smooth auto-advancing interactive walkthrough player (when real explainer.mp4 isn't provided)
+  useEffect(() => {
+    if (!isPlayingTour || hasRealVideo) return;
+    const stepMs = 80;
+    const chapterDurationMs = 5500;
+    const timer = window.setInterval(() => {
+      setChapterProgress((prev) => {
+        const next = prev + (stepMs / chapterDurationMs) * 100;
+        if (next >= 100) {
+          setChapterIdx((idx) => {
+            if (idx + 1 >= VIDEO_CHAPTERS.length) {
+              setIsPlayingTour(false);
+              return idx;
+            }
+            return idx + 1;
+          });
+          return 0;
+        }
+        return next;
+      });
+    }, stepMs);
+    return () => window.clearInterval(timer);
+  }, [isPlayingTour, hasRealVideo]);
 
   const handleDownloadClick = async () => {
     const res = await promptInstall();
@@ -169,14 +310,14 @@ export default function HomePage() {
     }
   };
 
+  const activeChapter = VIDEO_CHAPTERS[chapterIdx];
+
   const renderCell = (val: string, highlight = false) => {
     if (val === 'Yes') {
       return (
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-            highlight
-              ? 'bg-emerald-600 text-white'
-              : 'bg-emerald-50 text-emerald-700'
+            highlight ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700'
           }`}
         >
           <Check className="h-3 w-3" /> Yes
@@ -199,32 +340,27 @@ export default function HomePage() {
 
   return (
     <div className="min-h-[100dvh] bg-[#F8F7F4] text-[#18181B] safe-bottom tv-safe-frame">
-      {/* 1. Crisp Sticky SaaS Header */}
+      {/* 1. Sticky SaaS Navbar */}
       <header className="sticky top-0 z-30 border-b border-[#E2DFD7]/90 bg-[#F8F7F4]/90 backdrop-blur-md safe-top safe-x">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:h-16 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
           <Link to="/" className="flex shrink-0 items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#18181B] text-xs font-bold text-[#F8F7F4] shadow-xs">
               ST
             </span>
-            <div className="flex items-center gap-2">
-              <span className="font-display text-base font-bold tracking-tight sm:text-lg">
-                StudyTogether
-              </span>
-              <span className="hidden rounded-full border border-blue-200 bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-semibold text-[#2563EB] md:inline-block">
-                Studio
-              </span>
-            </div>
+            <span className="font-display text-base font-bold tracking-tight sm:text-lg">
+              StudyTogether
+            </span>
           </Link>
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-[#52525B] lg:flex">
-            <a href="#showcase" className="transition hover:text-[#18181B]">
-              Showcase
+            <a href="#video-tour" className="transition hover:text-[#18181B]">
+              Watch Tour
+            </a>
+            <a href="#features" className="transition hover:text-[#18181B]">
+              Features
             </a>
             <a href="#languages" className="transition hover:text-[#18181B]">
               22+ Languages
-            </a>
-            <a href="#capabilities" className="transition hover:text-[#18181B]">
-              Capabilities
             </a>
             <a href="#compare" className="transition hover:text-[#18181B]">
               Compare
@@ -258,65 +394,73 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* 2. Flagship SaaS Hero */}
+      {/* 2. Flagship Visual Hero */}
       <section className="relative overflow-hidden">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-[420px] opacity-60"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[440px] opacity-65"
           style={{
             background:
-              'radial-gradient(60% 60% at 50% 0%, rgba(37,99,235,0.10) 0%, rgba(21,128,61,0.05) 45%, rgba(248,247,244,0) 100%)',
+              'radial-gradient(60% 60% at 50% 0%, rgba(37,99,235,0.11) 0%, rgba(21,128,61,0.06) 45%, rgba(248,247,244,0) 100%)',
           }}
         />
-        <div className="relative mx-auto max-w-6xl px-4 pb-12 pt-10 sm:px-6 sm:pt-14 xl:pt-18 3xl:max-w-7xl 4xl:max-w-[1680px]">
+        <div className="relative mx-auto max-w-6xl px-4 pb-12 pt-10 sm:px-6 sm:pt-14 3xl:max-w-7xl 4xl:max-w-[1680px]">
           <div className="mx-auto max-w-4xl text-center">
             <div className="inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-[#E2DFD7] bg-white/95 px-3.5 py-1.5 text-xs font-medium text-[#52525B] shadow-2xs">
               <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
-                120–240Hz Engine
+                120–240Hz Live Sync
               </span>
               <span className="text-[#D4D0C5]">·</span>
               <span>22+ Runnable Languages</span>
               <span className="hidden text-[#D4D0C5] sm:inline">·</span>
-              <span className="hidden sm:inline">100% Free · Zero Student Signup</span>
+              <span className="hidden sm:inline">Zero Student Signup · 100% Free</span>
             </div>
 
-            <h1 className="font-display mt-6 text-3xl font-bold tracking-tight text-[#18181B] sm:text-5xl lg:text-6xl">
-              Teach, code, draw, and speak together —{' '}
+            <h1 className="font-display mt-5 text-3xl font-bold tracking-tight text-[#18181B] sm:text-5xl lg:text-6xl">
+              Every file. Every edit. Every voice.{' '}
               <span className="bg-gradient-to-r from-[#2563EB] to-[#059669] bg-clip-text text-transparent">
-                then own the entire class offline.
+                Live together, yours offline forever.
               </span>
             </h1>
 
-            <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-[#52525B] sm:text-lg">
-              One ultra-smooth collaborative classroom replacing Meet, Miro, Replit, and messy PDFs.
-              Draw over live runnable code with <strong>Two-Layer Teaching Glass</strong>, whisper
-              selectively in <strong>Studio Voice</strong>, and export a{' '}
-              <strong>2-Folder Study Pack + Step-by-Step Replay</strong> forever.
+            <p className="mx-auto mt-4 max-w-2xl text-base leading-relaxed text-[#52525B] sm:text-lg">
+              Upload multiple PDFs, code files, spreadsheets, images, and videos into one classroom.
+              Zoom in, scroll, draw, edit, and run code concurrently — then keep the entire class as
+              a <strong>2-Folder Study Pack + Offline Step-by-Step Replay</strong>.
             </p>
 
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
               <Link
                 to="/hub"
                 className="inline-flex items-center gap-2 rounded-xl bg-[#2563EB] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#1D4ED8]"
               >
-                Launch Free Classroom
+                Create Free Classroom
                 <ArrowRight className="h-4 w-4" />
               </Link>
-              <Link
-                to="/demo"
+              <a
+                href="#video-tour"
+                onClick={() => {
+                  if (!hasRealVideo) setIsPlayingTour(true);
+                }}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#18181B] px-5 py-3 text-sm font-semibold text-white transition hover:bg-zinc-800"
               >
                 <Play className="h-4 w-4" />
-                Try Interactive Demo
+                Watch 45s Video Tour
+              </a>
+              <Link
+                to="/demo"
+                className="inline-flex items-center gap-2 rounded-xl border border-[#E2DFD7] bg-white px-5 py-3 text-sm font-semibold text-[#18181B] transition hover:bg-[#F1EFEA]"
+              >
+                Try Live Demo
               </Link>
               <button
                 type="button"
                 onClick={handleDownloadClick}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#E2DFD7] bg-white px-5 py-3 text-sm font-semibold text-[#18181B] transition hover:bg-[#F1EFEA]"
+                className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#E2DFD7] bg-white px-4 py-3 text-sm font-semibold text-[#18181B] transition hover:bg-[#F1EFEA]"
               >
                 <Download className="h-4 w-4" />
-                Install App (PWA)
+                Install App
               </button>
             </div>
 
@@ -327,20 +471,30 @@ export default function HomePage() {
             )}
           </div>
 
-          {/* Live Engineering Metrics Strip */}
-          <div className="mx-auto mt-10 grid max-w-4xl grid-cols-2 gap-3 sm:grid-cols-4">
+          {/* Flagship Hero Visual Reference Image */}
+          <div className="mx-auto mt-10 max-w-5xl overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white p-2 shadow-xl sm:p-3">
+            <img
+              src="/showcase/hero-studio-overview.jpg"
+              alt="StudyTogether live classroom studio showing Python code with Two-Layer Teaching Glass, live PDF annotations, Selective Voice, and 120Hz sync"
+              fetchPriority="high"
+              className="aspect-video w-full rounded-xl object-cover"
+            />
+          </div>
+
+          {/* Quick 4-Card Trust & Speed Strip */}
+          <div className="mx-auto mt-8 grid max-w-5xl grid-cols-2 gap-3 sm:grid-cols-4">
             {[
-              { value: '120–240Hz', label: 'Smooth Ink, Laser & Scroll Bus', icon: Gauge },
-              { value: '22+ Langs', label: 'In-Browser & Sandboxed Runners', icon: Code2 },
-              { value: '2-Layer', label: 'Non-Destructive Code + Ink Glass', icon: Layers },
-              { value: '320px → 4K', label: 'iPhone SE to Classroom Smart TV', icon: Monitor },
+              { value: '120–240Hz', label: 'Live Zoom, Scroll, Ink & Laser', icon: Gauge },
+              { value: '22+ Langs', label: 'Editable & Runnable Code Studio', icon: Code2 },
+              { value: '2-Layer', label: 'Draw Over Code Without Editing It', icon: Layers },
+              { value: '320px → 4K', label: 'iPhone SE to 4K Classroom TV', icon: Monitor },
             ].map((stat) => (
               <div
                 key={stat.label}
-                className="rounded-xl border border-[#E2DFD7] bg-white/95 p-3.5 text-left shadow-2xs"
+                className="rounded-xl border border-[#E2DFD7] bg-white p-3.5 shadow-2xs"
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-display text-lg font-bold tracking-tight text-[#18181B] sm:text-xl">
+                  <span className="font-display text-lg font-bold text-[#18181B] sm:text-xl">
                     {stat.value}
                   </span>
                   <stat.icon className="h-4 w-4 text-[#2563EB]" />
@@ -349,558 +503,279 @@ export default function HomePage() {
               </div>
             ))}
           </div>
+        </div>
+      </section>
 
-          {/* 3. Interactive 5-Tab Live Product Studio Showcase */}
-          <div
-            id="showcase"
-            className="mt-12 overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white shadow-lg"
-          >
-            {/* Studio Window Chrome + 5 Feature Tabs */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2DFD7] bg-[#F8F7F4] px-4 py-3 sm:px-6">
-              <div className="flex items-center gap-2.5">
-                <div className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-red-400" />
-                  <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                </div>
-                <span className="font-display text-xs font-bold text-[#18181B] sm:text-sm">
-                  Algorithms &amp; Systems — Live Studio
-                </span>
-                <span className="hidden items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-[#15803D] sm:inline-flex">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                  Live · 120Hz
-                </span>
-              </div>
-
-              <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[#E2DFD7] bg-white p-1 text-xs font-semibold">
-                {(
-                  [
-                    { id: 'code', label: 'Code + 2-Layer Glass', icon: Code2 },
-                    { id: 'voice', label: 'Selective Voice', icon: Headphones },
-                    { id: 'grid', label: '4-Grid & Modes', icon: LayoutGrid },
-                    { id: 'replay', label: 'Step Replay', icon: Play },
-                    { id: 'pack', label: 'Download Pack', icon: FolderArchive },
-                  ] as const
-                ).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setShowcaseTab(t.id)}
-                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition ${
-                      showcaseTab === t.id
-                        ? 'bg-[#18181B] text-white shadow-xs'
-                        : 'text-[#52525B] hover:bg-[#F1EFEA] hover:text-[#18181B]'
-                    }`}
-                  >
-                    <t.icon className="h-3.5 w-3.5" />
-                    <span>{t.label}</span>
-                  </button>
-                ))}
-              </div>
+      {/* 3. Built-In Homepage Video Explainer Section */}
+      <section id="video-tour" className="border-t border-[#E2DFD7] bg-white py-14 sm:py-16">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 4xl:max-w-6xl">
+          <div className="mb-7 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EFF6FF] px-3 py-1 text-xs font-bold text-[#2563EB]">
+                <Video className="h-3.5 w-3.5" />
+                Product Walkthrough Video
+              </span>
+              <h2 className="font-display mt-2 text-2xl font-bold tracking-tight sm:text-3xl">
+                See how StudyTogether works in 45 seconds
+              </h2>
+              <p className="mt-1 text-sm text-[#52525B]">
+                Watch every core workflow — from multi-file concurrent editing and live zoom/scroll
+                reflection to Selective Voice and Offline Replay.
+              </p>
             </div>
+            {!hasRealVideo && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isPlayingTour && chapterIdx === VIDEO_CHAPTERS.length - 1 && chapterProgress >= 95) {
+                    setChapterIdx(0);
+                    setChapterProgress(0);
+                  }
+                  setIsPlayingTour((p) => !p);
+                }}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-2 self-start rounded-xl bg-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-[#1D4ED8] sm:self-auto"
+              >
+                {isPlayingTour ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                {isPlayingTour ? 'Pause Walkthrough' : 'Play Walkthrough'}
+              </button>
+            )}
+          </div>
 
-            {/* Interactive Tab Panels */}
-            <div className="p-4 sm:p-6">
-              {showcaseTab === 'code' && (
-                <div className="grid gap-5 lg:grid-cols-3">
-                  <div className="overflow-hidden rounded-xl border border-[#E2DFD7] bg-[#141417] text-zinc-100 lg:col-span-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#1B1B20] px-3.5 py-2 text-xs">
-                      <div className="flex items-center gap-2">
-                        <FileCode2 className="h-3.5 w-3.5 text-blue-400" />
-                        <span className="font-mono-code font-semibold">dijkstra.py</span>
-                        <span className="rounded bg-emerald-600/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                          Python · In-Browser
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowGlassLayer((v) => !v)}
-                          className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition ${
-                            showGlassLayer
-                              ? 'border-blue-500 bg-blue-600 text-white'
-                              : 'border-zinc-700 bg-zinc-900 text-zinc-300'
-                          }`}
-                        >
-                          {showGlassLayer ? (
-                            <Eye className="h-3 w-3" />
-                          ) : (
-                            <EyeOff className="h-3 w-3" />
-                          )}
-                          Layer 2 Glass: {showGlassLayer ? 'ON' : 'OFF'}
-                        </button>
-                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white">
-                          <Play className="h-3 w-3" /> Run
-                        </span>
-                      </div>
-                    </div>
+          <div className="overflow-hidden rounded-2xl border border-[#E2DFD7] bg-[#141417] shadow-xl">
+            {/* Native MP4/WebM Explainer Video (automatically activates if /showcase/explainer.mp4 is present; seamlessly falls back to interactive studio walkthrough!) */}
+            {hasRealVideo ? (
+              <video
+                controls
+                playsInline
+                preload="metadata"
+                poster="/showcase/hero-studio-overview.jpg"
+                onError={() => setHasRealVideo(false)}
+                className="aspect-video w-full bg-black object-contain"
+              >
+                <source src="/showcase/explainer.mp4" type="video/mp4" />
+                <source src="/showcase/explainer.webm" type="video/webm" />
+              </video>
+            ) : (
+              <div>
+                {/* Interactive Playable Walkthrough Frame */}
+                <div className="relative aspect-video w-full overflow-hidden bg-[#141417]">
+                  <img
+                    src={activeChapter.image}
+                    alt={activeChapter.title}
+                    className="h-full w-full object-contain transition-opacity duration-300"
+                  />
 
-                    {/* Active Line Presence Bar */}
-                    <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 bg-[#18181D] px-3.5 py-1.5 text-[10px]">
-                      <span className="uppercase tracking-wider text-zinc-400">Active Lines:</span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#2563EB] px-2 py-0.5 font-semibold text-white">
-                        Mukesh (Creator) · L4
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 font-semibold text-white">
-                        Ajay (Editor) · L8
-                      </span>
-                    </div>
-
-                    {/* Two-Layer Code + Visual Glass Stage */}
-                    <div className="relative p-4 font-mono-code text-xs leading-6">
-                      {[
-                        ['1', 'import heapq'],
-                        ['2', 'def shortest_path(graph, start):'],
-                        ['3', '    dist = {start: 0}'],
-                        ['4', '    pq = [(0, start)]  # Min-heap priority queue'],
-                        ['5', '    while pq:'],
-                        ['6', '        cost, node = heapq.heappop(pq)'],
-                        ['7', '        for nxt, w in graph[node]:'],
-                        ['8', '            if cost + w < dist.get(nxt, 1e9):'],
-                        ['9', '                dist[nxt] = cost + w'],
-                      ].map(([num, line]) => (
-                        <div
-                          key={num}
-                          className={`flex gap-3 rounded px-1 ${
-                            num === '4'
-                              ? 'bg-blue-500/15'
-                              : num === '8'
-                              ? 'bg-emerald-500/15'
-                              : ''
-                          }`}
-                        >
-                          <span className="w-4 select-none text-right text-zinc-500">{num}</span>
-                          <span className="overflow-x-auto whitespace-pre text-zinc-200">{line}</span>
-                        </div>
-                      ))}
-
-                      {/* Interactive Layer 2 Non-Destructive Ink Overlay */}
-                      {showGlassLayer && (
-                        <svg
-                          viewBox="0 0 600 220"
-                          className="pointer-events-none absolute inset-0 h-full w-full"
-                          aria-hidden="true"
-                        >
-                          <rect
-                            x="36"
-                            y="76"
-                            width="255"
-                            height="26"
-                            rx="6"
-                            fill="rgba(37,99,235,0.16)"
-                            stroke="#60A5FA"
-                            strokeWidth="2"
-                            strokeDasharray="6 4"
-                          />
-                          <path
-                            d="M 410 46 Q 365 62 300 86"
-                            fill="none"
-                            stroke="#F59E0B"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                          />
-                          <path
-                            d="M 300 86 L 311 78 M 300 86 L 310 92"
-                            fill="none"
-                            stroke="#F59E0B"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                          />
-                          <rect
-                            x="412"
-                            y="26"
-                            width="174"
-                            height="32"
-                            rx="8"
-                            fill="#F59E0B"
-                          />
-                          <text
-                            x="499"
-                            y="46"
-                            textAnchor="middle"
-                            fill="#18181B"
-                            fontSize="11"
-                            fontWeight="700"
-                            fontFamily="Inter, system-ui, sans-serif"
-                          >
-                            O((V+E) log V) — Never edits code!
-                          </text>
-                        </svg>
-                      )}
-                    </div>
-
-                    {/* Synced Program Output */}
-                    <div className="border-t border-emerald-900/60 bg-emerald-950/35 px-4 py-2.5 font-mono-code text-[11px] text-emerald-200">
-                      <div className="mb-1 flex items-center gap-1.5 font-sans text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                        <Terminal className="h-3 w-3" /> Synced Output · Pyodide WASM · 14ms
-                      </div>
-                      {'{"A": 0, "B": 2, "C": 5, "D": 6}'}
-                    </div>
-                  </div>
-
-                  {/* Right Explanation Card */}
-                  <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-4">
-                    <div className="space-y-3">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#2563EB]">
-                        <Sparkles className="h-3 w-3" /> Patent-Worthy Teaching UX
-                      </span>
-                      <h3 className="font-display text-lg font-bold">
-                        Two-Layer Teaching Glass over 22+ Languages
-                      </h3>
-                      <p className="text-xs leading-relaxed text-[#52525B]">
-                        Toggle <strong>Layer 2 Glass</strong> above. Teachers circle base cases,
-                        draw recursion trees, and label Big-O complexity right on top of live
-                        Python, C++, Java, Rust, or SQL — while Layer 1 stays 100% clean, runnable
-                        code.
-                      </p>
-                      <div className="space-y-2 pt-1 text-xs">
-                        <div className="flex items-start gap-2 rounded-lg border border-[#E2DFD7] bg-white p-2.5">
-                          <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600" />
-                          <div>
-                            <strong className="block text-[#18181B]">Private Draft (`Ctrl+S`)</strong>
-                            <span className="text-[11px] text-[#52525B]">
-                              Edit code or sketch privately without distracting the class. Press{' '}
-                              <kbd className="rounded border px-1 font-mono-code text-[10px]">
-                                Ctrl+S
-                              </kbd>{' '}
-                              when ready to Push Live.
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex items-start gap-2 rounded-lg border border-[#E2DFD7] bg-white p-2.5">
-                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                          <div>
-                            <strong className="block text-[#18181B]">Per-User Undo &amp; Redo</strong>
-                            <span className="text-[11px] text-[#52525B]">
-                              Your Undo only reverts your own strokes &amp; moves — never erases a
-                              teammate&apos;s work.
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <Link
-                      to="/hub"
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#18181B] px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+                  {/* Center Play Overlay when Paused */}
+                  {!isPlayingTour && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (chapterIdx === VIDEO_CHAPTERS.length - 1 && chapterProgress >= 95) {
+                          setChapterIdx(0);
+                          setChapterProgress(0);
+                        }
+                        setIsPlayingTour(true);
+                      }}
+                      aria-label="Play walkthrough"
+                      className="absolute inset-0 flex cursor-pointer items-center justify-center bg-black/25 transition hover:bg-black/35"
                     >
-                      Open Code Studio <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
+                      <span className="flex h-16 w-16 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-2xl ring-4 ring-white/30 transition hover:scale-105 sm:h-20 sm:w-20">
+                        <Play className="ml-1 h-7 w-7 fill-current sm:h-8 sm:w-8" />
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Clean Subtitle / Narration Bar */}
+                  <div className="pointer-events-none absolute inset-x-3 bottom-3 mx-auto max-w-3xl rounded-xl border border-white/15 bg-[#18181B]/90 px-4 py-2.5 text-white backdrop-blur-md">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-blue-300">
+                      <span>{activeChapter.title}</span>
+                      <span className="font-mono-code text-zinc-400">
+                        Scene {chapterIdx + 1} / {VIDEO_CHAPTERS.length}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-100 sm:text-sm">
+                      {activeChapter.caption}
+                    </p>
                   </div>
                 </div>
-              )}
 
-              {showcaseTab === 'voice' && (
-                <div className="grid gap-5 lg:grid-cols-3">
-                  <div className="space-y-4 rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-4 sm:p-5 lg:col-span-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-600 text-white">
-                          <Headphones className="h-4 w-4" />
-                        </span>
-                        <div>
-                          <p className="font-display text-sm font-bold">
-                            Selective Studio Voice Room
-                          </p>
-                          <p className="text-[11px] text-[#52525B]">
-                            Opus 48kHz · Hardware AEC3 · 0-Packet Privacy Gating
-                          </p>
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white">
-                        <Mic className="h-3.5 w-3.5 animate-pulse" /> Hold SPACE to Talk
-                      </span>
-                    </div>
-
-                    <div className="grid gap-3 sm:grid-cols-3">
-                      {[
-                        {
-                          role: 'Creator',
-                          targets: ['Everyone', 'Editors Only', 'Select People'],
-                          accent: 'border-blue-200 bg-[#EFF6FF]/60',
-                        },
-                        {
-                          role: 'Editors',
-                          targets: ['Everyone', 'Creator Only', 'Select People'],
-                          accent: 'border-emerald-200 bg-emerald-50/60',
-                        },
-                        {
-                          role: 'Students',
-                          targets: ['Creator & Editors', 'Select People', 'Everyone (if enabled)'],
-                          accent: 'border-amber-200 bg-amber-50/60',
-                        },
-                      ].map((card) => (
-                        <div
-                          key={card.role}
-                          className={`rounded-xl border p-3 text-xs ${card.accent}`}
-                        >
-                          <p className="font-bold text-[#18181B]">{card.role} can speak to:</p>
-                          <ul className="mt-2 space-y-1 text-[11px] text-[#52525B]">
-                            {card.targets.map((t) => (
-                              <li key={t} className="flex items-center gap-1.5">
-                                <Check className="h-3 w-3 text-emerald-600" />
-                                {t}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300/70 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                      <span className="inline-flex items-center gap-1.5 font-semibold">
-                        <Lock className="h-3.5 w-3.5 text-amber-700" />
-                        Private Whisper Active: Talking to Mukesh &amp; Priya only
-                      </span>
-                      <span className="rounded bg-white/80 px-2 py-0.5 text-[10px] font-semibold">
-                        Excluded from Class Replay Audio
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col justify-between gap-3 rounded-xl border border-[#E2DFD7] bg-white p-4">
-                    <div className="space-y-2.5 text-xs">
-                      <h3 className="font-display text-base font-bold">
-                        Audio Engineered for Real Classrooms
-                      </h3>
-                      <p className="leading-relaxed text-[#52525B]">
-                        In Google Meet, asking one clarifying question interrupts 40 people. In
-                        StudyTogether, students whisper directly to the Creator or a study partner
-                        while the teacher&apos;s voice automatically ducks background voices by
-                        −12 dB.
-                      </p>
-                      <ul className="space-y-1.5 pt-1 text-[11px] text-[#52525B]">
-                        <li className="flex items-center gap-2">
-                          <Volume2 className="h-3.5 w-3.5 text-[#2563EB]" />
-                          Teacher Priority Ducking (−12 dB auto-focus)
-                        </li>
-                        <li className="flex items-center gap-2">
-                          <Radio className="h-3.5 w-3.5 text-emerald-600" />
-                          Public-only class audio auto-synced to Replay
-                        </li>
-                        <li className="flex items-center gap-2">
-                          <ShieldCheck className="h-3.5 w-3.5 text-violet-600" />
-                          Zero-packet track gating (not just UI mute)
-                        </li>
-                      </ul>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {showcaseTab === 'grid' && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] px-3.5 py-2.5 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#18181B]">Per-File Collaboration:</span>
-                      <button
-                        type="button"
-                        onClick={() => setDemoCollabMode('concurrent')}
-                        className={`cursor-pointer rounded-lg px-2.5 py-1 font-semibold transition ${
-                          demoCollabMode === 'concurrent'
-                            ? 'bg-[#2563EB] text-white'
-                            : 'border border-[#E2DFD7] bg-white text-[#52525B]'
-                        }`}
-                      >
-                        At a Time (Concurrent)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDemoCollabMode('turn')}
-                        className={`cursor-pointer rounded-lg px-2.5 py-1 font-semibold transition ${
-                          demoCollabMode === 'turn'
-                            ? 'bg-amber-600 text-white'
-                            : 'border border-[#E2DFD7] bg-white text-[#52525B]'
-                        }`}
-                      >
-                        One After Another (Turn-Taking)
-                      </button>
-                    </div>
-                    <span className="text-[11px] text-[#52525B]">
-                      {demoCollabMode === 'concurrent'
-                        ? 'Everyone edits together — scroll sync paused so nobody gets yanked.'
-                        : 'Active turn holder drives live scroll, zoom & PDF pages on this file.'}
-                    </span>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="rounded-xl border-2 border-emerald-500 bg-emerald-50/30 p-3.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                          GRID 1 · LIVE
-                        </span>
-                        <span className="font-mono-code text-[10px] text-emerald-700">p. 18/42</span>
-                      </div>
-                      <p className="mt-2 font-semibold text-[#18181B]">OS_Scheduling.pdf</p>
-                      <p className="mt-1 text-[11px] text-[#52525B]">
-                        Shared Live Board — followers see smooth 120Hz scroll, zoom &amp; ink.
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-3.5 text-xs">
-                      <span className="rounded-full border border-[#E2DFD7] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#52525B]">
-                        GRID 2
-                      </span>
-                      <p className="mt-2 font-semibold text-[#18181B]">Shared Whiteboard</p>
-                      <p className="mt-1 text-[11px] text-[#52525B]">
-                        Blank, Dot, Grid, Ruled, or Cornell paper with per-panel zoom.
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-3.5 text-xs">
-                      <span className="rounded-full border border-[#E2DFD7] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#52525B]">
-                        GRID 3
-                      </span>
-                      <p className="mt-2 font-semibold text-[#18181B]">lab_results.csv</p>
-                      <p className="mt-1 text-[11px] text-[#52525B]">
-                        Editable spreadsheet table + Layer 2 teaching ink overlay.
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-3.5 text-xs">
-                      <span className="rounded-full border border-[#E2DFD7] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#52525B]">
-                        GRID 4
-                      </span>
-                      <p className="mt-2 font-semibold text-[#18181B]">solution.cpp</p>
-                      <p className="mt-1 text-[11px] text-[#52525B]">
-                        Live C++ compiler with shared stdin &amp; individual scrollbars.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {showcaseTab === 'replay' && (
-                <div className="space-y-4 rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-4 sm:p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#2563EB]">
-                        Online &amp; 100% Offline Forever
-                      </span>
-                      <h3 className="font-display text-base font-bold text-[#18181B]">
-                        Khan-Academy-Style Step-by-Step Session Replay
-                      </h3>
-                    </div>
-                    <div className="flex items-center gap-1 rounded-lg border border-[#E2DFD7] bg-white p-0.5 text-xs">
-                      {[0.5, 1, 1.5, 2, 4].map((spd) => (
+                {/* Progress Bar + Transport + Clickable Chapters */}
+                <div className="space-y-3 border-t border-zinc-800 bg-[#1B1B20] px-4 py-3 text-xs text-zinc-200">
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {VIDEO_CHAPTERS.map((ch, idx) => {
+                      const fill =
+                        idx < chapterIdx ? 100 : idx === chapterIdx ? chapterProgress : 0;
+                      return (
                         <button
-                          key={spd}
+                          key={ch.id}
                           type="button"
-                          onClick={() => setDemoReplaySpeed(spd)}
-                          className={`cursor-pointer rounded-md px-2 py-1 font-semibold ${
-                            demoReplaySpeed === spd
+                          onClick={() => {
+                            setChapterIdx(idx);
+                            setChapterProgress(0);
+                            setIsPlayingTour(true);
+                          }}
+                          title={ch.title}
+                          className="h-1.5 cursor-pointer overflow-hidden rounded-full bg-zinc-700"
+                        >
+                          <div
+                            className="h-full bg-gradient-to-r from-[#2563EB] to-emerald-400 transition-all duration-100"
+                            style={{ width: `${fill}%` }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChapterIdx((i) => Math.max(0, i - 1));
+                          setChapterProgress(0);
+                        }}
+                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800"
+                        title="Previous scene"
+                      >
+                        <SkipBack className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsPlayingTour((p) => !p)}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 font-semibold text-white hover:bg-[#1D4ED8]"
+                      >
+                        {isPlayingTour ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                        {isPlayingTour ? 'Pause' : 'Play'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChapterIdx((i) => Math.min(VIDEO_CHAPTERS.length - 1, i + 1));
+                          setChapterProgress(0);
+                        }}
+                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800"
+                        title="Next scene"
+                      >
+                        <SkipForward className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto">
+                      {VIDEO_CHAPTERS.map((ch, idx) => (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => {
+                            setChapterIdx(idx);
+                            setChapterProgress(0);
+                          }}
+                          className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                            idx === chapterIdx
                               ? 'bg-[#2563EB] text-white'
-                              : 'text-[#52525B] hover:bg-[#F1EFEA]'
+                              : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
                           }`}
                         >
-                          {spd}×
+                          {ch.durationLabel} · {ch.title.replace(/^\d+\.\s*/, '')}
                         </button>
                       ))}
                     </div>
                   </div>
-
-                  <div className="flex flex-wrap gap-1.5 text-[11px]">
-                    {[
-                      '1. Whiteboard Intro',
-                      '2. dijkstra.py',
-                      '3. ▶ Run Output (14ms)',
-                      '4. OS_Scheduling.pdf · p.18',
-                      '5. ★ Saved Bookmark',
-                    ].map((ch, idx) => (
-                      <span
-                        key={ch}
-                        className={`rounded-full border px-2.5 py-1 font-semibold ${
-                          idx === 1
-                            ? 'border-[#2563EB] bg-[#2563EB] text-white'
-                            : 'border-[#E2DFD7] bg-white text-[#52525B]'
-                        }`}
-                      >
-                        {ch}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="rounded-xl border border-[#E2DFD7] bg-white p-3.5 text-xs">
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#E2DFD7]">
-                      <div className="h-full w-3/5 rounded-full bg-gradient-to-r from-[#2563EB] to-emerald-500" />
-                    </div>
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#52525B]">
-                      <span className="font-mono-code font-semibold text-[#18181B]">
-                        04:12 / 07:05 · Step 48/79 ({demoReplaySpeed}×)
-                      </span>
-                      <span className="inline-flex items-center gap-2 font-semibold text-emerald-700">
-                        <Volume2 className="h-3.5 w-3.5" /> Synced Class Audio + Idle-Pause Compression
-                      </span>
-                    </div>
-                  </div>
                 </div>
-              )}
-
-              {showcaseTab === 'pack' && (
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-4 text-xs">
-                    <div className="flex items-center gap-2 font-display text-sm font-bold text-[#18181B]">
-                      <FolderArchive className="h-4 w-4 text-[#2563EB]" />
-                      1. Clean Originals/
-                    </div>
-                    <p className="mt-1 text-[11px] text-[#52525B]">
-                      Untouched uploaded files before any drawing or editing — ideal for fresh exam
-                      practice.
-                    </p>
-                    <ul className="mt-3 space-y-1.5 font-mono-code text-[11px] text-[#18181B]">
-                      <li className="rounded bg-white px-2.5 py-1.5">OS_Scheduling.pdf</li>
-                      <li className="rounded bg-white px-2.5 py-1.5">dijkstra.py</li>
-                      <li className="rounded bg-white px-2.5 py-1.5">lab_results.csv</li>
-                    </ul>
-                  </div>
-
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs">
-                    <div className="flex items-center gap-2 font-display text-sm font-bold text-[#18181B]">
-                      <FolderArchive className="h-4 w-4 text-emerald-600" />
-                      2. With Class Work &amp; Notes/
-                    </div>
-                    <p className="mt-1 text-[11px] text-[#52525B]">
-                      Real native PDFs, PNGs, runnable final code, Private Notes right underneath
-                      each file, and Offline Replay.
-                    </p>
-                    <ul className="mt-3 space-y-1.5 font-mono-code text-[11px] text-[#18181B]">
-                      <li className="rounded bg-white px-2.5 py-1.5">Whiteboard.png</li>
-                      <li className="rounded bg-white px-2.5 py-1.5">
-                        OS_Scheduling (annotated).pdf + My Private Notes
-                      </li>
-                      <li className="rounded bg-white px-2.5 py-1.5">
-                        dijkstra (final).py + dijkstra (with-drawings).png
-                      </li>
-                      <li className="rounded bg-white px-2.5 py-1.5">
-                        Class-Comments.pdf + Saved-Bookmarks/
-                      </li>
-                      <li className="rounded border border-blue-200 bg-[#EFF6FF] px-2.5 py-1.5 font-semibold text-[#2563EB]">
-                        Step-by-Step-Replay.html (works offline forever!)
-                      </li>
-                    </ul>
-                  </div>
-                </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       </section>
 
-      {/* 4. 22+ Programming Languages & Universal File Engine */}
+      {/* 4. 7 Alternating Visual Feature Stories (Reference Image for Every Single Core Feature) */}
+      <section
+        id="features"
+        className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-18 3xl:max-w-7xl 4xl:max-w-[1680px]"
+      >
+        <div className="mx-auto max-w-2xl text-center">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2DFD7] bg-white px-3 py-1 text-xs font-bold text-[#2563EB]">
+            <Sparkles className="h-3.5 w-3.5" />
+            Built for Real Understanding
+          </span>
+          <h2 className="font-display mt-3 text-2xl font-bold tracking-tight sm:text-4xl">
+            Every feature, clearly shown — zero guesswork
+          </h2>
+          <p className="mt-2 text-sm text-[#52525B] sm:text-base">
+            See exactly how Creators, Editors, and Students collaborate on every file, speak
+            selectively, and keep everything offline.
+          </p>
+        </div>
+
+        <div className="mt-12 space-y-14 sm:space-y-20">
+          {FEATURE_STORIES.map((story, idx) => {
+            const reverseOnDesktop = idx % 2 === 1;
+            return (
+              <div
+                key={story.title}
+                className="grid items-center gap-7 lg:grid-cols-12 lg:gap-10"
+              >
+                {/* Visual Reference Image */}
+                <div
+                  className={`lg:col-span-7 ${reverseOnDesktop ? 'lg:order-2' : 'lg:order-1'}`}
+                >
+                  <div className="overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white p-2 shadow-md transition hover:shadow-lg">
+                    <img
+                      src={story.image}
+                      alt={story.alt}
+                      loading="lazy"
+                      decoding="async"
+                      className="aspect-video w-full rounded-xl object-cover"
+                    />
+                  </div>
+                </div>
+
+                {/* Clear Plain-English Story */}
+                <div
+                  className={`lg:col-span-5 ${reverseOnDesktop ? 'lg:order-1' : 'lg:order-2'}`}
+                >
+                  <span className="inline-block rounded-full bg-[#EFF6FF] px-3 py-1 text-[11px] font-bold text-[#2563EB]">
+                    {story.badge}
+                  </span>
+                  <h3 className="font-display mt-3 text-xl font-bold tracking-tight text-[#18181B] sm:text-2xl">
+                    {story.title}
+                  </h3>
+                  <p className="mt-2.5 text-sm leading-relaxed text-[#52525B]">{story.desc}</p>
+                  <ul className="mt-4 space-y-2.5 text-xs sm:text-sm">
+                    {story.bullets.map((b) => (
+                      <li key={b} className="flex items-start gap-2.5 text-[#18181B]">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                          <Check className="h-3 w-3" />
+                        </span>
+                        <span className="leading-snug">{b}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 5. 22+ Runnable Programming Languages & Universal File Formats */}
       <section id="languages" className="border-t border-[#E2DFD7] bg-white py-14 sm:py-16">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div className="max-w-2xl">
               <p className="text-xs font-bold uppercase tracking-wider text-[#2563EB]">
-                Universal Code &amp; File Studio
+                Universal Code &amp; File Support
               </p>
               <h2 className="font-display mt-1.5 text-2xl font-bold tracking-tight sm:text-3xl">
-                22 runnable programming languages + every study file you use
+                22+ runnable languages + every study file you already use
               </h2>
-              <p className="mt-2 text-sm leading-relaxed text-[#52525B]">
-                Run Python, JavaScript, SQL, and HTML/CSS live right in the browser, or compile C,
-                C++, Java, Rust, Go, Swift, Haskell, and Zig in sandboxed runners — all with
-                Two-Layer Teaching Glass, shared stdin, and live active-line presence.
+              <p className="mt-2 text-sm text-[#52525B]">
+                Run Python, JavaScript, SQL, and HTML/CSS directly in the browser, or execute C,
+                C++, Java, Go, Rust, Swift, Haskell, and Zig in sandboxed compilers — all with
+                shared stdin, live outputs, and Two-Layer Teaching Glass.
               </p>
             </div>
             <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
-              {['PDF', 'CSV / XLSX', 'DOCX', 'Markdown', 'Mermaid', 'Images + OCR', 'Video'].map(
+              {['PDF', 'CSV / XLSX', 'DOCX', 'Markdown', 'Mermaid', 'Images + OCR', 'Audio', 'Video'].map(
                 (fmt) => (
                   <span
                     key={fmt}
@@ -927,114 +802,57 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* 5. Modern Bento Capabilities Grid */}
-      <section
-        id="capabilities"
-        className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-18 3xl:max-w-7xl 4xl:max-w-[1680px]"
-      >
-        <div className="max-w-2xl">
-          <p className="text-xs font-bold uppercase tracking-wider text-[#2563EB]">
-            Engineered for Speed &amp; Student Freedom
-          </p>
-          <h2 className="font-display mt-1.5 text-2xl font-bold tracking-tight sm:text-3xl">
-            Every detail built for real classrooms and exam-week study groups
-          </h2>
-        </div>
-
-        <div className="mt-9 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 5xl:grid-cols-4">
+      {/* 6. Supporting Classroom Superpowers Strip */}
+      <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
+        <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
+          Plus every extra tool students actually need
+        </h2>
+        <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[
-            {
-              icon: Zap,
-              title: '120–240Hz Zero-Lag Sync Bus',
-              desc: 'Coalesced pointer events, zero-re-render requestAnimationFrame overlays, and broadcast-first Durable Object relays keep ink, lasers, and scrolling buttery smooth.',
-            },
-            {
-              icon: Users,
-              title: 'Concurrent + Turn-Taking Modes',
-              desc: 'Switch any file between "At a Time" (simultaneous co-editing) and "One After Another" (turn holder drives live scroll, zoom & PDF pages).',
-            },
-            {
-              icon: EyeOff,
-              title: 'Private Draft (Ctrl+S → Push Live)',
-              desc: 'Draft solutions silently without distracting others. Press Ctrl+S when finished to Push Live to everyone or discard cleanly.',
-            },
-            {
-              icon: Radio,
-              title: 'Follow Live vs Free View',
-              desc: 'Explore earlier slides, code, or private files freely on your own — then tap Follow Live to snap smoothly back to the presenter.',
-            },
             {
               icon: Monitor,
               title: 'Screen Share + Low-Data Mode',
-              desc: 'Share screen with mixed audio and auto-recording. Students on slow cellular connections can pause video to save ~87% data while ink, audio & code stay live.',
-            },
-            {
-              icon: MessageSquare,
-              title: 'Threaded Comments, @mentions & LaTeX',
-              desc: 'Ask immediately or anonymously with spatial pins, visual reply trees, @mention chimes, file attachments, and KaTeX math ($E = mc^2$).',
-            },
-            {
-              icon: Lock,
-              title: 'Private Local Files & Multi-File Notes',
-              desc: 'Keep personal PDFs, code, and notes in 100% local browser IndexedDB. Attach notes to multiple class files so they land right below each file in your ZIP.',
+              desc: 'Share screen + mixed audio with auto-recording. Students save ~87% mobile data while ink, audio & code stay live.',
             },
             {
               icon: BrainCircuit,
-              title: 'FSRS Flashcards & Snapshot Bookmarks',
-              desc: 'Turn any Q&A or note into an FSRS spaced-repetition flashcard (with Anki CSV export), and save 1-click visual moment bookmarks.',
+              title: 'FSRS Flashcards & Bookmarks',
+              desc: 'Turn any comment or note into an FSRS spaced-repetition card (Anki CSV export) and save 1-click visual moment bookmarks.',
             },
             {
               icon: Timer,
-              title: 'Focus Pomodoro, Noise, Polls & OCR',
-              desc: 'Synced study timers, 0-KB Web Audio Brown/Pink/Rain focus noise, anonymous Concept Check polls, Live Captions (CC), and offline image OCR.',
-            },
-            {
-              icon: PenTool,
-              title: 'Rich Vector Board & Per-User Undo',
-              desc: 'Pen, highlighter, arrows, rectangles, editable text labels, laser pointer, drag-to-move, custom thickness, and 5 paper templates with personal light/dark mode.',
-            },
-            {
-              icon: FileSpreadsheet,
-              title: 'Live Spreadsheets, DOCX & Mermaid',
-              desc: 'Edit CSV/XLSX tables, preview DOCX, render Markdown & Mermaid diagrams live — all with synchronized collaborative edits and Layer 2 ink.',
+              title: 'Focus Pomodoro, Noise & Polls',
+              desc: 'Synced study timers, 0-KB Brown/Pink/Rain Web Audio focus noise, Live Captions (CC) & anonymous Concept Check polls.',
             },
             {
               icon: ScanText,
-              title: '100% Responsive: iPhone SE to 4K TV',
-              desc: 'Thumb-zone mobile drawing dock, edge-safe bottom sheets, @container panels, iOS keyboard-safe drawers, and 10-foot 4K Smart TV scaling.',
+              title: 'Offline OCR, Themes & 4K TV',
+              desc: 'Extract text from images offline, pick personal Light or Dark mode, and study seamlessly from 320px iPhone SE to 4K TV.',
             },
           ].map((item) => (
             <div
               key={item.title}
-              className="group rounded-2xl border border-[#E2DFD7] bg-white p-5 transition hover:border-[#2563EB]/40 hover:shadow-sm"
+              className="rounded-2xl border border-[#E2DFD7] bg-white p-5 shadow-2xs"
             >
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#2563EB] transition group-hover:bg-[#2563EB] group-hover:text-white">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#2563EB]">
                 <item.icon className="h-4 w-4" />
               </span>
-              <h3 className="font-display mt-3.5 text-base font-bold text-[#18181B]">
+              <h3 className="font-display mt-3 text-sm font-bold text-[#18181B] sm:text-base">
                 {item.title}
               </h3>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#52525B] sm:text-sm">
-                {item.desc}
-              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#52525B]">{item.desc}</p>
             </div>
           ))}
         </div>
       </section>
 
-      {/* 6. StudyTogether vs Legacy Tools Comparison Matrix */}
+      {/* 7. Comparison Matrix */}
       <section id="compare" className="border-t border-[#E2DFD7] bg-white py-14 sm:py-16">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
-          <div className="max-w-2xl">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#2563EB]">
-              Why Students &amp; Teachers Switch
-            </p>
-            <h2 className="font-display mt-1.5 text-2xl font-bold tracking-tight sm:text-3xl">
-              One studio instead of five disconnected apps
-            </h2>
-          </div>
-
-          <div className="mt-8 overflow-x-auto rounded-2xl border border-[#E2DFD7]">
+          <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
+            Why students replace 5 apps with StudyTogether
+          </h2>
+          <div className="mt-7 overflow-x-auto rounded-2xl border border-[#E2DFD7]">
             <table className="w-full min-w-[640px] border-collapse text-left text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-[#E2DFD7] bg-[#F8F7F4]">
@@ -1063,89 +881,63 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* 7. 5-Step Classroom Flow */}
-      <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16 3xl:max-w-7xl 4xl:max-w-[1680px]">
+      {/* 8. FAQ Accordion */}
+      <section id="faq" className="mx-auto max-w-4xl px-4 py-14 sm:px-6 sm:py-16">
         <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
-          From zero to live classroom in 10 seconds
+          Frequently asked questions
         </h2>
-        <div className="mt-7 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          {[
-            ['01 · Create', 'Open a room and get a fixed 6-char password + shareable invite card.'],
-            ['02 · Admit', 'Students join with zero signup via Waiting Room or Auto-Admit.'],
-            ['03 · Teach & Code', 'Run 22+ languages, annotate PDFs/CSVs, or split into 4 live grids.'],
-            ['04 · Speak & Discuss', 'Use Selective Voice whispers, threaded @mentions, and live polls.'],
-            ['05 · Own Forever', 'Export your 2-Folder Study Pack ZIP + Offline Step-by-Step Replay.'],
-          ].map(([step, text]) => (
-            <div
-              key={step}
-              className="rounded-xl border border-[#E2DFD7] bg-white p-4 shadow-2xs"
-            >
-              <div className="font-mono-code text-xs font-bold text-[#2563EB]">{step}</div>
-              <p className="mt-2 text-xs leading-relaxed text-[#52525B] sm:text-sm">{text}</p>
-            </div>
-          ))}
+        <div className="mt-7 divide-y divide-[#E2DFD7] rounded-2xl border border-[#E2DFD7] bg-white">
+          {FAQS.map((item, idx) => {
+            const isOpen = openFaq === idx;
+            return (
+              <div key={item.q} className="p-4 sm:p-5">
+                <button
+                  type="button"
+                  onClick={() => setOpenFaq(isOpen ? null : idx)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 text-left"
+                >
+                  <span className="font-display text-sm font-semibold text-[#18181B] sm:text-base">
+                    {item.q}
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-[#52525B] transition-transform ${
+                      isOpen ? 'rotate-180 text-[#2563EB]' : ''
+                    }`}
+                  />
+                </button>
+                {isOpen && (
+                  <p className="mt-2.5 text-xs leading-relaxed text-[#52525B] sm:text-sm">
+                    {item.a}
+                  </p>
+                )}
+              </div>
+            );
+          })}
         </div>
       </section>
 
-      {/* 8. Interactive FAQ Accordion */}
-      <section id="faq" className="border-t border-[#E2DFD7] bg-white py-14 sm:py-16">
-        <div className="mx-auto max-w-4xl px-4 sm:px-6">
-          <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
-            Frequently asked questions
-          </h2>
-          <div className="mt-7 divide-y divide-[#E2DFD7] rounded-2xl border border-[#E2DFD7] bg-[#F8F7F4]/50">
-            {FAQS.map((item, idx) => {
-              const isOpen = openFaq === idx;
-              return (
-                <div key={item.q} className="p-4 sm:p-5">
-                  <button
-                    type="button"
-                    onClick={() => setOpenFaq(isOpen ? null : idx)}
-                    className="flex w-full cursor-pointer items-center justify-between gap-3 text-left"
-                  >
-                    <span className="font-display text-sm font-semibold text-[#18181B] sm:text-base">
-                      {item.q}
-                    </span>
-                    <ChevronDown
-                      className={`h-4 w-4 shrink-0 text-[#52525B] transition-transform ${
-                        isOpen ? 'rotate-180 text-[#2563EB]' : ''
-                      }`}
-                    />
-                  </button>
-                  {isOpen && (
-                    <p className="mt-2.5 text-xs leading-relaxed text-[#52525B] sm:text-sm">
-                      {item.a}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* 9. Final High-Conversion Studio CTA */}
-      <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
+      {/* 9. Final Studio CTA */}
+      <section className="mx-auto max-w-6xl px-4 pb-16 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
         <div className="relative overflow-hidden rounded-3xl bg-[#18181B] px-6 py-10 text-center text-white shadow-xl sm:px-12 sm:py-14">
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 opacity-40"
             style={{
               background:
-                'radial-gradient(55% 70% at 50% 0%, rgba(37,99,235,0.55) 0%, rgba(16,185,129,0.22) 50%, rgba(24,24,27,0) 100%)',
+                'radial-gradient(55% 70% at 50% 0%, rgba(37,99,235,0.55) 0%, rgba(16,185,129,0.25) 50%, rgba(24,24,27,0) 100%)',
             }}
           />
           <div className="relative mx-auto max-w-2xl">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-blue-200">
               <Bookmark className="h-3.5 w-3.5" />
-              Built 100% for Students &amp; Teachers
+              100% Student-First · Free Forever
             </span>
             <h2 className="font-display mt-4 text-2xl font-bold tracking-tight sm:text-4xl">
-              Ready to run your smoothest study session ever?
+              Start your smoothest collaborative class today
             </h2>
             <p className="mt-3 text-sm text-zinc-300 sm:text-base">
-              Start a classroom in seconds — zero student signup, 22+ runnable languages, selective
-              voice, and permanent offline Study Packs.
+              Zero student accounts. Live 120–240Hz zoom, scroll, code &amp; ink reflection.
+              Download everything offline forever.
             </p>
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
               <Link
@@ -1160,7 +952,7 @@ export default function HomePage() {
                 className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 py-3 text-sm font-semibold text-white transition hover:bg-white/20"
               >
                 <FileText className="h-4 w-4" />
-                Explore Demo Room
+                Try Demo Room
               </Link>
             </div>
           </div>

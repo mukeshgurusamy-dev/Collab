@@ -23,6 +23,7 @@ export const documents = sqliteTable('documents', {
   r2Key: text('r2_key'),
   pageCount: integer('page_count').notNull().default(1),
   isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  createdSeq: integer('created_seq').notNull().default(0),
   createdAt: integer('created_at').notNull(),
 });
 
@@ -65,6 +66,7 @@ export const questions = sqliteTable('questions', {
 export const questionReplies = sqliteTable('question_replies', {
   id: text('id').primaryKey(),
   questionId: text('question_id').notNull(),
+  parentReplyId: text('parent_reply_id'),
   seq: integer('seq').notNull(),
   authorId: text('author_id').notNull(),
   authorDisplay: text('author_display').notNull(),
@@ -80,4 +82,38 @@ export const recordingChunks = sqliteTable('recording_chunks', {
   recordedUpToSeq: integer('recorded_up_to_seq').notNull(),
   durationMs: integer('duration_ms').notNull(),
   createdAt: integer('created_at').notNull(),
+});
+
+export const replayEvents = sqliteTable('replay_events', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  seq: integer('seq').notNull(),
+  kind: text('kind').notNull(),
+  docId: text('doc_id').notNull(),
+  page: integer('page').notNull().default(1),
+  actorName: text('actor_name').notNull().default(''),
+  payloadJson: text('payload_json').notNull(),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const voiceAudioClips = sqliteTable('voice_audio_clips', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  r2Key: text('r2_key').notNull(),
+  recordedUpToSeq: integer('recorded_up_to_seq').notNull().default(0),
+  startedAt: integer('started_at').notNull(),
+  durationMs: integer('duration_ms').notNull(),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const captions = sqliteTable('captions', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  seq: integer('seq').notNull(),
+  docId: text('doc_id').notNull(),
+  page: integer('page').notNull(),
+  text: text('text').notNull(),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const questionSupporters = sqliteTable('question_supporters', {
+  questionId: text('question_id').notNull(),
+  participantId: text('participant_id').notNull(),
 });

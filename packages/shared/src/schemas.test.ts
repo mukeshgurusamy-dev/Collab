@@ -3,6 +3,7 @@ import {
   ClientWsMessageSchema,
   CreateRoomSchema,
   JoinRoomRequestSchema,
+  RequestUploadUrlSchema,
   ROOM_LIMITS,
 } from './index.js';
 
@@ -49,10 +50,20 @@ describe('StudyTogether shared schemas', () => {
     expect(ClientWsMessageSchema.safeParse({ type: 'SLOW_DOWN' }).success).toBe(true);
   });
 
-  it('keeps free-tier room limits consistent', () => {
+  it('keeps free-tier room limits consistent and allows up to 10 code/other file slots', () => {
     expect(ROOM_LIMITS.MAX_PDF_SLOTS).toBe(3);
     expect(ROOM_LIMITS.MAX_IMAGE_SLOTS).toBe(5);
+    expect(ROOM_LIMITS.MAX_OTHER_SLOTS).toBe(10);
     expect(ROOM_LIMITS.MAX_PANELS).toBe(4);
     expect(ROOM_LIMITS.PASSCODE_LENGTH).toBe(6);
+    expect(
+      RequestUploadUrlSchema.safeParse({
+        kind: 'other',
+        slotIndex: 10,
+        filename: 'solution.py',
+        contentType: 'text/x-python',
+        sizeBytes: 2048,
+      }).success
+    ).toBe(true);
   });
 });

@@ -96,8 +96,8 @@ export const PanelConfigSchema = z.object({
 export type PanelConfig = z.infer<typeof PanelConfigSchema>;
 
 export const RequestUploadUrlSchema = z.object({
-  kind: z.enum(['pdf', 'image', 'video', 'attachment', 'recording_chunk']),
-  slotIndex: z.number().int().min(1).max(5).optional(),
+  kind: z.enum(['pdf', 'image', 'video', 'other', 'attachment', 'recording_chunk']),
+  slotIndex: z.number().int().min(1).max(ROOM_LIMITS.MAX_OTHER_SLOTS).optional(),
   filename: z.string().trim().min(1).max(180),
   contentType: z.string().min(1).max(120),
   sizeBytes: z.number().int().positive(),
@@ -105,7 +105,7 @@ export const RequestUploadUrlSchema = z.object({
 
 export const RegisterDocumentSchema = z.object({
   kind: z.enum(['pdf', 'image', 'video', 'other']),
-  slotIndex: z.number().int().min(1).max(10),
+  slotIndex: z.number().int().min(1).max(ROOM_LIMITS.MAX_OTHER_SLOTS),
   title: z.string().trim().min(1).max(180),
   r2Key: z.string().min(1).max(300),
   pageCount: z.number().int().min(1).max(2000).default(1),

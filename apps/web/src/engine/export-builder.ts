@@ -950,6 +950,7 @@ export async function buildStudyPackZip(
 
   const origDir = '1. Clean Originals/';
   const workDir = '2. With Class Work & Notes/';
+  const decodedOtherTexts = new Map<string, { text?: string; rows?: string[][] }>();
 
   for (let i = 0; i < docs.length; i++) {
     const doc = docs[i];
@@ -1024,6 +1025,24 @@ export async function buildStudyPackZip(
     // 5) Code / CSV / Text / Other files
     const liveEdit = snapshot.docEdits?.[doc.id];
     let finalTextContent: string | null = null;
+    if (rawBytes && TEXT_EXTENSIONS.has(ext.toLowerCase())) {
+      try {
+        const rawTxt = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes);
+        const isCsvFile = ext.toLowerCase() === 'csv' || ext.toLowerCase() === 'tsv';
+        decodedOtherTexts.set(doc.id, {
+          text: rawTxt.slice(0, 120_000),
+          rows: isCsvFile
+            ? rawTxt
+                .split(/\r?\n/)
+                .filter((l) => l.trim().length > 0)
+                .slice(0, 120)
+                .map((l) => l.split(','))
+            : undefined,
+        });
+      } catch {
+        // ignore decode error
+      }
+    }
 
     if (liveEdit && !liveEdit.isTable && typeof liveEdit.textContent === 'string') {
       finalTextContent = liveEdit.textContent;
@@ -1090,6 +1109,7 @@ export async function buildStudyPackZip(
     const replayDocsMeta: OfflineReplayDocMeta[] = docs.map((d) => {
       const origFilename = cleanFilename(d.r2_key, d.title);
       const { base } = splitNameAndExt(origFilename);
+      const baseDecoded = decodedOtherTexts.get(d.id);
       return {
         id: d.id,
         kind: d.kind,
@@ -1100,6 +1120,8 @@ export async function buildStudyPackZip(
               ? `../${origDir}${origFilename}`
               : `./${base} (annotated).png`
             : undefined,
+        initialText: baseDecoded?.text,
+        initialTableRows: baseDecoded?.rows,
       };
     });
     const replayHtml = buildOfflineReplayHtml(

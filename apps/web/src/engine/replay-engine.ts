@@ -252,6 +252,30 @@ export function compileReplayTimeline(
     });
   }
 
+  // If a file has saved edits/code/CSV in snapshot.docEdits but no recorded timeline events yet,
+  // synthesize a baseline milestone so the user can always view & inspect that file in Replay!
+  if (snapshot.docEdits) {
+    for (const [docId, edit] of Object.entries(snapshot.docEdits)) {
+      if (filterDocId && docId !== filterDocId) continue;
+      const hasEditEvent = raw.some(
+        (r) => r.docId === docId && (r.type === 'doc_edit' || r.type === 'code_run')
+      );
+      if (!hasEditEvent && (edit.textContent || (edit.isTable && edit.tableRows?.length) || edit.runResult)) {
+        const doc = docMap.get(docId);
+        raw.push({
+          id: `synth-edit:${docId}`,
+          type: edit.runResult ? 'code_run' : 'doc_edit',
+          docId,
+          page: 1,
+          seq: Number.MAX_SAFE_INTEGER - 1,
+          rawCreatedAt: doc?.created_at || Date.now(),
+          durationMs: 120,
+          editPayload: edit,
+        });
+      }
+    }
+  }
+
   raw.sort((a, b) => a.rawCreatedAt - b.rawCreatedAt || a.seq - b.seq);
 
   // asciinema-style Idle-Time Compression: clamp long silent pauses so revision feels crisp

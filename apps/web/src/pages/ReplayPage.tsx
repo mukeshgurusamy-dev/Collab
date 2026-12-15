@@ -87,6 +87,36 @@ function ReplayInkOverlay({
   );
 }
 
+function parseCsvQuick(raw: string): string[][] {
+  const rows: string[][] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const cells: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        cells.push(cur);
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur);
+    rows.push(cells);
+    if (rows.length >= 160) break;
+  }
+  return rows;
+}
+
 const SPEEDS = [0.5, 1, 1.5, 2, 4] as const;
 
 export default function ReplayPage() {
@@ -102,6 +132,9 @@ export default function ReplayPage() {
   const [playing, setPlaying] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [baseFileCache, setBaseFileCache] = useState<
+    Record<string, { text?: string; rows?: string[][] }>
+  >({});
 
   useEffect(() => {
     fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' })
@@ -200,8 +233,42 @@ export default function ReplayPage() {
     return snapshot.documents.find((d) => d.id === frame.activeDocId) ?? snapshot.documents[0] ?? null;
   }, [snapshot, frame]);
 
+  // Fetch original text / CSV from R2 when viewing a code/CSV/text file so unedited or pre-edit steps always render!
+  useEffect(() => {
+    if (!activeDoc || activeDoc.kind !== 'other' || !activeDoc.r2_key) return;
+    if (baseFileCache[activeDoc.id]) return;
+    let cancelled = false;
+    const isCsv = /\.(csv|tsv)$/i.test(activeDoc.title);
+    fetch(`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeDoc.r2_key)}`, {
+      credentials: 'include',
+    })
+      .then((res) => (res.ok ? res.text() : ''))
+      .then((txt) => {
+        if (cancelled) return;
+        setBaseFileCache((prev) => ({
+          ...prev,
+          [activeDoc.id]: isCsv ? { text: txt, rows: parseCsvQuick(txt) } : { text: txt },
+        }));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBaseFileCache((prev) => ({ ...prev, [activeDoc.id]: {} }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDoc, roomId, baseFileCache]);
+
+  const displayedCodeText =
+    frame?.codeState?.textContent ?? (activeDoc ? baseFileCache[activeDoc.id]?.text : undefined);
+  const displayedTableRows =
+    (frame?.codeState?.tableRows && frame.codeState.tableRows.length > 0
+      ? frame.codeState.tableRows
+      : undefined) ?? (activeDoc ? baseFileCache[activeDoc.id]?.rows : undefined);
+
   const handleCopyCode = () => {
-    const text = frame?.codeState?.textContent;
+    const text = displayedCodeText;
     if (!text) return;
     void navigator.clipboard?.writeText(text);
     setCopiedCode(true);
@@ -366,7 +433,7 @@ export default function ReplayPage() {
                   }`}
                 >
                   <span className="font-mono font-semibold">{activeDoc.title}</span>
-                  {frame.codeState?.textContent && (
+                  {displayedCodeText && (
                     <button
                       type="button"
                       onClick={handleCopyCode}
@@ -387,7 +454,41 @@ export default function ReplayPage() {
 
                 <div className="min-h-0 flex-1 overflow-auto p-3">
                   <div className="relative mx-auto w-[880px] max-w-full">
-                    {frame.codeState?.textContent ? (
+                    {displayedTableRows && displayedTableRows.length > 0 ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-left text-xs">
+                          <tbody>
+                            {displayedTableRows.slice(0, 120).map((row, ri) => (
+                              <tr key={ri}>
+                                {row.map((cell, ci) =>
+                                  ri === 0 ? (
+                                    <th
+                                      key={ci}
+                                      className={`border px-2.5 py-1.5 font-semibold whitespace-nowrap ${
+                                        isDark
+                                          ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                                          : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#18181B]'
+                                      }`}
+                                    >
+                                      {cell}
+                                    </th>
+                                  ) : (
+                                    <td
+                                      key={ci}
+                                      className={`border px-2.5 py-1 whitespace-nowrap ${
+                                        isDark ? 'border-zinc-800' : 'border-[#E2DFD7]'
+                                      }`}
+                                    >
+                                      {cell}
+                                    </td>
+                                  )
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : displayedCodeText ? (
                       <div className="flex font-mono text-[13px] leading-[22px]">
                         <div
                           className={`select-none border-r pr-2 text-right text-[11px] ${
@@ -397,19 +498,19 @@ export default function ReplayPage() {
                           }`}
                           style={{ width: 44 }}
                         >
-                          {frame.codeState.textContent.split('\n').map((_, idx) => (
+                          {displayedCodeText.split('\n').map((_, idx) => (
                             <div key={idx} className="h-[22px]">
                               {idx + 1}
                             </div>
                           ))}
                         </div>
                         <pre className="min-w-0 flex-1 whitespace-pre pl-3">
-                          {frame.codeState.textContent}
+                          {displayedCodeText}
                         </pre>
                       </div>
                     ) : (
                       <div className="py-12 text-center text-xs opacity-60">
-                        Viewing {activeDoc.title}
+                        Loading {activeDoc.title}...
                       </div>
                     )}
                     <ReplayInkOverlay frame={frame} darkMode={isDark} />

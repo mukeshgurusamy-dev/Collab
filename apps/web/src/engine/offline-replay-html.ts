@@ -14,6 +14,8 @@ export interface OfflineReplayDocMeta {
   kind: string;
   title: string;
   imageSrc?: string; // relative path inside ZIP or data URL
+  initialText?: string;
+  initialTableRows?: string[][];
 }
 
 /**
@@ -89,6 +91,9 @@ export function buildOfflineReplayHtml(
     .code-flex { display:flex; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:13px; line-height:22px; }
     .gutter { width:44px; text-align:right; padding-right:8px; color:var(--muted); border-right:1px solid var(--border); user-select:none; }
     pre.code-body { margin:0; padding-left:12px; white-space:pre; flex:1; }
+    table.csv-tbl { width:100%; border-collapse:collapse; font-size:12px; }
+    table.csv-tbl th, table.csv-tbl td { border:1px solid var(--border); padding:5px 8px; text-align:left; white-space:nowrap; }
+    table.csv-tbl th { background:var(--code); font-weight:700; }
     .output { width:880px; max-width:100%; margin:14px auto 0; padding:10px 12px; border-radius:10px; border:1px solid rgba(16,185,129,0.35); background:rgba(16,185,129,0.08); font-family:ui-monospace,monospace; font-size:12px; }
     .output-lbl { font-family:Inter,sans-serif; font-size:11px; font-weight:700; color:#059669; margin-bottom:4px; }
     .pdf-note { position:absolute; top:10px; left:12px; font-size:11px; color:var(--muted); background:var(--card); border:1px solid var(--border); padding:3px 8px; border-radius:6px; z-index:2; }
@@ -313,7 +318,7 @@ export function buildOfflineReplayHtml(
       chBtns.forEach(function(b, idx){ if (cur >= Number(b.dataset.idx)) activeChIdx = idx; });
       chBtns.forEach(function(b, idx){ b.classList.toggle('active', idx === activeChIdx); });
 
-      var stageKey = doc.kind + ':' + doc.id + ':' + activePage + ':' + (codeState && codeState.textContent ? codeState.textContent.length : 0) + ':' + (codeState && codeState.runResult ? 1 : 0);
+      var stageKey = doc.kind + ':' + doc.id + ':' + activePage + ':' + (codeState && codeState.textContent ? codeState.textContent.length : 0) + ':' + (codeState && codeState.tableRows ? codeState.tableRows.length : 0) + ':' + (codeState && codeState.runResult ? 1 : 0);
       if (stageKey !== lastStageKey) {
         lastStageKey = stageKey;
         if (doc.kind === 'image' && doc.imageSrc) {
@@ -321,14 +326,25 @@ export function buildOfflineReplayHtml(
           var imgEl = stageWrap.querySelector('img');
           if (imgEl) imgEl.onload = function(){ var c = stageWrap.querySelector('canvas.ink'); if (c) drawOps(c, ops, anim); };
         } else if (doc.kind === 'other') {
-          var codeTxt = (codeState && codeState.textContent) || '';
-          var lines = codeTxt ? codeTxt.split('\\n') : [];
-          var gut = lines.map(function(_, idx){ return '<div>' + (idx+1) + '</div>'; }).join('');
+          var rows = (codeState && Array.isArray(codeState.tableRows) && codeState.tableRows.length) ? codeState.tableRows : (Array.isArray(doc.initialTableRows) ? doc.initialTableRows : null);
+          var codeTxt = (codeState && typeof codeState.textContent === 'string') ? codeState.textContent : (typeof doc.initialText === 'string' ? doc.initialText : '');
+          var bodyHtml = '';
+          if (rows) {
+            bodyHtml = '<table class="csv-tbl">' + rows.slice(0, 120).map(function(r, ri){
+              return '<tr>' + r.map(function(c){ return ri===0 ? '<th>'+esc(c)+'</th>' : '<td>'+esc(c)+'</td>'; }).join('') + '</tr>';
+            }).join('') + '</table>';
+          } else if (codeTxt) {
+            var lines = codeTxt.split('\\n');
+            var gut = lines.map(function(_, idx){ return '<div>' + (idx+1) + '</div>'; }).join('');
+            bodyHtml = '<div class="code-flex"><div class="gutter">' + gut + '</div><pre class="code-body">' + esc(codeTxt) + '</pre></div>';
+          } else {
+            bodyHtml = '<div style="padding:36px;text-align:center;color:var(--muted);font-size:12px;">Viewing ' + esc(doc.title) + '</div>';
+          }
           var outHtml = '';
           if (codeState && codeState.runResult) {
             outHtml = '<div class="output"><div class="output-lbl">▶ Output (' + esc(codeState.runResult.runtimeLabel||'Runner') + ' · ' + codeState.runResult.durationMs + 'ms)</div><pre style="margin:0;white-space:pre-wrap;">' + esc((codeState.runResult.stdout||'') + (codeState.runResult.stderr ? '\\n'+codeState.runResult.stderr : '')) + '</pre></div>';
           }
-          stageWrap.innerHTML = '<div class="code-card"><div class="code-hdr"><span>' + esc(doc.title) + '</span>' + (codeTxt ? '<button id="copyCodeBtn" class="btn">Copy Code</button>' : '') + '</div><div class="code-scroll"><div class="code-stage"><div class="code-flex"><div class="gutter">' + gut + '</div><pre class="code-body">' + esc(codeTxt) + '</pre></div><canvas class="ink"></canvas></div>' + outHtml + '</div></div>';
+          stageWrap.innerHTML = '<div class="code-card"><div class="code-hdr"><span>' + esc(doc.title) + '</span>' + (codeTxt ? '<button id="copyCodeBtn" class="btn">Copy Code</button>' : '') + '</div><div class="code-scroll"><div class="code-stage">' + bodyHtml + '<canvas class="ink"></canvas></div>' + outHtml + '</div></div>';
           var cpBtn = document.getElementById('copyCodeBtn');
           if (cpBtn) cpBtn.onclick = function(){ navigator.clipboard && navigator.clipboard.writeText(codeTxt); cpBtn.textContent = 'Copied!'; setTimeout(function(){ cpBtn.textContent = 'Copy Code'; }, 1500); };
         } else {

@@ -158,11 +158,19 @@ export class RoomDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS voice_audio_clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         r2_key TEXT NOT NULL,
+        recorded_up_to_seq INTEGER NOT NULL DEFAULT 0,
         started_at INTEGER NOT NULL,
         duration_ms INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
     `);
+    try {
+      this.sql.exec(
+        'ALTER TABLE voice_audio_clips ADD COLUMN recorded_up_to_seq INTEGER NOT NULL DEFAULT 0'
+      );
+    } catch {
+      // Column already exists
+    }
     const editRows = this.sql
       .exec<{ key: string; value: string }>("SELECT key, value FROM room_meta WHERE key LIKE 'doc_edit:%'")
       .toArray();
@@ -638,12 +646,24 @@ export class RoomDO extends DurableObject<Env> {
       )
       .toArray();
 
+    const audioClips =
+      row.left_seq !== null
+        ? this.sql
+            .exec(
+              'SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips WHERE recorded_up_to_seq <= ? ORDER BY started_at ASC',
+              maxSeq
+            )
+            .toArray()
+        : this.sql
+            .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
+            .toArray();
+
     return {
       roomTitle: this.getMeta('title') ?? 'StudyTogether Session',
       roomStatus: this.getMeta('status') ?? 'active',
       snapshotSeq: maxSeq,
       documents: docs,
-      docEdits: this.docEditsMap,
+      docEdits: this.buildScopedDocEdits(row.left_seq, replayEvents as any),
       operations: ops,
       replayEvents,
       questions: rawQuestions.map((q) => ({
@@ -655,17 +675,59 @@ export class RoomDO extends DurableObject<Env> {
         author_id: r.is_anonymous ? undefined : r.author_id,
       })),
       recordingChunks: chunks,
-      audioClips: this.sql
-        .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
-        .toArray(),
+      audioClips,
       captions,
     };
   }
 
+  private buildScopedDocEdits(
+    leftSeq: number | null,
+    replayEvents: Array<{ kind: string; doc_id: string; payload_json: string; created_at: number }>
+  ): Record<string, Record<string, unknown>> {
+    if (leftSeq === null) {
+      return this.docEditsMap;
+    }
+    const scoped: Record<string, Record<string, unknown>> = {};
+    for (const ev of replayEvents) {
+      if (ev.kind !== 'doc_edit' && ev.kind !== 'code_run') continue;
+      try {
+        const parsed = JSON.parse(ev.payload_json);
+        if (parsed && typeof parsed === 'object') {
+          scoped[ev.doc_id] = {
+            ...(scoped[ev.doc_id] ?? {}),
+            ...parsed,
+            updatedAt: ev.created_at,
+          };
+        }
+      } catch {
+        // ignore malformed replay payload
+      }
+    }
+    return scoped;
+  }
+
+  private flushUnrecordedDocEditsForDeparture(actorName: string) {
+    const now = Date.now();
+    for (const [docId, editPayload] of Object.entries(this.docEditsMap)) {
+      const updatedAt = Number(editPayload?.updatedAt ?? 0);
+      const lastRecorded = this.lastReplayEditAt.get(docId) ?? 0;
+      if (updatedAt > lastRecorded) {
+        this.lastReplayEditAt.set(docId, now);
+        this.recordReplayEvent('doc_edit', docId, 1, actorName, {
+          isTable: Boolean(editPayload.isTable),
+          textContent: typeof editPayload.textContent === 'string' ? editPayload.textContent : undefined,
+          tableRows: Array.isArray(editPayload.tableRows) ? editPayload.tableRows.slice(0, 120) : undefined,
+        });
+      }
+    }
+  }
+
   async registerVoiceAudioClip(params: { r2Key: string; startedAt: number; durationMs: number }) {
+    const seq = this.getCurrentSeq();
     this.sql.exec(
-      'INSERT INTO voice_audio_clips (r2_key, started_at, duration_ms, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT INTO voice_audio_clips (r2_key, recorded_up_to_seq, started_at, duration_ms, created_at) VALUES (?, ?, ?, ?, ?)',
       params.r2Key,
+      seq,
       params.startedAt,
       params.durationMs,
       Date.now()
@@ -740,16 +802,26 @@ export class RoomDO extends DurableObject<Env> {
       )
       .toArray();
 
+    const audioClips =
+      row.left_seq !== null
+        ? this.sql
+            .exec(
+              'SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips WHERE recorded_up_to_seq <= ? ORDER BY started_at ASC',
+              maxSeq
+            )
+            .toArray()
+        : this.sql
+            .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
+            .toArray();
+
     return {
       roomTitle: this.getMeta('title') ?? 'StudyTogether Session',
       snapshotSeq: maxSeq,
       documents: docs,
-      docEdits: this.docEditsMap,
+      docEdits: this.buildScopedDocEdits(row.left_seq, replayEvents as any),
       operations: ops,
       replayEvents,
-      audioClips: this.sql
-        .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
-        .toArray(),
+      audioClips,
       questions: rawQuestions,
     };
   }
@@ -927,6 +999,7 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'REMOVE_PARTICIPANT': {
         if (sender.role !== 'creator') return;
+        this.flushUnrecordedDocEditsForDeparture(attachment.displayName);
         const seq = this.getCurrentSeq();
         const maxChunk =
           this.sql
@@ -1807,6 +1880,7 @@ export class RoomDO extends DurableObject<Env> {
         break;
       }
       case 'LEAVE_EARLY': {
+        this.flushUnrecordedDocEditsForDeparture(attachment.displayName);
         const seq = this.getCurrentSeq();
         const maxChunk =
           this.sql

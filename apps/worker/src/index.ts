@@ -591,6 +591,11 @@ const routes = app
     if (auth.participant.role !== 'creator') {
       return c.json({ error: 'Only the creator can save class audio for replay' }, 403);
     }
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    const statusRow = await stub.getParticipantStatus(auth.participant.sub);
+    if (!statusRow || (statusRow.status !== 'admitted' && statusRow.status !== 'left')) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
     const formData = await c.req.formData();
     const file = formData.get('audio');
     if (!(file instanceof File) || file.size === 0) {
@@ -599,13 +604,37 @@ const routes = app
     if (file.size > ROOM_LIMITS.MAX_VIDEO_BYTES) {
       return c.json({ error: 'Audio clip exceeds limit' }, 413);
     }
+    try {
+      const quotaRow = await c.env.DB.prepare(
+        "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
+      ).first<{ total_bytes: number }>();
+      const currentBytes = quotaRow?.total_bytes ?? 0;
+      if (currentBytes + file.size > ROOM_LIMITS.MAX_GLOBAL_R2_BYTES) {
+        return c.json(
+          { error: 'Free-tier storage limit (9.0 GB) reached. Download existing classes first.' },
+          507
+        );
+      }
+    } catch {
+      // Table may not be migrated yet in isolated test envs
+    }
     const startedAt = Number(formData.get('startedAt') ?? Date.now()) || Date.now();
     const durationMs = Math.max(500, Number(formData.get('durationMs') ?? 1000) || 1000);
     const r2Key = `rooms/${roomId}/audio/${crypto.randomUUID()}.webm`;
-    await c.env.MEDIA_BUCKET.put(r2Key, await file.arrayBuffer(), {
+    const buf = await file.arrayBuffer();
+    const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
       httpMetadata: { contentType: file.type || 'audio/webm' },
     });
-    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    try {
+      const written = putRes?.size ?? buf.byteLength;
+      await c.env.DB.prepare(
+        "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
+      )
+        .bind(written, Date.now())
+        .run();
+    } catch {
+      // Ignore quota update failure if table missing
+    }
     await stub.registerVoiceAudioClip({ r2Key, startedAt, durationMs });
     return c.json({ ok: true, r2Key });
   })
@@ -635,5 +664,58 @@ const routes = app
     return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
   });
 
+async function purgeExpiredRooms(env: Env): Promise<void> {
+  const now = Date.now();
+  let expiredRows: Array<{ id: string }> = [];
+  try {
+    const res = await env.DB.prepare(
+      'SELECT id FROM rooms WHERE retention_expires_at <= ? LIMIT 25'
+    )
+      .bind(now)
+      .all<{ id: string }>();
+    expiredRows = res.results ?? [];
+  } catch {
+    return;
+  }
+
+  for (const room of expiredRows) {
+    let freedBytes = 0;
+    let cursor: string | undefined;
+    do {
+      const listed = await env.MEDIA_BUCKET.list({
+        prefix: `rooms/${room.id}/`,
+        cursor,
+      });
+      if (listed.objects.length > 0) {
+        const keys = listed.objects.map((o) => {
+          freedBytes += o.size ?? 0;
+          return o.key;
+        });
+        await env.MEDIA_BUCKET.delete(keys);
+      }
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor);
+
+    if (freedBytes > 0) {
+      try {
+        await env.DB.prepare(
+          "UPDATE storage_quota SET total_bytes = MAX(0, total_bytes - ?), updated_at = ? WHERE id = 'global'"
+        )
+          .bind(freedBytes, now)
+          .run();
+      } catch {
+        // ignore if quota table absent
+      }
+    }
+
+    await env.DB.prepare('DELETE FROM rooms WHERE id = ?').bind(room.id).run();
+  }
+}
+
 export type AppType = typeof routes;
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(purgeExpiredRooms(env));
+  },
+};

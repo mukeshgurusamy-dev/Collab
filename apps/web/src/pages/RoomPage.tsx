@@ -1508,6 +1508,12 @@ export default function RoomPage() {
   };
 
   const handleChangePanelDoc = (panelId: string, docId: string, page = 1) => {
+    const currentPanel = store.panels.find((p) => p.panelId === panelId);
+    const isSameDocPageTurn = currentPanel?.docId === docId;
+    const collab = store.docCollab[docId];
+    const isTurnHolderOnThisDoc =
+      Boolean(collab && collab.mode === 'turn_taking' && collab.holderId && collab.holderId === store.me?.id);
+
     const nextPanels = store.panels.map((p) =>
       p.panelId === panelId ? { ...p, docId, page } : p
     );
@@ -1521,6 +1527,9 @@ export default function RoomPage() {
       if (isPrimaryLiveGrid) {
         sendWs({ type: 'PRESENTER_NAVIGATE', docId, page });
       }
+    } else if (isPrimaryLiveGrid && isSameDocPageTurn && isTurnHolderOnThisDoc) {
+      // Turn holder can navigate pages on THIS file only and broadcast to everyone (including Creator)
+      sendWs({ type: 'PRESENTER_NAVIGATE', docId, page });
     } else if (store.followPresenter) {
       store.setFollowPresenter(false);
     }
@@ -2762,9 +2771,13 @@ export default function RoomPage() {
                 onSetDocCollabMode={(docId, mode) =>
                   sendWs({ type: 'DOC_COLLAB_MODE_SET', docId, mode })
                 }
-                onDocTurnAction={(docId, action) =>
-                  sendWs({ type: 'DOC_TURN_ACTION', docId, action })
-                }
+                onDocTurnAction={(docId, action) => {
+                  if (action === 'start') {
+                    store.setFollowPresenter(true);
+                    store.setDraftMode(false);
+                  }
+                  sendWs({ type: 'DOC_TURN_ACTION', docId, action });
+                }}
                 onLineFocus={(docId, line) => {
                   const me = useRoomStore.getState().me;
                   if (me) {

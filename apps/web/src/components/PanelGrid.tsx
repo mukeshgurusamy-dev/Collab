@@ -22,7 +22,7 @@ import ImageSurface from '../engine/ImageSurface';
 import { extractTextFromImageUrl } from '../engine/ocr-helper';
 import PdfSurface from '../engine/PdfSurface';
 import UniversalFileSurface, { type SyncedFileEditPayload } from '../engine/UniversalFileSurface';
-import { getEphemeralDocEdit, subscribeEphemeralDocEdit } from '../engine/live-presence';
+import { getEphemeralDocEdit, getEphemeralScroll, subscribeEphemeralDocEdit } from '../engine/live-presence';
 import { useSmoothScrollSync } from '../hooks/useSmoothScrollSync';
 import {
   useRoomStore,
@@ -354,8 +354,19 @@ function PanelGrid({
           const clamped = Math.round(Math.min(3, Math.max(0.5, nextRaw)) * 100) / 100;
           setLocalZooms((prev) => ({ ...prev, [panel.panelId]: clamped }));
           if (isScrollLeader && onPresenterScroll) {
-            const prevRatioY = syncedPanelScroll?.docId === doc.id ? syncedPanelScroll.scrollRatioY : 0;
-            const prevRatioX = syncedPanelScroll?.docId === doc.id ? syncedPanelScroll.scrollRatioX : 0;
+            const live = getEphemeralScroll(panel.panelId);
+            const prevRatioY =
+              live?.docId === doc.id
+                ? live.scrollRatioY
+                : syncedPanelScroll?.docId === doc.id
+                ? syncedPanelScroll.scrollRatioY
+                : 0;
+            const prevRatioX =
+              live?.docId === doc.id
+                ? live.scrollRatioX
+                : syncedPanelScroll?.docId === doc.id
+                ? syncedPanelScroll.scrollRatioX
+                : 0;
             onPresenterScroll(panel.panelId, doc.id, prevRatioY, prevRatioX, clamped);
           }
         };
@@ -622,7 +633,7 @@ function PanelGrid({
                       </div>
 
                       {/* Zoom Controls */}
-                      {(!followPresenter || isCreator || isConcurrentMode) && (
+                      {!shouldFollowScroll && (
                         <div>
                           <div className="mb-1 flex items-center justify-between">
                             <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">

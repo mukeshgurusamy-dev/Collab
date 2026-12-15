@@ -1255,10 +1255,41 @@ export class RoomDO extends DurableObject<Env> {
         break;
       }
       case 'PRESENTER_NAVIGATE': {
-        if (sender.role !== 'creator') return;
+        const curCollab = this.getDocCollab(msg.docId);
+        const isTurnHolder =
+          curCollab.mode === 'turn_taking' && curCollab.holderId === sender.id;
+        if (sender.role !== 'creator' && !isTurnHolder) return;
+
+        // An editor holding a turn may navigate pages ONLY on the file currently on the shared live board
+        if (sender.role !== 'creator') {
+          let liveDocId = 'wb-default';
+          const rawPresenter = this.getMeta('presenterDoc');
+          if (rawPresenter) {
+            try {
+              const parsed = JSON.parse(rawPresenter);
+              if (typeof parsed?.docId === 'string') liveDocId = parsed.docId;
+            } catch {
+              // ignore
+            }
+          }
+          if (msg.docId !== liveDocId) return;
+        }
+
         const presenter = { docId: msg.docId, page: msg.page };
         this.setMeta('presenterDoc', JSON.stringify(presenter));
-        this.broadcastAdmitted({ type: 'PRESENTER_NAVIGATED', presenter });
+        const layoutRaw = this.getMeta('layout');
+        if (layoutRaw) {
+          try {
+            const layout = JSON.parse(layoutRaw);
+            if (Array.isArray(layout?.panels) && layout.panels[0]?.docId === msg.docId) {
+              layout.panels[0] = { ...layout.panels[0], page: msg.page };
+              this.setMeta('layout', JSON.stringify(layout));
+            }
+          } catch {
+            // ignore
+          }
+        }
+        this.broadcastAdmitted({ type: 'PRESENTER_NAVIGATED', presenter }, sender.id);
         break;
       }
       case 'PRESENTER_SCROLL': {

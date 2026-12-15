@@ -533,6 +533,16 @@ const routes = app
     return c.json(snapshot);
   })
 
+  .get('/api/rooms/:roomId/replay', async (c) => {
+    const roomId = c.req.param('roomId');
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    if (!auth.ok) return auth.res;
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    const snapshot = await stub.getReplaySnapshot(auth.participant.sub);
+    if (!snapshot) return c.json({ error: 'Replay unavailable' }, 403);
+    return c.json(snapshot);
+  })
+
   // --- WebSocket Upgrade ---
   .get('/ws/rooms/:roomId', async (c) => {
     const roomId = c.req.param('roomId');

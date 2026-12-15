@@ -73,6 +73,7 @@ export class RoomDO extends DurableObject<Env> {
     { docId: string; scrollRatioY: number; scrollRatioX: number; zoom?: number; updatedAt: number }
   > = {};
   private lastScrollPersistAt = 0;
+  private lastReplayEditAt = new Map<string, number>();
   private docEditsMap: Record<string, Record<string, unknown>> = {};
   private lastDocEditPersistAt = new Map<string, number>();
 
@@ -142,6 +143,19 @@ export class RoomDO extends DurableObject<Env> {
     } catch {
       // Column already exists on fresh or migrated DOs
     }
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS replay_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        seq INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        page INTEGER NOT NULL DEFAULT 1,
+        actor_name TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_replay_events_seq ON replay_events(seq);
+    `);
     const editRows = this.sql
       .exec<{ key: string; value: string }>("SELECT key, value FROM room_meta WHERE key LIKE 'doc_edit:%'")
       .toArray();
@@ -624,6 +638,84 @@ export class RoomDO extends DurableObject<Env> {
       })),
       recordingChunks: chunks,
       captions,
+    };
+  }
+
+  private recordReplayEvent(
+    kind: 'navigate' | 'doc_edit' | 'code_run',
+    docId: string,
+    page: number,
+    actorName: string,
+    payload: unknown
+  ) {
+    try {
+      const seq = this.getCurrentSeq();
+      this.sql.exec(
+        'INSERT INTO replay_events (seq, kind, doc_id, page, actor_name, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        seq,
+        kind,
+        docId,
+        page,
+        actorName,
+        JSON.stringify(payload),
+        Date.now()
+      );
+    } catch {
+      // Non-critical telemetry; never block live room flow
+    }
+  }
+
+  async getReplaySnapshot(participantId: string) {
+    const p = await this.getParticipantStatus(participantId);
+    if (!p || (p.status !== 'admitted' && p.status !== 'left' && p.status !== 'removed')) {
+      return null;
+    }
+
+    const row = this.sql
+      .exec<{ left_seq: number | null }>(
+        'SELECT left_seq FROM participants WHERE id = ?',
+        participantId
+      )
+      .one();
+
+    const maxSeq = row.left_seq ?? this.getCurrentSeq();
+
+    const docs = this.sql
+      .exec(
+        'SELECT id, kind, slot_index, version, title, r2_key, page_count, created_at FROM documents WHERE created_seq <= ? AND is_active = 1 ORDER BY created_at ASC',
+        maxSeq
+      )
+      .toArray();
+
+    const ops = this.sql
+      .exec(
+        'SELECT seq, op_id, author_id, doc_id, doc_version, page, kind, payload_json, undone, created_at FROM operations WHERE seq <= ? AND undone = 0 ORDER BY seq ASC',
+        maxSeq
+      )
+      .toArray();
+
+    const replayEvents = this.sql
+      .exec(
+        'SELECT id, seq, kind, doc_id, page, actor_name, payload_json, created_at FROM replay_events WHERE seq <= ? ORDER BY id ASC LIMIT 2500',
+        maxSeq
+      )
+      .toArray();
+
+    const rawQuestions = this.sql
+      .exec(
+        'SELECT id, seq, author_display, is_anonymous, doc_id, page, body, created_at FROM questions WHERE seq <= ? ORDER BY seq ASC',
+        maxSeq
+      )
+      .toArray();
+
+    return {
+      roomTitle: this.getMeta('title') ?? 'StudyTogether Session',
+      snapshotSeq: maxSeq,
+      documents: docs,
+      docEdits: this.docEditsMap,
+      operations: ops,
+      replayEvents,
+      questions: rawQuestions,
     };
   }
 
@@ -1382,6 +1474,23 @@ export class RoomDO extends DurableObject<Env> {
           this.lastDocEditPersistAt.set(msg.docId, now);
           this.setMeta(`doc_edit:${msg.docId}`, JSON.stringify(editPayload));
         }
+        // Record lightweight replay timeline milestone (debounced 1.2s or immediately on code run)
+        const lastReplayAt = this.lastReplayEditAt.get(msg.docId) ?? 0;
+        if (msg.runResult !== undefined && msg.runResult !== null) {
+          this.lastReplayEditAt.set(msg.docId, now);
+          this.recordReplayEvent('code_run', msg.docId, 1, attachment.displayName, {
+            textContent: typeof editPayload.textContent === 'string' ? editPayload.textContent : undefined,
+            runResult: msg.runResult,
+            stdinText: typeof editPayload.stdinText === 'string' ? editPayload.stdinText : undefined,
+          });
+        } else if (now - lastReplayAt >= 1200) {
+          this.lastReplayEditAt.set(msg.docId, now);
+          this.recordReplayEvent('doc_edit', msg.docId, 1, attachment.displayName, {
+            isTable: Boolean(editPayload.isTable),
+            textContent: typeof editPayload.textContent === 'string' ? editPayload.textContent : undefined,
+            tableRows: Array.isArray(editPayload.tableRows) ? editPayload.tableRows.slice(0, 120) : undefined,
+          });
+        }
         break;
       }
       case 'PRESENTER_NAVIGATE': {
@@ -1416,6 +1525,10 @@ export class RoomDO extends DurableObject<Env> {
 
         // Persist metadata after broadcast for late joiners & refresh recovery
         this.setMeta('presenterDoc', JSON.stringify(presenter));
+        this.recordReplayEvent('navigate', msg.docId, msg.page, attachment.displayName, {
+          docId: msg.docId,
+          page: msg.page,
+        });
         const layoutRaw = this.getMeta('layout');
         if (layoutRaw) {
           try {

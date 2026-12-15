@@ -5,6 +5,15 @@ import {
   ResolutionStatusSchema,
 } from './schemas.js';
 
+export const VoiceTargetModeSchema = z.enum([
+  'all',
+  'staff',
+  'editors',
+  'creator',
+  'selected',
+]);
+export type VoiceTargetMode = z.infer<typeof VoiceTargetModeSchema>;
+
 export const ClientWsMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('ADMIT_PARTICIPANT'),
@@ -251,6 +260,33 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('LINE_FOCUS'),
     docId: z.string().min(1),
     line: z.number().int().min(0).max(200_000),
+  }),
+  z.object({
+    type: z.literal('VOICE_JOIN'),
+    targetMode: VoiceTargetModeSchema.optional(),
+    targetIds: z.array(z.string().min(1)).max(20).optional(),
+  }),
+  z.object({
+    type: z.literal('VOICE_LEAVE'),
+  }),
+  z.object({
+    type: z.literal('VOICE_STATE_UPDATE'),
+    isMuted: z.boolean().optional(),
+    isSpeaking: z.boolean().optional(),
+    targetMode: VoiceTargetModeSchema.optional(),
+    targetIds: z.array(z.string().min(1)).max(20).optional(),
+  }),
+  z.object({
+    type: z.literal('VOICE_SIGNAL'),
+    targetParticipantId: z.string().min(1),
+    signalType: z.enum(['offer', 'answer', 'ice']),
+    payload: z.unknown(),
+  }),
+  z.object({
+    type: z.literal('VOICE_MODERATE'),
+    action: z.enum(['mute_peer', 'allow_students_all']),
+    targetParticipantId: z.string().min(1).optional(),
+    enabled: z.boolean().optional(),
   }),
 ]);
 

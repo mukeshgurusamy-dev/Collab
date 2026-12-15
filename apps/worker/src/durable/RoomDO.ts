@@ -3,6 +3,7 @@ import {
   ClientWsMessageSchema,
   ROOM_LIMITS,
   type PanelConfig,
+  type VoiceTargetMode,
 } from '@studytogether/shared';
 import type { Env } from '../env.js';
 
@@ -32,6 +33,20 @@ export class RoomDO extends DurableObject<Env> {
   private questionFlags = new Map<string, Set<string>>();
   private bookmarkHeat = new Map<string, Set<string>>();
   private presenterDocCache: { docId: string; page: number } | null = null;
+  private voiceAllowStudentsAll = true;
+  private voicePeers = new Map<
+    string,
+    {
+      participantId: string;
+      displayName: string;
+      role: 'creator' | 'editor' | 'viewer';
+      isMuted: boolean;
+      isSpeaking: boolean;
+      targetMode: VoiceTargetMode;
+      targetIds: string[];
+      joinedAt: number;
+    }
+  >();
   private docCollabMap: Record<
     string,
     {
@@ -686,6 +701,7 @@ export class RoomDO extends DurableObject<Env> {
         ? JSON.parse(timerRaw)
         : { mode: 'focus', running: false, remainingSec: 25 * 60, durationSec: 25 * 60, updatedAt: Date.now() },
       polls: this.serializePolls(viewerId),
+      voiceRoom: this.serializeVoiceRoom(),
       operations,
       questions: questions.map((q) => ({
         ...q,
@@ -1040,6 +1056,119 @@ export class RoomDO extends DurableObject<Env> {
           },
           sender.id
         );
+        break;
+      }
+      case 'VOICE_JOIN': {
+        const defaultMode: VoiceTargetMode =
+          sender.role === 'viewer' ? 'staff' : 'all';
+        const requestedMode = msg.targetMode ?? defaultMode;
+        const clampedMode: VoiceTargetMode =
+          sender.role === 'viewer' && requestedMode === 'all' && !this.voiceAllowStudentsAll
+            ? 'staff'
+            : requestedMode;
+        const targetIds = Array.isArray(msg.targetIds)
+          ? msg.targetIds.filter((id) => id !== sender.id)
+          : [];
+        this.voicePeers.set(sender.id, {
+          participantId: sender.id,
+          displayName: attachment.displayName,
+          role: sender.role as 'creator' | 'editor' | 'viewer',
+          isMuted: true,
+          isSpeaking: false,
+          targetMode: clampedMode,
+          targetIds,
+          joinedAt: Date.now(),
+        });
+        this.broadcastAdmitted({
+          type: 'VOICE_ROOM_STATE',
+          voiceRoom: this.serializeVoiceRoom(),
+        });
+        break;
+      }
+      case 'VOICE_LEAVE': {
+        if (this.voicePeers.delete(sender.id)) {
+          this.broadcastAdmitted({
+            type: 'VOICE_ROOM_STATE',
+            voiceRoom: this.serializeVoiceRoom(),
+          });
+        }
+        break;
+      }
+      case 'VOICE_STATE_UPDATE': {
+        const existing = this.voicePeers.get(sender.id);
+        if (!existing) return;
+        let nextMode = msg.targetMode ?? existing.targetMode;
+        if (sender.role === 'viewer' && nextMode === 'all' && !this.voiceAllowStudentsAll) {
+          nextMode = 'staff';
+        }
+        const nextTargetIds =
+          msg.targetIds !== undefined
+            ? msg.targetIds.filter((id) => id !== sender.id)
+            : existing.targetIds;
+        const nextMuted = msg.isMuted !== undefined ? msg.isMuted : existing.isMuted;
+        const nextSpeaking = nextMuted
+          ? false
+          : msg.isSpeaking !== undefined
+          ? msg.isSpeaking
+          : existing.isSpeaking;
+        this.voicePeers.set(sender.id, {
+          ...existing,
+          isMuted: nextMuted,
+          isSpeaking: nextSpeaking,
+          targetMode: nextMode,
+          targetIds: nextTargetIds,
+        });
+        this.broadcastAdmitted({
+          type: 'VOICE_ROOM_STATE',
+          voiceRoom: this.serializeVoiceRoom(),
+        });
+        break;
+      }
+      case 'VOICE_SIGNAL': {
+        if (!this.voicePeers.has(sender.id) || !this.voicePeers.has(msg.targetParticipantId)) {
+          return;
+        }
+        this.sendToParticipant(msg.targetParticipantId, {
+          type: 'VOICE_SIGNAL_RELAY',
+          fromParticipantId: sender.id,
+          signalType: msg.signalType,
+          payload: msg.payload,
+        });
+        break;
+      }
+      case 'VOICE_MODERATE': {
+        if (sender.role !== 'creator') return;
+        if (msg.action === 'mute_peer' && msg.targetParticipantId) {
+          const target = this.voicePeers.get(msg.targetParticipantId);
+          if (target) {
+            this.voicePeers.set(msg.targetParticipantId, {
+              ...target,
+              isMuted: true,
+              isSpeaking: false,
+            });
+            this.sendToParticipant(msg.targetParticipantId, {
+              type: 'VOICE_FORCE_MUTE',
+              by: attachment.displayName,
+            });
+            this.broadcastAdmitted({
+              type: 'VOICE_ROOM_STATE',
+              voiceRoom: this.serializeVoiceRoom(),
+            });
+          }
+        } else if (msg.action === 'allow_students_all' && typeof msg.enabled === 'boolean') {
+          this.voiceAllowStudentsAll = msg.enabled;
+          if (!msg.enabled) {
+            for (const [pid, peer] of this.voicePeers.entries()) {
+              if (peer.role === 'viewer' && peer.targetMode === 'all') {
+                this.voicePeers.set(pid, { ...peer, targetMode: 'staff' });
+              }
+            }
+          }
+          this.broadcastAdmitted({
+            type: 'VOICE_ROOM_STATE',
+            voiceRoom: this.serializeVoiceRoom(),
+          });
+        }
         break;
       }
       case 'LIVE_DRAW': {
@@ -1813,6 +1942,12 @@ export class RoomDO extends DurableObject<Env> {
       });
       if (!stillConnected) {
         this.releaseTurnsHeldBy(closingAtt.participantId);
+        if (this.voicePeers.delete(closingAtt.participantId)) {
+          this.broadcastAdmitted({
+            type: 'VOICE_ROOM_STATE',
+            voiceRoom: this.serializeVoiceRoom(),
+          });
+        }
         this.broadcastAdmitted({
           type: 'LINE_FOCUS_BROADCAST',
           participantId: closingAtt.participantId,
@@ -1823,6 +1958,13 @@ export class RoomDO extends DurableObject<Env> {
         });
       }
     }
+  }
+
+  private serializeVoiceRoom() {
+    return {
+      allowStudentsAll: this.voiceAllowStudentsAll,
+      peers: Array.from(this.voicePeers.values()),
+    };
   }
 
   private sendToParticipant(participantId: string, payload: unknown) {

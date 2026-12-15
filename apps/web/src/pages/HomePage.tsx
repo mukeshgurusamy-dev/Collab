@@ -326,7 +326,7 @@ export default function HomePage() {
             <div>
               <dt className="font-semibold">What are the room limits?</dt>
               <dd className="mt-1 text-sm text-[#52525B]">
-                Up to 3 active PDFs (20 MB each), 5 active images (5 MB each), 1 uploaded video (50 MB), up to 4 grid panels, and 7-day export retention.
+                Up to 3 active PDFs (20 MB each), 5 active images (5 MB each), 10 code/document files (25 MB each), 1 uploaded video (50 MB), up to 4 grid panels, and 72-hour export retention.
               </dd>
             </div>
           </dl>

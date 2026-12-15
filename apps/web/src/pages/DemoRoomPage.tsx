@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Eraser, HelpCircle, Highlighter, PenTool, StickyNote, Undo2 } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Eraser, HelpCircle, Highlighter, MousePointer2, PenTool, Square, StickyNote, Type, Undo2 } from 'lucide-react';
 import AnnotationCanvas from '../engine/AnnotationCanvas';
 import { useRoomStore } from '../store/useRoomStore';
 
@@ -86,8 +86,12 @@ export default function DemoRoomPage() {
           {demoCanEdit ? (
             <div className="mb-3 inline-flex items-center gap-1 rounded-lg border border-[#E2DFD7] bg-white p-1 shadow-xs">
               {[
+                { id: 'select', icon: MousePointer2, label: 'Select & Move' },
                 { id: 'pen', icon: PenTool, label: 'Pen' },
                 { id: 'highlighter', icon: Highlighter, label: 'Highlighter' },
+                { id: 'arrow', icon: ArrowUpRight, label: 'Arrow' },
+                { id: 'rect', icon: Square, label: 'Rectangle' },
+                { id: 'text', icon: Type, label: 'Text Label' },
                 { id: 'eraser', icon: Eraser, label: 'Eraser' },
               ].map((t) => (
                 <button

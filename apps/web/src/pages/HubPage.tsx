@@ -23,6 +23,7 @@ export default function HubPage() {
 
   const [roomTitle, setRoomTitle] = useState('Computer Networks — Group Study');
   const [defaultCanEdit, setDefaultCanEdit] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [createdRoom, setCreatedRoom] = useState<{
     roomId: string;
     title: string;
@@ -72,12 +73,20 @@ export default function HubPage() {
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await api.api.rooms.$post({
-      json: { title: roomTitle, defaultCanEdit, startSurface: 'whiteboard' },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setCreatedRoom({ roomId: data.roomId, title: data.title, passcode: data.passcode });
+    setCreateError(null);
+    try {
+      const res = await api.api.rooms.$post({
+        json: { title: roomTitle, defaultCanEdit, startSurface: 'whiteboard' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setCreatedRoom({ roomId: data.roomId, title: data.title, passcode: data.passcode });
+      } else {
+        if (res.status === 401) setCreator(null);
+        setCreateError((data as any).error ?? 'Could not create room. Please sign in again.');
+      }
+    } catch {
+      setCreateError('Network error while creating room. Is the server running?');
     }
   };
 
@@ -263,6 +272,12 @@ export default function HubPage() {
                 </div>
               </div>
 
+              {createError && (
+                <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {createError}
+                </p>
+              )}
+
               <button
                 type="submit"
                 className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#2563EB] py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
@@ -282,9 +297,15 @@ export default function HubPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!joinRoomId.trim()) return;
-              const extracted = joinRoomId.trim().split('/join/').pop() ?? joinRoomId.trim();
-              navigate(`/join/${extracted}`);
+              const raw = joinRoomId.trim();
+              if (!raw) return;
+              const match = raw.match(/\/(?:join|room|export|replay)\/([A-Za-z0-9_-]+)/);
+              const extracted = match
+                ? match[1]
+                : raw.replace(/^\/+|\/+$/g, '').split(/[/?#]/)[0];
+              if (extracted) {
+                navigate(`/join/${extracted}`);
+              }
             }}
             className="mt-5 space-y-3"
           >

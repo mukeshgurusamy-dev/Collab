@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useDeferredSwUpdate } from './lib/pwa';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
@@ -41,6 +41,7 @@ export default function App() {
           <Route path="/room/:roomId" element={<RoomPage />} />
           <Route path="/export/:roomId" element={<ExportPage />} />
           <Route path="/replay/:roomId" element={<ReplayPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
     </BrowserRouter>

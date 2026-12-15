@@ -71,6 +71,12 @@ export interface ReplaySnapshot {
   >;
   operations: ReplayOpRow[];
   replayEvents: ReplayEventRow[];
+  audioClips?: Array<{
+    id: number;
+    r2_key: string;
+    started_at: number;
+    duration_ms: number;
+  }>;
   questions: ReplayQuestionRow[];
 }
 

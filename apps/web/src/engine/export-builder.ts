@@ -86,6 +86,12 @@ export interface ExportSnapshot {
     r2_key: string;
     duration_ms: number;
   }>;
+  audioClips?: Array<{
+    id: number;
+    r2_key: string;
+    started_at: number;
+    duration_ms: number;
+  }>;
 }
 
 export type PackMode = 'both' | 'annotated' | 'originals';
@@ -1124,6 +1130,15 @@ export async function buildStudyPackZip(
         initialTableRows: baseDecoded?.rows,
       };
     });
+    let bundledAudioRelPath: string | undefined;
+    const firstClip = snapshot.audioClips?.[0];
+    if (firstClip?.r2_key) {
+      const audioBytes = await fetchMediaBytes(firstClip.r2_key);
+      if (audioBytes) {
+        addUniqueEntry(`${workDir}class-audio.webm`, audioBytes);
+        bundledAudioRelPath = './class-audio.webm';
+      }
+    }
     const replayHtml = buildOfflineReplayHtml(
       {
         roomTitle: snapshot.roomTitle,
@@ -1149,7 +1164,8 @@ export async function buildStudyPackZip(
         })),
       },
       replayDocsMeta,
-      includePrivateNotes ? bookmarks : []
+      includePrivateNotes ? bookmarks : [],
+      bundledAudioRelPath
     );
     addUniqueEntry(`${workDir}Step-by-Step-Replay.html`, replayHtml);
   }

@@ -45,6 +45,8 @@ interface VoiceControlBarProps {
   onSetPriorityDucking: (enabled: boolean) => void;
   onMutePeer?: (participantId: string) => void;
   onToggleAllowStudentsAll?: (enabled: boolean) => void;
+  isRecordingAudio?: boolean;
+  onToggleRecordAudio?: () => void;
 }
 
 function getTargetChipLabel(
@@ -92,6 +94,8 @@ export default function VoiceControlBar({
   onSetPriorityDucking,
   onMutePeer,
   onToggleAllowStudentsAll,
+  isRecordingAudio = false,
+  onToggleRecordAudio,
 }: VoiceControlBarProps) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -465,6 +469,29 @@ export default function VoiceControlBar({
                   className="h-3.5 w-3.5 accent-[#2563EB]"
                 />
               </label>
+            )}
+            {myRole === 'creator' && onToggleRecordAudio && (
+              <button
+                type="button"
+                onClick={onToggleRecordAudio}
+                className={`mt-1 flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  isRecordingAudio
+                    ? 'border-red-500/60 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                    : isDark
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#18181B] hover:bg-[#F1EFEA]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      isRecordingAudio ? 'bg-red-600 animate-pulse' : 'bg-zinc-400'
+                    }`}
+                  />
+                  {isRecordingAudio ? 'Recording Audio for Replay' : 'Record Audio for Replay'}
+                </span>
+                <span>{isRecordingAudio ? 'Stop' : 'Start'}</span>
+              </button>
             )}
           </div>
 

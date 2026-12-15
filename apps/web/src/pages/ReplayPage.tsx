@@ -135,6 +135,8 @@ export default function ReplayPage() {
   const [baseFileCache, setBaseFileCache] = useState<
     Record<string, { text?: string; rows?: string[][] }>
   >({});
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const primaryAudioClip = snapshot?.audioClips?.[0] ?? null;
 
   useEffect(() => {
     fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' })
@@ -164,6 +166,27 @@ export default function ReplayPage() {
     setPlaying(false);
     setCurrentMs(0);
   }, [filterDocId]);
+
+  // Sync optional recorded class audio track with Play / Pause / Speed / Scrub
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !primaryAudioClip) return;
+    audio.playbackRate = Math.min(4, Math.max(0.5, speed));
+  }, [speed, primaryAudioClip]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !primaryAudioClip) return;
+    if (playing) {
+      const targetSec = Math.max(0, currentMs / 1000);
+      if (Math.abs(audio.currentTime - targetSec) > 0.45 && Number.isFinite(audio.duration)) {
+        audio.currentTime = Math.min(targetSec, Math.max(0, audio.duration - 0.1));
+      }
+      void audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [playing, primaryAudioClip]);
 
   // 60fps requestAnimationFrame playback loop
   useEffect(() => {
@@ -595,6 +618,16 @@ export default function ReplayPage() {
             </div>
           )}
 
+          {/* Optional Recorded Class Audio Track (synced with Play / Pause / Scrub / Speed) */}
+          {primaryAudioClip && (
+            <audio
+              ref={audioRef}
+              src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(primaryAudioClip.r2_key)}`}
+              preload="auto"
+              className="hidden"
+            />
+          )}
+
           {/* Timeline Scrubber with Chapter Ticks */}
           <div className="relative flex items-center">
             <input
@@ -603,8 +636,15 @@ export default function ReplayPage() {
               max={Math.max(1, timeline.totalDurationMs)}
               value={Math.min(currentMs, timeline.totalDurationMs)}
               onChange={(e) => {
+                const nextMs = Number(e.target.value);
                 setPlaying(false);
-                setCurrentMs(Number(e.target.value));
+                setCurrentMs(nextMs);
+                if (audioRef.current && Number.isFinite(audioRef.current.duration)) {
+                  audioRef.current.currentTime = Math.min(
+                    nextMs / 1000,
+                    Math.max(0, audioRef.current.duration - 0.1)
+                  );
+                }
               }}
               className="h-2 w-full cursor-pointer accent-[#2563EB]"
             />

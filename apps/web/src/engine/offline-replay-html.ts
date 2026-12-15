@@ -26,7 +26,8 @@ export interface OfflineReplayDocMeta {
 export function buildOfflineReplayHtml(
   snapshot: ReplaySnapshot,
   docsMeta: OfflineReplayDocMeta[],
-  bookmarks: BookmarkRecord[] = []
+  bookmarks: BookmarkRecord[] = [],
+  audioRelPath?: string
 ): string {
   const timeline = compileReplayTimeline(snapshot, bookmarks, {
     skipPauses: true,
@@ -128,6 +129,7 @@ export function buildOfflineReplayHtml(
     <div id="commentPop" class="comment-pop" style="display:none;"></div>
   </main>
   <footer>
+    ${audioRelPath ? `<audio id="replayAudio" src="${escapeHtml(audioRelPath)}" preload="auto" style="display:none;"></audio>` : ''}
     <div id="chapters" class="chapters"></div>
     <input id="scrubber" type="range" min="0" max="1" value="0" />
     <div class="controls">
@@ -158,6 +160,7 @@ export function buildOfflineReplayHtml(
     var clockEl = document.getElementById('clock');
     var speedsEl = document.getElementById('speeds');
     var themeBtn = document.getElementById('themeBtn');
+    var audioEl = document.getElementById('replayAudio');
     scrubber.max = Math.max(1, DATA.totalMs);
 
     function fmt(ms){ var s=Math.max(0,Math.floor(ms/1000)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
@@ -169,6 +172,7 @@ export function buildOfflineReplayHtml(
       b.textContent = sp + 'x';
       b.onclick = function(){
         speed = sp;
+        if (audioEl) audioEl.playbackRate = sp;
         Array.from(speedsEl.children).forEach(function(c){ c.classList.remove('active'); });
         b.classList.add('active');
       };
@@ -367,23 +371,45 @@ export function buildOfflineReplayHtml(
     }
 
     function togglePlay(){
-      if (!playing && currentMs >= DATA.totalMs) currentMs = 0;
+      if (!playing && currentMs >= DATA.totalMs) { currentMs = 0; if (audioEl) audioEl.currentTime = 0; }
       playing = !playing;
       playBtn.textContent = playing ? '⏸ Pause' : '▶ Play';
+      if (audioEl) {
+        audioEl.playbackRate = speed;
+        if (playing) {
+          if (isFinite(audioEl.duration)) audioEl.currentTime = Math.min(currentMs / 1000, Math.max(0, audioEl.duration - 0.1));
+          audioEl.play().catch(function(){});
+        } else {
+          audioEl.pause();
+        }
+      }
       if (playing) { lastTs = performance.now(); rafId = requestAnimationFrame(loop); }
     }
 
     function step(delta){
       playing = false; playBtn.textContent = '▶ Play';
+      if (audioEl) audioEl.pause();
       var cur = findCursor(currentMs);
       var nxt = Math.min(DATA.events.length - 1, Math.max(0, cur + delta));
-      if (DATA.events[nxt]) { currentMs = DATA.events[nxt].ms + DATA.events[nxt].dur; render(); }
+      if (DATA.events[nxt]) {
+        currentMs = DATA.events[nxt].ms + DATA.events[nxt].dur;
+        if (audioEl && isFinite(audioEl.duration)) audioEl.currentTime = Math.min(currentMs / 1000, Math.max(0, audioEl.duration - 0.1));
+        render();
+      }
     }
 
     playBtn.onclick = togglePlay;
     prevBtn.onclick = function(){ step(-1); };
     nextBtn.onclick = function(){ step(1); };
-    scrubber.oninput = function(){ playing = false; playBtn.textContent = '▶ Play'; currentMs = Number(scrubber.value); render(); };
+    scrubber.oninput = function(){
+      playing = false; playBtn.textContent = '▶ Play';
+      currentMs = Number(scrubber.value);
+      if (audioEl) {
+        audioEl.pause();
+        if (isFinite(audioEl.duration)) audioEl.currentTime = Math.min(currentMs / 1000, Math.max(0, audioEl.duration - 0.1));
+      }
+      render();
+    };
     window.addEventListener('resize', render);
     window.addEventListener('keydown', function(e){
       if (e.code === 'Space') { e.preventDefault(); togglePlay(); }

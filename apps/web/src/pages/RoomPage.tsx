@@ -231,6 +231,7 @@ export default function RoomPage() {
   const [voiceAllowStudentsAll, setVoiceAllowStudentsAll] = useState(true);
   const [voiceSpatial, setVoiceSpatial] = useState(true);
   const [voiceDucking, setVoiceDucking] = useState(true);
+  const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const voiceEngineRef = useRef<SelectiveVoiceEngine | null>(null);
   const [remoteAudioStreams, setRemoteAudioStreams] = useState<Record<string, MediaStream>>({});
@@ -1402,8 +1403,58 @@ export default function RoomPage() {
     });
   };
 
+  const uploadRecordedVoiceClip = async (clip: {
+    blob: Blob;
+    startedAt: number;
+    durationMs: number;
+  }) => {
+    const fd = new FormData();
+    fd.append('audio', clip.blob, 'class-audio.webm');
+    fd.append('startedAt', String(clip.startedAt));
+    fd.append('durationMs', String(clip.durationMs));
+    try {
+      const res = await fetch(`/api/rooms/${roomId}/voice-audio`, {
+        method: 'POST',
+        credentials: 'include',
+        body: fd,
+      });
+      if (res.ok) {
+        store.setBannerNotice('Saved class audio track for Step-by-Step Replay.');
+      }
+    } catch {
+      // non-fatal
+    }
+  };
+
+  const handleToggleVoiceRecordAudio = async () => {
+    const engine = voiceEngineRef.current;
+    if (!engine) return;
+    if (!voiceRecordingAudio) {
+      const ok = engine.startClassAudioRecording();
+      if (ok) {
+        setVoiceRecordingAudio(true);
+        store.setBannerNotice('Recording public class audio for Replay (private whispers stay excluded).');
+      } else {
+        store.setBannerNotice('Audio recording is not supported in this browser.');
+      }
+    } else {
+      setVoiceRecordingAudio(false);
+      const clip = await engine.stopClassAudioRecording();
+      if (clip) void uploadRecordedVoiceClip(clip);
+    }
+  };
+
   const leaveQuietVoice = () => {
-    voiceEngineRef.current?.destroy();
+    const engine = voiceEngineRef.current;
+    if (engine && voiceRecordingAudio) {
+      setVoiceRecordingAudio(false);
+      void engine.stopClassAudioRecording().then((clip) => {
+        if (clip) void uploadRecordedVoiceClip(clip);
+        engine.destroy();
+      });
+    } else {
+      engine?.destroy();
+    }
     voiceEngineRef.current = null;
     sendWs({ type: 'VOICE_LEAVE' });
     setVoiceJoined(false);
@@ -1965,6 +2016,10 @@ export default function RoomPage() {
                           enabled,
                         })
                     : undefined
+                }
+                isRecordingAudio={voiceRecordingAudio}
+                onToggleRecordAudio={
+                  isCreator ? () => void handleToggleVoiceRecordAudio() : undefined
                 }
               />
             )}

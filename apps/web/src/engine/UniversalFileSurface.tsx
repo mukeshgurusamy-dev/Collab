@@ -551,7 +551,7 @@ export default function UniversalFileSurface({
     setLoading(true);
     (async () => {
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { credentials: 'include' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         if (kind === 'docx') {
@@ -648,18 +648,30 @@ export default function UniversalFileSurface({
 
     return () => {
       cancelled = true;
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      if (pendingEditRef.current) {
+        const pending = pendingEditRef.current;
+        pendingEditRef.current = null;
+        onSyncEditRef.current?.(pending);
+      }
     };
   }, [url, filename, kind]);
 
-  // Lazy-render Mermaid diagram whenever textContent changes
+  // Lazy-render Mermaid diagram whenever textContent or darkMode changes
   useEffect(() => {
     if (kind !== 'mermaid' || isEditing || !textContent.trim()) return;
     let cancelled = false;
     (async () => {
       try {
         const mermaid = (await import('mermaid')).default;
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default' });
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: darkMode ? 'dark' : 'default',
+        });
         const renderId = `mmd-${Math.random().toString(36).slice(2, 10)}`;
         const { svg } = await mermaid.render(renderId, textContent);
         if (!cancelled) {
@@ -675,7 +687,7 @@ export default function UniversalFileSurface({
     return () => {
       cancelled = true;
     };
-  }, [kind, isEditing, textContent]);
+  }, [kind, isEditing, textContent, darkMode]);
 
   // Helper to apply incoming collaborative edit without losing local textarea caret position
   const applyEditPayload = (edit: SyncedFileEditPayload) => {
@@ -979,7 +991,11 @@ export default function UniversalFileSurface({
           <button
             onClick={() => void handleScanImageOcr()}
             disabled={ocrProgress !== null}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[#E2DFD7] bg-white px-3 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-50"
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold text-[#2563EB] disabled:opacity-50 ${
+              darkMode
+                ? 'border-zinc-700 bg-zinc-900 hover:bg-zinc-800'
+                : 'border-[#E2DFD7] bg-white hover:bg-[#EFF6FF]'
+            }`}
           >
             <ScanText className="h-3.5 w-3.5" />
             {ocrProgress !== null ? `Scanning… ${ocrProgress}%` : 'Scan Text (OCR)'}
@@ -987,7 +1003,11 @@ export default function UniversalFileSurface({
           <a
             href={url}
             download={filename}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[#E2DFD7] bg-white px-3 py-1.5 text-xs font-medium text-[#18181B] hover:bg-[#F1EFEA]"
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
+              darkMode
+                ? 'border-zinc-700 bg-zinc-900 text-zinc-100 hover:bg-zinc-800'
+                : 'border-[#E2DFD7] bg-white text-[#18181B] hover:bg-[#F1EFEA]'
+            }`}
           >
             <Download className="h-3.5 w-3.5" /> Download {badge}
           </a>
@@ -996,13 +1016,23 @@ export default function UniversalFileSurface({
           const displayedOcr = ocrText ?? (syncedEdit?.textContent || null);
           if (!displayedOcr) return null;
           return (
-            <div className="mt-3 w-full max-w-xl rounded-lg border border-[#E2DFD7] bg-white p-3 text-left text-xs shadow-xs">
+            <div
+              className={`mt-3 w-full max-w-xl rounded-lg border p-3 text-left text-xs shadow-xs ${
+                darkMode
+                  ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
+                  : 'border-[#E2DFD7] bg-white text-[#18181B]'
+              }`}
+            >
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-semibold text-[#18181B]">Extracted Text (Offline OCR)</span>
+                <span className="font-semibold">Extracted Text (Offline OCR)</span>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => void navigator.clipboard?.writeText(displayedOcr)}
-                    className="cursor-pointer rounded border border-[#E2DFD7] px-2 py-0.5 text-[11px] font-medium hover:bg-[#F1EFEA]"
+                    className={`cursor-pointer rounded border px-2 py-0.5 text-[11px] font-medium ${
+                      darkMode
+                        ? 'border-zinc-700 hover:bg-zinc-800'
+                        : 'border-[#E2DFD7] hover:bg-[#F1EFEA]'
+                    }`}
                   >
                     Copy
                   </button>
@@ -1011,13 +1041,13 @@ export default function UniversalFileSurface({
                       setOcrText(null);
                       onSyncEditRef.current?.({ isTable: false, textContent: '' });
                     }}
-                    className="cursor-pointer text-[#71717A] hover:text-[#18181B]"
+                    className="cursor-pointer opacity-70 hover:opacity-100"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
-              <pre className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-[#18181B]">
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[11px]">
                 {displayedOcr}
               </pre>
             </div>
@@ -1029,13 +1059,23 @@ export default function UniversalFileSurface({
 
   if (kind === 'audio') {
     return (
-      <div className="flex min-h-[340px] flex-col items-center justify-center gap-4 bg-[#F8F7F4] p-6 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EFF6FF] text-[#2563EB]">
+      <div
+        className={`flex min-h-[340px] flex-col items-center justify-center gap-4 p-6 text-center ${
+          darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
+        }`}
+      >
+        <div
+          className={`flex h-14 w-14 items-center justify-center rounded-2xl text-[#2563EB] ${
+            darkMode ? 'bg-blue-950/50' : 'bg-[#EFF6FF]'
+          }`}
+        >
           <Music className="h-7 w-7" />
         </div>
         <div>
-          <p className="font-display text-sm font-semibold text-[#18181B]">{filename}</p>
-          <p className="mt-0.5 text-xs text-[#52525B]">{badge} Audio File</p>
+          <p className="font-display text-sm font-semibold">{filename}</p>
+          <p className={`mt-0.5 text-xs ${darkMode ? 'text-zinc-400' : 'text-[#52525B]'}`}>
+            {badge} Audio File
+          </p>
         </div>
         <audio controls preload="metadata" src={url} className="w-full max-w-md" />
         <a
@@ -1077,12 +1117,20 @@ export default function UniversalFileSurface({
 
   if (kind === 'binary') {
     return (
-      <div className="flex min-h-[380px] flex-col items-center justify-center gap-3 bg-[#F8F7F4] p-6 text-center">
-        <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#E2DFD7] bg-white text-xs font-bold text-[#2563EB]">
+      <div
+        className={`flex min-h-[380px] flex-col items-center justify-center gap-3 p-6 text-center ${
+          darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
+        }`}
+      >
+        <div
+          className={`flex h-12 w-12 items-center justify-center rounded-xl border text-xs font-bold text-[#2563EB] ${
+            darkMode ? 'border-zinc-700 bg-zinc-900' : 'border-[#E2DFD7] bg-white'
+          }`}
+        >
           {badge}
         </div>
-        <p className="font-display text-base font-semibold text-[#18181B]">{filename}</p>
-        <p className="max-w-xs text-xs text-[#52525B]">
+        <p className="font-display text-base font-semibold">{filename}</p>
+        <p className={`max-w-xs text-xs ${darkMode ? 'text-zinc-400' : 'text-[#52525B]'}`}>
           Preview is not available for {badge} binary files. Download to open on your device.
         </p>
         <a
@@ -1306,7 +1354,11 @@ export default function UniversalFileSurface({
             <button
               onClick={handleFormatContent}
               title={`Format ${badge}`}
-              className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] hover:text-[#18181B]"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                darkMode
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                  : 'border-[#E2DFD7] bg-white text-[#52525B] hover:text-[#18181B]'
+              }`}
             >
               <Sparkles className="h-3 w-3 text-[#2563EB]" /> Format
             </button>
@@ -1316,13 +1368,21 @@ export default function UniversalFileSurface({
             <>
               <button
                 onClick={addRow}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] hover:text-[#18181B]"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                  darkMode
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-white text-[#52525B] hover:text-[#18181B]'
+                }`}
               >
                 <Plus className="h-3 w-3" /> Row
               </button>
               <button
                 onClick={addColumn}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] hover:text-[#18181B]"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                  darkMode
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-white text-[#52525B] hover:text-[#18181B]'
+                }`}
               >
                 <Plus className="h-3 w-3" /> Col
               </button>
@@ -1333,7 +1393,11 @@ export default function UniversalFileSurface({
             <button
               onClick={handleResetEdits}
               title="Reset to original"
-              className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] hover:text-[#B91C1C]"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium hover:text-[#B91C1C] ${
+                darkMode
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                  : 'border-[#E2DFD7] bg-white text-[#52525B]'
+              }`}
             >
               <RotateCcw className="h-3 w-3" /> Reset
             </button>
@@ -1351,6 +1415,8 @@ export default function UniversalFileSurface({
               className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
                 renderMarkdown
                   ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
+                  : darkMode
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
                   : 'border-[#E2DFD7] bg-white text-[#52525B] hover:text-[#18181B]'
               }`}
             >
@@ -1368,6 +1434,8 @@ export default function UniversalFileSurface({
               className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
                 wrapLines
                   ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
+                  : darkMode
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
                   : 'border-[#E2DFD7] bg-white text-[#52525B] hover:text-[#18181B]'
               }`}
             >
@@ -1377,7 +1445,11 @@ export default function UniversalFileSurface({
 
           <button
             onClick={handleCopy}
-            className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] hover:text-[#18181B]"
+            className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+              darkMode
+                ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                : 'border-[#E2DFD7] bg-white text-[#52525B] hover:text-[#18181B]'
+            }`}
           >
             {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
             {copied ? 'Copied' : 'Copy'}
@@ -1467,10 +1539,17 @@ export default function UniversalFileSurface({
               scheduleSync({ isTable: false, textContent: val });
             }}
             spellCheck
-            className="min-h-[480px] w-full flex-1 resize-none border-0 bg-white p-4 text-sm leading-relaxed text-[#18181B] focus:outline-none"
+            className={`min-h-[480px] w-full flex-1 resize-none border-0 p-4 text-sm leading-relaxed focus:outline-none ${
+              darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
+            }`}
           />
         ) : isDirty ? (
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap bg-white p-5 text-sm leading-relaxed text-[#18181B]">
+          <div
+            ref={scrollRef}
+            className={`min-h-0 flex-1 overflow-auto whitespace-pre-wrap p-5 text-sm leading-relaxed ${
+              darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
+            }`}
+          >
             {textContent}
           </div>
         ) : (
@@ -1483,27 +1562,46 @@ export default function UniversalFileSurface({
           />
         )
       ) : kind === 'xlsx' || kind === 'csv' ? (
-        <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto">
+        <div
+          ref={scrollRef}
+          className={`relative min-h-0 flex-1 overflow-auto ${
+            darkMode ? 'bg-[#141417]' : 'bg-white'
+          }`}
+        >
           <div className="relative inline-block min-w-[880px]">
           {tableRows.length === 0 ? (
-            <p className="p-6 text-center text-xs text-[#52525B]">Empty spreadsheet.</p>
+            <p className={`p-6 text-center text-xs ${darkMode ? 'text-zinc-400' : 'text-[#52525B]'}`}>
+              Empty spreadsheet.
+            </p>
           ) : (
             <table className="min-w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 bg-[#F8F7F4] text-[#18181B]">
+              <thead
+                className={`sticky top-0 ${
+                  darkMode ? 'bg-[#1B1B20] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
+                }`}
+              >
                 <tr>
-                  <th className="border border-[#E2DFD7] px-2 py-1.5 text-[10px] font-semibold text-[#71717A]">
+                  <th
+                    className={`border px-2 py-1.5 text-[10px] font-semibold ${
+                      darkMode ? 'border-zinc-800 text-zinc-400' : 'border-[#E2DFD7] text-[#71717A]'
+                    }`}
+                  >
                     #
                   </th>
                   {tableRows[0].map((cell, ci) => (
                     <th
                       key={ci}
-                      className="border border-[#E2DFD7] px-2 py-1 font-semibold whitespace-nowrap"
+                      className={`border px-2 py-1 font-semibold whitespace-nowrap ${
+                        darkMode ? 'border-zinc-800' : 'border-[#E2DFD7]'
+                      }`}
                     >
                       {isEditing ? (
                         <input
                           value={cell}
                           onChange={(e) => updateCell(0, ci, e.target.value)}
-                          className="w-full min-w-[80px] rounded border border-transparent bg-transparent px-1 py-0.5 font-semibold focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                          className={`w-full min-w-[80px] rounded border border-transparent bg-transparent px-1 py-0.5 font-semibold focus:border-[#2563EB] focus:outline-none ${
+                            darkMode ? 'focus:bg-zinc-900' : 'focus:bg-white'
+                          }`}
                         />
                       ) : (
                         cell || `Col ${ci + 1}`
@@ -1514,20 +1612,35 @@ export default function UniversalFileSurface({
               </thead>
               <tbody>
                 {tableRows.slice(1).map((row, ri) => (
-                  <tr key={ri} className="even:bg-[#FAFAF8] hover:bg-[#EFF6FF]/40">
-                    <td className="border border-[#E2DFD7] px-2 py-1 text-[10px] text-[#71717A]">
+                  <tr
+                    key={ri}
+                    className={
+                      darkMode
+                        ? 'even:bg-zinc-900/50 hover:bg-blue-950/30'
+                        : 'even:bg-[#FAFAF8] hover:bg-[#EFF6FF]/40'
+                    }
+                  >
+                    <td
+                      className={`border px-2 py-1 text-[10px] ${
+                        darkMode ? 'border-zinc-800 text-zinc-400' : 'border-[#E2DFD7] text-[#71717A]'
+                      }`}
+                    >
                       {ri + 1}
                     </td>
                     {row.map((cell, ci) => (
                       <td
                         key={ci}
-                        className="border border-[#E2DFD7] px-2 py-1 text-[#18181B] whitespace-pre-wrap"
+                        className={`border px-2 py-1 whitespace-pre-wrap ${
+                          darkMode ? 'border-zinc-800 text-zinc-100' : 'border-[#E2DFD7] text-[#18181B]'
+                        }`}
                       >
                         {isEditing ? (
                           <input
                             value={cell}
                             onChange={(e) => updateCell(ri + 1, ci, e.target.value)}
-                            className="w-full min-w-[80px] rounded border border-transparent bg-transparent px-1 py-0.5 focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                            className={`w-full min-w-[80px] rounded border border-transparent bg-transparent px-1 py-0.5 focus:border-[#2563EB] focus:outline-none ${
+                              darkMode ? 'focus:bg-zinc-900' : 'focus:bg-white'
+                            }`}
                           />
                         ) : (
                           cell

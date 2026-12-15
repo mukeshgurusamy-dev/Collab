@@ -131,7 +131,7 @@ export function buildCssPreviewHtml(css: string): string {
       </div>
     </div>
     <form onsubmit="return false" style="display:flex;gap:8px;align-items:center;">
-      <input type="text" placeholder="Sample text input..." value="StudyTogether" />
+      <input type="text" placeholder="Sample text input..." value="Collab" />
       <button type="submit">Submit</button>
     </form>
   </div>

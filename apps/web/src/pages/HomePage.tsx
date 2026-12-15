@@ -117,7 +117,7 @@ const FEATURE_STORIES = [
       'Students switch freely between Free View and 1-click smooth Follow Live anytime',
     ],
     image: '/showcase/feature-multifile-grid.jpg',
-    alt: 'StudyTogether 4-panel multitasking grid with live PDF, dot-grid whiteboard, CSV spreadsheet, and Python code',
+    alt: 'Collab 4-panel multitasking grid with live PDF, dot-grid whiteboard, CSV spreadsheet, and Python code',
   },
   {
     badge: 'One File → Multiple Users · 120–240Hz Reflection',
@@ -471,7 +471,7 @@ export default function HomePage() {
           <div className="mx-auto mt-10 max-w-5xl overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white p-2 shadow-xl sm:p-3">
             <img
               src="/showcase/hero-studio-overview.jpg"
-              alt="StudyTogether live classroom studio showing Python code with Two-Layer Teaching Glass, live PDF annotations, Selective Voice, and 120Hz sync"
+              alt="Collab live classroom studio showing Python code with Two-Layer Teaching Glass, live PDF annotations, Selective Voice, and 120Hz sync"
               fetchPriority="high"
               className="aspect-video w-full rounded-xl object-cover"
             />
@@ -512,7 +512,7 @@ export default function HomePage() {
                 Product Walkthrough Video
               </span>
               <h2 className="font-display mt-2 text-2xl font-bold tracking-tight sm:text-3xl">
-                See how StudyTogether works in 45 seconds
+                See how Collab works in 45 seconds
               </h2>
               <p className="mt-1 text-sm text-[#52525B]">
                 Watch every core workflow — from multi-file concurrent editing and live zoom/scroll
@@ -846,7 +846,7 @@ export default function HomePage() {
       <section id="compare" className="border-t border-[#E2DFD7] bg-white py-14 sm:py-16">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 3xl:max-w-7xl 4xl:max-w-[1680px]">
           <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
-            Why students replace 5 apps with StudyTogether
+            Why students replace 5 apps with Collab
           </h2>
           <div className="mt-7 overflow-x-auto rounded-2xl border border-[#E2DFD7]">
             <table className="w-full min-w-[640px] border-collapse text-left text-xs sm:text-sm">
@@ -854,7 +854,7 @@ export default function HomePage() {
                 <tr className="border-b border-[#E2DFD7] bg-[#F8F7F4]">
                   <th className="px-4 py-3.5 font-semibold text-[#52525B]">Capability</th>
                   <th className="bg-[#EFF6FF]/70 px-4 py-3.5 font-display font-bold text-[#2563EB]">
-                    StudyTogether
+                    Collab
                   </th>
                   <th className="px-4 py-3.5 font-semibold text-[#52525B]">Meet / Zoom</th>
                   <th className="px-4 py-3.5 font-semibold text-[#52525B]">Miro / Jamboard</th>

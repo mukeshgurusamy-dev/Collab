@@ -30,7 +30,7 @@ import {
 } from '../engine/export-builder';
 
 function safeFilename(raw: string): string {
-  return raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/\s+/g, ' ').trim() || 'StudyTogether';
+  return raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/\s+/g, ' ').trim() || 'Collab';
 }
 
 export default function ExportPage() {

@@ -110,7 +110,7 @@ export default function FlashcardReviewModal({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'studytogether-flashcards-anki.csv';
+    a.download = 'collab-flashcards-anki.csv';
     document.body.appendChild(a);
     a.click();
     a.remove();

@@ -19,7 +19,7 @@ export default function App() {
     <BrowserRouter>
       {needRefresh && (
         <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-lg border border-[#E2DFD7] bg-[#18181B] px-4 py-2.5 text-xs text-white shadow-lg">
-          <span>A new version of StudyTogether is ready.</span>
+          <span>A new version of Collab is ready.</span>
           <button
             onClick={applyUpdate}
             className="rounded bg-[#2563EB] px-2.5 py-1 font-semibold text-white"
@@ -31,7 +31,7 @@ export default function App() {
       <Suspense
         fallback={
           <div className="flex min-h-screen items-center justify-center bg-[#F8F7F4] text-sm text-[#52525B]">
-            Loading StudyTogether...
+            Loading Collab...
           </div>
         }
       >

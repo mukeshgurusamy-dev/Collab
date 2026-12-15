@@ -10,8 +10,8 @@ export default defineConfig({
     VitePWA({
       registerType: 'prompt',
       manifest: {
-        name: 'StudyTogether',
-        short_name: 'StudyTogether',
+        name: 'Collab',
+        short_name: 'Collab',
         description: 'Open your notes with a friend. Point at the exact thing you do not understand. Work it out together, and keep the explanation.',
         theme_color: '#F8F7F4',
         background_color: '#F8F7F4',

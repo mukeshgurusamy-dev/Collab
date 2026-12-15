@@ -73,13 +73,13 @@ export default function CreatorInviteCard({
   };
 
   const fullInviteText = passcode
-    ? `Join "${roomTitle || 'StudyTogether Classroom'}" on StudyTogether\nLink: ${joinUrl}\nPassword: ${passcode}`
-    : `Join "${roomTitle || 'StudyTogether Classroom'}" on StudyTogether\nLink: ${joinUrl}`;
+    ? `Join "${roomTitle || 'Collab Room'}" on Collab\nLink: ${joinUrl}\nPassword: ${passcode}`
+    : `Join "${roomTitle || 'Collab Room'}" on Collab\nLink: ${joinUrl}`;
 
   const handleNativeShare = async () => {
     try {
       await navigator.share({
-        title: roomTitle || 'StudyTogether Classroom',
+        title: roomTitle || 'Collab Room',
         text: fullInviteText,
         url: joinUrl,
       });

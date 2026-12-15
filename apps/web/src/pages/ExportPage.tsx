@@ -8,10 +8,10 @@ import {
   ChevronUp,
   Download,
   FileArchive,
-  FolderOpen,
+  Files,
   Lock,
-  PenTool,
-  Sparkles,
+  NotebookPen,
+  Package,
   Square,
   Video,
 } from 'lucide-react';
@@ -123,26 +123,26 @@ export default function ExportPage() {
     title: string;
     badge?: string;
     desc: string;
-    icon: typeof Sparkles;
+    icon: typeof Package;
   }> = [
     {
       id: 'both',
       title: 'Complete Pack',
       badge: 'Recommended',
       desc: 'Clean originals + annotated files with drawings & notes',
-      icon: Sparkles,
+      icon: Package,
     },
     {
       id: 'annotated',
       title: 'Class Work & Notes',
       desc: 'Whiteboard, drawings, edited code, outputs & your notes',
-      icon: PenTool,
+      icon: NotebookPen,
     },
     {
       id: 'originals',
       title: 'Clean Originals Only',
       desc: 'Untouched uploaded files for fresh practice',
-      icon: FolderOpen,
+      icon: Files,
     },
   ];
 

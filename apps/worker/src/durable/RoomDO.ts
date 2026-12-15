@@ -73,9 +73,11 @@ export class RoomDO extends DurableObject<Env> {
     { docId: string; scrollRatioY: number; scrollRatioX: number; zoom?: number; updatedAt: number }
   > = {};
   private lastScrollPersistAt = 0;
+  private scrollFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private lastReplayEditAt = new Map<string, number>();
   private docEditsMap: Record<string, Record<string, unknown>> = {};
   private lastDocEditPersistAt = new Map<string, number>();
+  private docEditFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private invalidateParticipantsCache() {
     this.participantCache.clear();
@@ -138,6 +140,41 @@ export class RoomDO extends DurableObject<Env> {
       Object.entries(heatObj).map(([k, arr]) => [k, new Set(arr)])
     );
     this.docCollabMap = this.loadJsonMeta('state:docCollab', {});
+    this.voiceAllowStudentsAll = this.loadJsonMeta<boolean>('state:voiceAllowStudentsAll', true);
+    const savedVoicePeers = this.loadJsonMeta<
+      Array<{
+        participantId: string;
+        displayName: string;
+        role: 'creator' | 'editor' | 'viewer';
+        isMuted: boolean;
+        isSpeaking: boolean;
+        targetMode: VoiceTargetMode;
+        targetIds: string[];
+        joinedAt: number;
+      }>
+    >('state:voicePeers', []);
+    const connectedIds = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      if (att?.participantId) connectedIds.add(att.participantId);
+    }
+    this.voicePeers.clear();
+    for (const peer of savedVoicePeers) {
+      if (connectedIds.size === 0 || connectedIds.has(peer.participantId)) {
+        this.voicePeers.set(peer.participantId, peer);
+      }
+    }
+    const rawPresenter = this.getMeta('presenterDoc');
+    if (rawPresenter) {
+      try {
+        const parsed = JSON.parse(rawPresenter);
+        if (typeof parsed?.docId === 'string') {
+          this.presenterDocCache = { docId: parsed.docId, page: Number(parsed.page) || 1 };
+        }
+      } catch {
+        // ignore
+      }
+    }
     try {
       this.sql.exec('ALTER TABLE question_replies ADD COLUMN parent_reply_id TEXT');
     } catch {
@@ -225,6 +262,51 @@ export class RoomDO extends DurableObject<Env> {
     }
     if (changed) {
       this.saveJsonMeta('state:docCollab', this.docCollabMap);
+    }
+  }
+
+  private persistVoiceRoomState() {
+    this.saveJsonMeta('state:voiceAllowStudentsAll', this.voiceAllowStudentsAll);
+    this.saveJsonMeta('state:voicePeers', Array.from(this.voicePeers.values()));
+  }
+
+  private cleanupDepartedParticipant(participantId: string, closeSockets: boolean) {
+    this.releaseTurnsHeldBy(participantId);
+    if (this.voicePeers.delete(participantId)) {
+      this.persistVoiceRoomState();
+      this.broadcastAdmitted({
+        type: 'VOICE_ROOM_STATE',
+        voiceRoom: this.serializeVoiceRoom(),
+      });
+    }
+    if (this.speakingQueue.some((q) => q.participantId === participantId)) {
+      this.speakingQueue = this.speakingQueue.filter((q) => q.participantId !== participantId);
+      this.saveJsonMeta('state:speakingQueue', this.speakingQueue);
+      this.broadcastAdmitted({ type: 'SPEAKING_QUEUE_UPDATED', queue: this.speakingQueue });
+    }
+    if (this.slowDownSet.delete(participantId)) {
+      this.saveJsonMeta('state:slowDown', Array.from(this.slowDownSet));
+      this.broadcastAdmitted({ type: 'SLOW_DOWN_COUNT', count: this.slowDownSet.size });
+    }
+    this.broadcastAdmitted({
+      type: 'LINE_FOCUS_BROADCAST',
+      participantId,
+      displayName: '',
+      role: 'viewer',
+      docId: '',
+      line: 0,
+    });
+    if (closeSockets) {
+      for (const s of this.ctx.getWebSockets()) {
+        const att = s.deserializeAttachment() as WsAttachment | null;
+        if (att?.participantId === participantId) {
+          try {
+            s.close(1000, 'Participant departed');
+          } catch {
+            // ignore
+          }
+        }
+      }
     }
   }
 
@@ -834,7 +916,12 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     const participant = await this.getParticipantStatus(participantId);
-    if (!participant || participant.status === 'declined' || participant.status === 'removed') {
+    if (
+      !participant ||
+      participant.status === 'declined' ||
+      participant.status === 'removed' ||
+      participant.status === 'left'
+    ) {
       return new Response('Forbidden', { status: 403 });
     }
 
@@ -974,21 +1061,45 @@ export class RoomDO extends DurableObject<Env> {
           msg.participantId
         );
         this.invalidateParticipantsCache();
-        this.releaseTurnsHeldBy(msg.participantId);
         this.sendToParticipant(msg.participantId, { type: 'ADMISSION_DECLINED' });
+        this.cleanupDepartedParticipant(msg.participantId, true);
         break;
       }
       case 'TOGGLE_EDIT': {
         if (sender.role !== 'creator') return;
+        const nextRole: 'editor' | 'viewer' = msg.canEdit ? 'editor' : 'viewer';
         this.sql.exec(
           "UPDATE participants SET can_edit = ?, role = ? WHERE id = ? AND role != 'creator'",
           msg.canEdit ? 1 : 0,
-          msg.canEdit ? 'editor' : 'viewer',
+          nextRole,
           msg.participantId
         );
         this.invalidateParticipantsCache();
+        for (const s of this.ctx.getWebSockets()) {
+          const att = s.deserializeAttachment() as WsAttachment | null;
+          if (att?.participantId === msg.participantId && att.role !== 'creator') {
+            s.serializeAttachment({ ...att, role: nextRole });
+          }
+        }
         if (!msg.canEdit) {
           this.releaseTurnsHeldBy(msg.participantId);
+        }
+        const vPeer = this.voicePeers.get(msg.participantId);
+        if (vPeer && vPeer.role !== 'creator') {
+          const clampedTarget: VoiceTargetMode =
+            nextRole === 'viewer' && vPeer.targetMode === 'all' && !this.voiceAllowStudentsAll
+              ? 'staff'
+              : vPeer.targetMode;
+          this.voicePeers.set(msg.participantId, {
+            ...vPeer,
+            role: nextRole,
+            targetMode: clampedTarget,
+          });
+          this.persistVoiceRoomState();
+          this.broadcastAdmitted({
+            type: 'VOICE_ROOM_STATE',
+            voiceRoom: this.serializeVoiceRoom(),
+          });
         }
         this.broadcastAdmitted({
           type: 'PERMISSION_CHANGED',
@@ -1013,11 +1124,11 @@ export class RoomDO extends DurableObject<Env> {
           msg.participantId
         );
         this.invalidateParticipantsCache();
-        this.releaseTurnsHeldBy(msg.participantId);
         this.sendToParticipant(msg.participantId, {
           type: 'REMOVED_FROM_ROOM',
           reason: msg.reason,
         });
+        this.cleanupDepartedParticipant(msg.participantId, true);
         this.broadcastAdmitted({
           type: 'PARTICIPANTS_UPDATED',
           participants: this.sql
@@ -1279,6 +1390,7 @@ export class RoomDO extends DurableObject<Env> {
           targetIds,
           joinedAt: Date.now(),
         });
+        this.persistVoiceRoomState();
         this.broadcastAdmitted({
           type: 'VOICE_ROOM_STATE',
           voiceRoom: this.serializeVoiceRoom(),
@@ -1287,6 +1399,7 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'VOICE_LEAVE': {
         if (this.voicePeers.delete(sender.id)) {
+          this.persistVoiceRoomState();
           this.broadcastAdmitted({
             type: 'VOICE_ROOM_STATE',
             voiceRoom: this.serializeVoiceRoom(),
@@ -1318,6 +1431,7 @@ export class RoomDO extends DurableObject<Env> {
           targetMode: nextMode,
           targetIds: nextTargetIds,
         });
+        this.persistVoiceRoomState();
         this.broadcastAdmitted({
           type: 'VOICE_ROOM_STATE',
           voiceRoom: this.serializeVoiceRoom(),
@@ -1346,6 +1460,7 @@ export class RoomDO extends DurableObject<Env> {
               isMuted: true,
               isSpeaking: false,
             });
+            this.persistVoiceRoomState();
             this.sendToParticipant(msg.targetParticipantId, {
               type: 'VOICE_FORCE_MUTE',
               by: attachment.displayName,
@@ -1364,6 +1479,7 @@ export class RoomDO extends DurableObject<Env> {
               }
             }
           }
+          this.persistVoiceRoomState();
           this.broadcastAdmitted({
             type: 'VOICE_ROOM_STATE',
             voiceRoom: this.serializeVoiceRoom(),
@@ -1402,6 +1518,9 @@ export class RoomDO extends DurableObject<Env> {
         this.setMeta('layout', JSON.stringify(layout));
         const lead = msg.panels[0];
         if (lead?.docId) {
+          const presenter = { docId: lead.docId, page: lead.page ?? 1 };
+          this.presenterDocCache = presenter;
+          this.setMeta('presenterDoc', JSON.stringify(presenter));
           this.recordReplayEvent('navigate', lead.docId, lead.page ?? 1, attachment.displayName, {
             docId: lead.docId,
             page: lead.page ?? 1,
@@ -1517,6 +1636,26 @@ export class RoomDO extends DurableObject<Env> {
           msg.docId
         );
         if (res.rowsWritten > 0) {
+          if (msg.docId in this.docCollabMap) {
+            delete this.docCollabMap[msg.docId];
+            this.saveJsonMeta('state:docCollab', this.docCollabMap);
+          }
+          const pendingTimer = this.docEditFlushTimers.get(msg.docId);
+          if (pendingTimer) {
+            clearTimeout(pendingTimer);
+            this.docEditFlushTimers.delete(msg.docId);
+          }
+          delete this.docEditsMap[msg.docId];
+          this.lastDocEditPersistAt.delete(msg.docId);
+          this.sql.exec('DELETE FROM room_meta WHERE key = ?', `doc_edit:${msg.docId}`);
+
+          if (this.presenterDocCache?.docId === msg.docId) {
+            const fallbackPresenter = { docId: 'wb-default', page: 1 };
+            this.presenterDocCache = fallbackPresenter;
+            this.setMeta('presenterDoc', JSON.stringify(fallbackPresenter));
+            this.broadcastAdmitted({ type: 'PRESENTER_NAVIGATED', presenter: fallbackPresenter });
+          }
+
           const layoutRaw = this.getMeta('layout');
           if (layoutRaw) {
             try {
@@ -1532,6 +1671,7 @@ export class RoomDO extends DurableObject<Env> {
                 });
                 if (changed) {
                   this.setMeta('layout', JSON.stringify(layout));
+                  this.broadcastAdmitted({ type: 'LAYOUT_UPDATED', layout });
                 }
               }
             } catch {
@@ -1586,8 +1726,24 @@ export class RoomDO extends DurableObject<Env> {
           msg.isRunning !== undefined ||
           msg.isEditing === false;
         if (isMilestone || now - lastSaved >= 450) {
+          const prevTimer = this.docEditFlushTimers.get(msg.docId);
+          if (prevTimer) {
+            clearTimeout(prevTimer);
+            this.docEditFlushTimers.delete(msg.docId);
+          }
           this.lastDocEditPersistAt.set(msg.docId, now);
           this.setMeta(`doc_edit:${msg.docId}`, JSON.stringify(editPayload));
+        } else if (!this.docEditFlushTimers.has(msg.docId)) {
+          const docIdToFlush = msg.docId;
+          const timer = setTimeout(() => {
+            this.docEditFlushTimers.delete(docIdToFlush);
+            const latest = this.docEditsMap[docIdToFlush];
+            if (latest) {
+              this.lastDocEditPersistAt.set(docIdToFlush, Date.now());
+              this.setMeta(`doc_edit:${docIdToFlush}`, JSON.stringify(latest));
+            }
+          }, 480);
+          this.docEditFlushTimers.set(docIdToFlush, timer);
         }
         // Record lightweight replay timeline milestone (debounced 1.2s or immediately on code run)
         const lastReplayAt = this.lastReplayEditAt.get(msg.docId) ?? 0;
@@ -1696,8 +1852,18 @@ export class RoomDO extends DurableObject<Env> {
         );
         // Persist lazily (only on zoom change or every 600ms) so late joiners still get latest scroll without slowing live frames
         if (zoomChanged || now - this.lastScrollPersistAt >= 600) {
+          if (this.scrollFlushTimer) {
+            clearTimeout(this.scrollFlushTimer);
+            this.scrollFlushTimer = null;
+          }
           this.lastScrollPersistAt = now;
           this.setMeta('state:presenterScrolls', JSON.stringify(this.presenterScrollsMap));
+        } else if (!this.scrollFlushTimer) {
+          this.scrollFlushTimer = setTimeout(() => {
+            this.scrollFlushTimer = null;
+            this.lastScrollPersistAt = Date.now();
+            this.setMeta('state:presenterScrolls', JSON.stringify(this.presenterScrollsMap));
+          }, 620);
         }
         break;
       }
@@ -1893,8 +2059,8 @@ export class RoomDO extends DurableObject<Env> {
           sender.id
         );
         this.invalidateParticipantsCache();
-        this.releaseTurnsHeldBy(sender.id);
         ws.send(JSON.stringify({ type: 'LEFT_SNAPSHOT_READY', leftSeq: seq }));
+        this.cleanupDepartedParticipant(sender.id, false);
         this.broadcastAdmitted(
           {
             type: 'PARTICIPANTS_UPDATED',
@@ -2170,8 +2336,22 @@ export class RoomDO extends DurableObject<Env> {
         return att?.participantId === closingAtt.participantId;
       });
       if (!stillConnected) {
+        for (const [docId, timer] of this.docEditFlushTimers.entries()) {
+          clearTimeout(timer);
+          this.docEditFlushTimers.delete(docId);
+          const latest = this.docEditsMap[docId];
+          if (latest) {
+            this.setMeta(`doc_edit:${docId}`, JSON.stringify(latest));
+          }
+        }
+        if (this.scrollFlushTimer) {
+          clearTimeout(this.scrollFlushTimer);
+          this.scrollFlushTimer = null;
+          this.setMeta('state:presenterScrolls', JSON.stringify(this.presenterScrollsMap));
+        }
         this.releaseTurnsHeldBy(closingAtt.participantId);
         if (this.voicePeers.delete(closingAtt.participantId)) {
+          this.persistVoiceRoomState();
           this.broadcastAdmitted({
             type: 'VOICE_ROOM_STATE',
             voiceRoom: this.serializeVoiceRoom(),

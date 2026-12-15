@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   /* 9-Tier Responsive Breakpoint System: Small Mobile -> 4K / Classroom TV */

@@ -76,25 +76,25 @@ export default function FocusPomodoroBar({
   };
 
   return (
-    <div className="absolute right-0 top-10 z-40 w-80 max-w-[92vw] rounded-xl border border-[#E2DFD7] bg-white p-3.5 text-xs shadow-xl">
-      <div className="flex items-center justify-between border-b border-[#E2DFD7] pb-2">
+    <div className="absolute right-0 top-10 z-40 w-80 max-w-[92vw] rounded-xl border border-[#E2DFD7] bg-white p-3.5 text-xs shadow-xl dark:border-zinc-700 dark:bg-[#1B1B20] dark:text-zinc-100">
+      <div className="flex items-center justify-between border-b border-[#E2DFD7] pb-2 dark:border-zinc-800">
         <div>
-          <p className="font-display text-sm font-bold text-[#18181B]">
+          <p className="font-display text-sm font-bold text-[#18181B] dark:text-zinc-100">
             {timer.mode === 'focus' ? 'Shared Focus Block' : 'Shared Break'}
           </p>
-          <p className="text-[11px] text-[#52525B]">Body-doubling rhythm — camera never required</p>
+          <p className="text-[11px] text-[#52525B] dark:text-zinc-400">Body-doubling rhythm — camera never required</p>
         </div>
         <button
           onClick={onClose}
-          className="rounded p-1 text-[#71717A] hover:bg-[#F1EFEA] hover:text-[#18181B]"
+          className="rounded p-1 text-[#71717A] hover:bg-[#F1EFEA] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Timer Display & Controls */}
-      <div className="my-3 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3 text-center">
-        <div className="font-mono-code text-3xl font-bold tracking-tight text-[#18181B]">
+      <div className="my-3 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-3 text-center dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="font-mono-code text-3xl font-bold tracking-tight text-[#18181B] dark:text-zinc-100">
           {formatTimerClock(displayRemainingSec)}
         </div>
         {canControl ? (
@@ -123,7 +123,7 @@ export default function FocusPomodoroBar({
                     durationSec: timer.durationSec,
                   })
                 }
-                className="inline-flex items-center gap-1 rounded-md border border-[#E2DFD7] bg-white px-2.5 py-1 font-medium text-[#52525B] hover:text-[#18181B]"
+                className="inline-flex items-center gap-1 rounded-md border border-[#E2DFD7] bg-white px-2.5 py-1 font-medium text-[#52525B] hover:text-[#18181B] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
               >
                 <RotateCcw className="h-3 w-3" /> Reset
               </button>
@@ -133,7 +133,7 @@ export default function FocusPomodoroBar({
                 onClick={() =>
                   onUpdateTimer({ mode: 'focus', running: false, remainingSec: 25 * 60, durationSec: 25 * 60 })
                 }
-                className="rounded border border-[#E2DFD7] bg-white px-2 py-0.5 hover:bg-[#EFF6FF]"
+                className="rounded border border-[#E2DFD7] bg-white px-2 py-0.5 hover:bg-[#EFF6FF] dark:border-zinc-700 dark:bg-zinc-800 dark:hover:bg-zinc-700"
               >
                 25m Focus
               </button>
@@ -141,7 +141,7 @@ export default function FocusPomodoroBar({
                 onClick={() =>
                   onUpdateTimer({ mode: 'focus', running: false, remainingSec: 50 * 60, durationSec: 50 * 60 })
                 }
-                className="rounded border border-[#E2DFD7] bg-white px-2 py-0.5 hover:bg-[#EFF6FF]"
+                className="rounded border border-[#E2DFD7] bg-white px-2 py-0.5 hover:bg-[#EFF6FF] dark:border-zinc-700 dark:bg-zinc-800 dark:hover:bg-zinc-700"
               >
                 50m Deep
               </button>
@@ -149,14 +149,14 @@ export default function FocusPomodoroBar({
                 onClick={() =>
                   onUpdateTimer({ mode: 'break', running: false, remainingSec: 5 * 60, durationSec: 5 * 60 })
                 }
-                className="rounded border border-[#E2DFD7] bg-white px-2 py-0.5 hover:bg-[#F0FDF4]"
+                className="rounded border border-[#E2DFD7] bg-white px-2 py-0.5 hover:bg-[#F0FDF4] dark:border-zinc-700 dark:bg-zinc-800 dark:hover:bg-zinc-700"
               >
                 5m Break
               </button>
             </div>
           </>
         ) : (
-          <p className="mt-1.5 text-[11px] text-[#52525B]">
+          <p className="mt-1.5 text-[11px] text-[#52525B] dark:text-zinc-400">
             {timer.running ? 'Synced live with room' : 'Paused — ready when host starts'}
           </p>
         )}
@@ -164,7 +164,7 @@ export default function FocusPomodoroBar({
 
       {/* 0-KB Web Audio Focus Soundscape */}
       <div className="mb-3">
-        <p className="mb-1.5 flex items-center gap-1 font-semibold text-[#18181B]">
+        <p className="mb-1.5 flex items-center gap-1 font-semibold text-[#18181B] dark:text-zinc-100">
           <Volume2 className="h-3.5 w-3.5 text-[#2563EB]" /> Focus Noise (Private to you)
         </p>
         <div className="grid grid-cols-4 gap-1">
@@ -174,8 +174,8 @@ export default function FocusPomodoroBar({
               onClick={() => selectNoise(k)}
               className={`rounded-md border py-1 text-[11px] font-medium capitalize ${
                 noise === k
-                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
-                  : 'border-[#E2DFD7] bg-white text-[#52525B] hover:bg-[#F1EFEA]'
+                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:bg-blue-950/50 dark:text-blue-300'
+                  : 'border-[#E2DFD7] bg-white text-[#52525B] hover:bg-[#F1EFEA] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
               }`}
             >
               {k}
@@ -186,7 +186,7 @@ export default function FocusPomodoroBar({
 
       {/* Personal Session Goals */}
       <div>
-        <p className="mb-1.5 font-semibold text-[#18181B]">
+        <p className="mb-1.5 font-semibold text-[#18181B] dark:text-zinc-100">
           My Session Goals ({goals.filter((g) => g.done).length}/{goals.length})
         </p>
         <form onSubmit={addGoal} className="mb-2 flex gap-1">
@@ -194,11 +194,11 @@ export default function FocusPomodoroBar({
             value={goalInput}
             onChange={(e) => setGoalInput(e.target.value)}
             placeholder="e.g. Finish Ch. 4 exercises..."
-            className="flex-1 rounded border border-[#E2DFD7] px-2 py-1 text-xs"
+            className="flex-1 rounded border border-[#E2DFD7] px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           />
           <button
             type="submit"
-            className="inline-flex items-center rounded bg-[#18181B] px-2 py-1 text-white hover:bg-zinc-800"
+            className="inline-flex items-center rounded bg-[#18181B] px-2 py-1 text-white hover:bg-zinc-800 dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8]"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -208,7 +208,7 @@ export default function FocusPomodoroBar({
             {goals.map((g) => (
               <div
                 key={g.id}
-                className="flex items-center justify-between gap-1.5 rounded border border-[#E2DFD7] bg-[#F8F7F4] px-2 py-1"
+                className="flex items-center justify-between gap-1.5 rounded border border-[#E2DFD7] bg-[#F8F7F4] px-2 py-1 dark:border-zinc-800 dark:bg-zinc-900"
               >
                 <button
                   onClick={() =>
@@ -217,12 +217,12 @@ export default function FocusPomodoroBar({
                     )
                   }
                   className={`flex flex-1 items-center gap-1.5 text-left ${
-                    g.done ? 'line-through text-[#71717A]' : 'text-[#18181B]'
+                    g.done ? 'line-through text-[#71717A] dark:text-zinc-500' : 'text-[#18181B] dark:text-zinc-100'
                   }`}
                 >
                   <span
                     className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
-                      g.done ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-zinc-400 bg-white'
+                      g.done ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-zinc-400 bg-white dark:border-zinc-600 dark:bg-zinc-800'
                     }`}
                   >
                     {g.done && <Check className="h-2.5 w-2.5" />}
@@ -231,7 +231,7 @@ export default function FocusPomodoroBar({
                 </button>
                 <button
                   onClick={() => setGoals((prev) => prev.filter((x) => x.id !== g.id))}
-                  className="text-[#71717A] hover:text-red-600"
+                  className="text-[#71717A] hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>

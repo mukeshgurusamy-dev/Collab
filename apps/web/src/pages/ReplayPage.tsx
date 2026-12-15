@@ -369,7 +369,7 @@ export default function ReplayPage() {
   return (
     <div
       className={`flex h-screen flex-col overflow-hidden ${
-        isDark ? 'bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
+        isDark ? 'dark bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
       }`}
     >
       {/* Top Header */}

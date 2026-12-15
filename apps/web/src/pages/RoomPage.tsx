@@ -1863,7 +1863,7 @@ export default function RoomPage() {
   return (
     <div
       className={`flex h-[100dvh] flex-col overflow-hidden transition-colors ${
-        isDarkUi ? 'bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
+        isDarkUi ? 'dark bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
       }`}
     >
       {/* Clean, Uncluttered 2-Row Studio Header */}
@@ -3339,24 +3339,24 @@ export default function RoomPage() {
               onClick={() => setDrawerTab(null)}
               className="fixed inset-0 z-30 bg-black/30 lg:hidden"
             />
-            <aside className="fixed inset-x-0 bottom-0 z-40 flex h-[74dvh] flex-col rounded-t-2xl border-t border-[#E2DFD7] bg-white shadow-2xl lg:static lg:z-auto lg:h-auto lg:w-80 lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:shadow-none xl:w-96 4xl:w-[420px]">
-              <div className="flex items-center justify-between border-b border-[#E2DFD7] pr-2 text-xs font-medium">
+            <aside className="fixed inset-x-0 bottom-0 z-40 flex h-[74dvh] flex-col rounded-t-2xl border-t border-[#E2DFD7] bg-white shadow-2xl dark:border-zinc-800 dark:bg-[#141417] dark:text-zinc-100 lg:static lg:z-auto lg:h-auto lg:w-80 lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:shadow-none xl:w-96 4xl:w-[420px]">
+              <div className="flex items-center justify-between border-b border-[#E2DFD7] pr-2 text-xs font-medium dark:border-zinc-800">
                 <div className="flex flex-1">
                   <button
                     onClick={() => setDrawerTab('qa')}
-                    className={`flex-1 py-2.5 ${drawerTab === 'qa' ? 'border-b-2 border-[#2563EB] text-[#2563EB]' : 'text-[#52525B]'}`}
+                    className={`flex-1 py-2.5 ${drawerTab === 'qa' ? 'border-b-2 border-[#2563EB] text-[#2563EB] dark:text-blue-400' : 'text-[#52525B] dark:text-zinc-400'}`}
                   >
                     <MessageSquare className="mr-1 inline h-3.5 w-3.5" /> Comments ({store.questions.length})
                   </button>
                   <button
                     onClick={() => setDrawerTab('notes')}
-                    className={`flex-1 py-2.5 ${drawerTab === 'notes' ? 'border-b-2 border-[#2563EB] text-[#2563EB]' : 'text-[#52525B]'}`}
+                    className={`flex-1 py-2.5 ${drawerTab === 'notes' ? 'border-b-2 border-[#2563EB] text-[#2563EB] dark:text-blue-400' : 'text-[#52525B] dark:text-zinc-400'}`}
                   >
                     <FileText className="mr-1 inline h-3.5 w-3.5" /> Notes
                   </button>
                   <button
                     onClick={() => setDrawerTab('participants')}
-                    className={`flex-1 py-2.5 ${drawerTab === 'participants' ? 'border-b-2 border-[#2563EB] text-[#2563EB]' : 'text-[#52525B]'}`}
+                    className={`flex-1 py-2.5 ${drawerTab === 'participants' ? 'border-b-2 border-[#2563EB] text-[#2563EB] dark:text-blue-400' : 'text-[#52525B] dark:text-zinc-400'}`}
                   >
                     <Users className="mr-1 inline h-3.5 w-3.5" /> People
                   </button>
@@ -3364,7 +3364,7 @@ export default function RoomPage() {
                 <button
                   onClick={() => setDrawerTab(null)}
                   title="Close panel"
-                  className="rounded-md p-1.5 text-[#52525B] hover:bg-[#F1EFEA]"
+                  className="rounded-md p-1.5 text-[#52525B] hover:bg-[#F1EFEA] dark:text-zinc-400 dark:hover:bg-zinc-800"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -3437,8 +3437,8 @@ export default function RoomPage() {
 
             {drawerTab === 'notes' && (
               <div className="flex flex-1 flex-col overflow-y-auto p-3">
-                <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#52525B]">
-                  <span className="font-semibold text-[#18181B]">Private Notes</span>
+                <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#52525B] dark:text-zinc-400">
+                  <span className="font-semibold text-[#18181B] dark:text-zinc-100">Private Notes</span>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -3447,14 +3447,14 @@ export default function RoomPage() {
                         setMyNoteText('');
                         setNoteLinkedDocIds([activeDoc.id]);
                       }}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#2563EB]/40 bg-[#EFF6FF] px-2 py-0.5 font-semibold text-[#2563EB] hover:bg-blue-100"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#2563EB]/40 bg-[#EFF6FF] px-2 py-0.5 font-semibold text-[#2563EB] hover:bg-blue-100 dark:bg-blue-950/50 dark:text-blue-300"
                     >
                       <Plus className="h-3 w-3" /> New Note
                     </button>
                     <button
                       onClick={handleSaveBookmark}
                       title="Save current page bookmark"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#18181B] hover:bg-[#F1EFEA]"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#18181B] hover:bg-[#F1EFEA] dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                     >
                       <Bookmark className="h-3 w-3" /> Bookmark
                     </button>
@@ -3468,7 +3468,7 @@ export default function RoomPage() {
                           )
                         }
                         title="Turn this note into an FSRS flashcard"
-                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#2563EB] hover:bg-[#EFF6FF]"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#2563EB] hover:bg-[#EFF6FF] dark:border-zinc-700 dark:text-blue-400 dark:hover:bg-zinc-800"
                       >
                         <BrainCircuit className="h-3 w-3" /> + Card
                       </button>
@@ -3477,9 +3477,9 @@ export default function RoomPage() {
                 </div>
 
                 {/* Multi-File Attachment Selector: Choose 1 or multiple room files for this Private Note */}
-                <div className="mb-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2">
+                <div className="mb-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2 dark:border-zinc-800 dark:bg-[#1B1B20]">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B] dark:text-zinc-400">
                       Attach note to file(s) ({noteLinkedDocIds.length} selected)
                     </span>
                     <button
@@ -3489,7 +3489,7 @@ export default function RoomPage() {
                         setNoteLinkedDocIds(allIds);
                         if (myNoteText.trim()) void persistPrivateNoteRecord(myNoteText, allIds);
                       }}
-                      className="cursor-pointer text-[10px] font-semibold text-[#2563EB] hover:underline"
+                      className="cursor-pointer text-[10px] font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
                     >
                       Select all
                     </button>
@@ -3507,7 +3507,7 @@ export default function RoomPage() {
                           className={`inline-flex max-w-[140px] cursor-pointer items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
                             selected
                               ? 'border-[#2563EB] bg-[#2563EB] text-white'
-                              : 'border-[#E2DFD7] bg-white text-[#52525B] hover:border-[#2563EB]/50'
+                              : 'border-[#E2DFD7] bg-white text-[#52525B] hover:border-[#2563EB]/50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300'
                           }`}
                         >
                           <span className="truncate">{label}</span>
@@ -3518,11 +3518,11 @@ export default function RoomPage() {
                 </div>
 
                 {isIosNonStandalone && (
-                  <p className="mb-2 rounded bg-[#FFFBEB] px-2 py-1 text-[11px] text-[#B45309]">
+                  <p className="mb-2 rounded bg-[#FFFBEB] px-2 py-1 text-[11px] text-[#B45309] dark:bg-amber-950/50 dark:text-amber-300">
                     iOS Safari clears web notes after 7 inactive days—download your Study Pack or install the app to keep forever.
                   </p>
                 )}
-                <div className="mb-1 flex items-center justify-between text-[10px] text-[#71717A]">
+                <div className="mb-1 flex items-center justify-between text-[10px] text-[#71717A] dark:text-zinc-400">
                   <span>{noteStatus}</span>
                   <span>Appears under linked file(s) in Download Pack</span>
                 </div>
@@ -3530,13 +3530,13 @@ export default function RoomPage() {
                   value={myNoteText}
                   onChange={(e) => void handleSaveNote(e.target.value)}
                   placeholder="Write your private notes for the selected file(s)... Automatically placed under each linked file when you Download Pack."
-                  className="min-h-[120px] rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2.5 text-xs leading-relaxed focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                  className="min-h-[120px] rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2.5 text-xs leading-relaxed focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-[#1B1B20] dark:text-zinc-100 dark:focus:bg-zinc-900"
                 />
 
                 {/* Saved Multi-File Private Notes List */}
                 {privateNoteRecords.filter((n) => n.text.trim().length > 0).length > 0 && (
-                  <div className="mt-3 border-t border-[#E2DFD7] pt-2.5">
-                    <p className="mb-1.5 text-[11px] font-semibold text-[#18181B]">
+                  <div className="mt-3 border-t border-[#E2DFD7] pt-2.5 dark:border-zinc-800">
+                    <p className="mb-1.5 text-[11px] font-semibold text-[#18181B] dark:text-zinc-100">
                       Saved Private Notes ({privateNoteRecords.filter((n) => n.text.trim().length > 0).length})
                     </p>
                     <div className="max-h-36 space-y-1.5 overflow-y-auto">
@@ -3557,8 +3557,8 @@ export default function RoomPage() {
                               key={n.id}
                               className={`flex items-start justify-between gap-1.5 rounded-lg border p-2 text-xs ${
                                 isCurrent
-                                  ? 'border-[#2563EB] bg-[#EFF6FF]/60'
-                                  : 'border-[#E2DFD7] bg-[#F8F7F4]'
+                                  ? 'border-[#2563EB] bg-[#EFF6FF]/60 dark:bg-blue-950/40'
+                                  : 'border-[#E2DFD7] bg-[#F8F7F4] dark:border-zinc-800 dark:bg-[#1B1B20]'
                               }`}
                             >
                               <button
@@ -3570,10 +3570,10 @@ export default function RoomPage() {
                                 }}
                                 className="min-w-0 flex-1 cursor-pointer text-left"
                               >
-                                <p className="truncate text-[10px] font-semibold text-[#2563EB]">
+                                <p className="truncate text-[10px] font-semibold text-[#2563EB] dark:text-blue-400">
                                   {linkedTitles}
                                 </p>
-                                <p className="mt-0.5 line-clamp-2 text-[11px] text-[#18181B]">
+                                <p className="mt-0.5 line-clamp-2 text-[11px] text-[#18181B] dark:text-zinc-200">
                                   {n.text}
                                 </p>
                               </button>
@@ -3581,7 +3581,7 @@ export default function RoomPage() {
                                 type="button"
                                 onClick={() => void handleDeletePrivateNote(n.id)}
                                 title="Delete note"
-                                className="cursor-pointer rounded p-0.5 text-[#71717A] hover:bg-red-50 hover:text-red-600"
+                                className="cursor-pointer rounded p-0.5 text-[#71717A] hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
@@ -3593,21 +3593,21 @@ export default function RoomPage() {
                 )}
 
                 {/* Private Personal Files (100% local IndexedDB — never uploaded or visible to anyone else) */}
-                <div className="mt-3 border-t border-[#E2DFD7] pt-2.5">
+                <div className="mt-3 border-t border-[#E2DFD7] pt-2.5 dark:border-zinc-800">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#18181B]">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#18181B] dark:text-zinc-100">
                       <Lock className="h-3 w-3 text-[#2563EB]" /> Private Files ({privateFiles.length})
                     </span>
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#18181B] hover:bg-[#F1EFEA]">
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#18181B] hover:bg-[#F1EFEA] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
                       <Plus className="h-3 w-3" /> Add private file
                       <input type="file" className="hidden" onChange={handleAddPrivateFile} />
                     </label>
                   </div>
-                  <p className="mb-2 text-[10px] text-[#71717A]">
+                  <p className="mb-2 text-[10px] text-[#71717A] dark:text-zinc-400">
                     Stored only on your device. Never visible to the host, editors, or other students.
                   </p>
                   {privateFiles.length === 0 ? (
-                    <p className="rounded border border-dashed border-[#E2DFD7] bg-[#F8F7F4] px-2.5 py-2 text-center text-[11px] text-[#71717A]">
+                    <p className="rounded border border-dashed border-[#E2DFD7] bg-[#F8F7F4] px-2.5 py-2 text-center text-[11px] text-[#71717A] dark:border-zinc-700 dark:bg-[#1B1B20] dark:text-zinc-400">
                       Keep personal PDFs, code, JSON, CSV, DOCX, images, or audio here.
                     </p>
                   ) : (
@@ -3615,16 +3615,16 @@ export default function RoomPage() {
                       {privateFiles.map((pf) => (
                         <div
                           key={pf.id}
-                          className="flex items-center justify-between gap-1.5 rounded border border-[#E2DFD7] bg-[#F8F7F4] px-2 py-1 text-xs"
+                          className="flex items-center justify-between gap-1.5 rounded border border-[#E2DFD7] bg-[#F8F7F4] px-2 py-1 text-xs dark:border-zinc-800 dark:bg-[#1B1B20]"
                         >
                           <button
                             onClick={() => handleOpenPrivateFile(pf)}
                             title={`Open ${pf.name}`}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-[#2563EB]"
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-[#2563EB] dark:hover:text-blue-400"
                           >
                             <FileText className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
                             <span className="truncate font-medium">{pf.name}</span>
-                            <span className="shrink-0 text-[10px] text-[#71717A]">
+                            <span className="shrink-0 text-[10px] text-[#71717A] dark:text-zinc-400">
                               {pf.size >= 1024 * 1024
                                 ? `${(pf.size / (1024 * 1024)).toFixed(1)} MB`
                                 : `${Math.max(1, Math.round(pf.size / 1024))} KB`}
@@ -3637,7 +3637,7 @@ export default function RoomPage() {
                               }
                             }}
                             title={`Delete ${pf.name}`}
-                            className="rounded p-0.5 text-[#71717A] hover:bg-red-50 hover:text-red-600"
+                            className="rounded p-0.5 text-[#71717A] hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40"
                           >
                             <X className="h-3.5 w-3.5" />
                           </button>
@@ -3648,21 +3648,21 @@ export default function RoomPage() {
                 </div>
 
                 {bookmarks.length > 0 && (
-                  <div className="mt-3 border-t border-[#E2DFD7] pt-2.5">
-                    <p className="mb-1.5 text-xs font-semibold text-[#52525B]">
+                  <div className="mt-3 border-t border-[#E2DFD7] pt-2.5 dark:border-zinc-800">
+                    <p className="mb-1.5 text-xs font-semibold text-[#52525B] dark:text-zinc-300">
                       Saved Moments ({bookmarks.length})
                     </p>
                     <div className="max-h-44 space-y-1.5 overflow-y-auto">
                       {bookmarks.map((b) => (
                         <div
                           key={b.id}
-                          className="flex items-center gap-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-1.5 hover:border-[#2563EB]/50"
+                          className="flex items-center gap-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-1.5 hover:border-[#2563EB]/50 dark:border-zinc-800 dark:bg-[#1B1B20]"
                         >
                           {b.snapshotDataUrl && (
                             <img
                               src={b.snapshotDataUrl}
                               alt={b.label}
-                              className="h-9 w-12 shrink-0 rounded border border-[#E2DFD7] bg-white object-cover"
+                              className="h-9 w-12 shrink-0 rounded border border-[#E2DFD7] bg-white object-cover dark:border-zinc-700"
                             />
                           )}
                           <button
@@ -3676,10 +3676,10 @@ export default function RoomPage() {
                             title="Jump straight to this file & page"
                             className="min-w-0 flex-1 cursor-pointer text-left"
                           >
-                            <p className="truncate text-xs font-medium text-[#18181B]">
+                            <p className="truncate text-xs font-medium text-[#18181B] dark:text-zinc-100">
                               {b.label}
                             </p>
-                            <p className="text-[10px] text-[#71717A]">
+                            <p className="text-[10px] text-[#71717A] dark:text-zinc-400">
                               Click to jump · {new Date(b.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                             </p>
                           </button>
@@ -3690,7 +3690,7 @@ export default function RoomPage() {
                               setBookmarks((prev) => prev.filter((item) => item.id !== b.id));
                             }}
                             title="Remove bookmark"
-                            className="rounded p-1 text-[#71717A] hover:bg-red-50 hover:text-red-600"
+                            className="rounded p-1 text-[#71717A] hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40"
                           >
                             <X className="h-3.5 w-3.5" />
                           </button>
@@ -3714,7 +3714,7 @@ export default function RoomPage() {
                   />
                 )}
                 {isCreator && (
-                  <label className="flex items-center justify-between rounded-md border border-[#E2DFD7] bg-[#F8F7F4] px-2.5 py-2 font-medium">
+                  <label className="flex items-center justify-between rounded-md border border-[#E2DFD7] bg-[#F8F7F4] px-2.5 py-2 font-medium dark:border-zinc-800 dark:bg-[#1B1B20]">
                     <span>Auto-admit anyone with password</span>
                     <input
                       type="checkbox"
@@ -3734,8 +3734,8 @@ export default function RoomPage() {
                   }}
                   className={`flex w-full items-center justify-center gap-1.5 rounded-md border py-2 font-medium ${
                     speakingQueue.some((q) => q.participantId === store.me?.id && !q.skipped)
-                      ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
-                      : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#18181B] hover:bg-[#F1EFEA]'
+                      ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#18181B] hover:bg-[#F1EFEA] dark:border-zinc-800 dark:bg-[#1B1B20] dark:text-zinc-100 dark:hover:bg-zinc-800'
                   }`}
                 >
                   <Hand className="h-3.5 w-3.5" />
@@ -3744,8 +3744,8 @@ export default function RoomPage() {
                     : 'Raise Hand (Join Speaking Queue)'}
                 </button>
                 {isCreator && waitingParticipants.length > 0 && (
-                  <div className="space-y-2 rounded-lg border border-[#2563EB]/30 bg-[#EFF6FF] p-2.5">
-                    <p className="font-semibold text-[#2563EB]">Waiting Room</p>
+                  <div className="space-y-2 rounded-lg border border-[#2563EB]/30 bg-[#EFF6FF] p-2.5 dark:bg-blue-950/40">
+                    <p className="font-semibold text-[#2563EB] dark:text-blue-300">Waiting Room</p>
                     {waitingParticipants.map((p) => (
                       <div key={p.id} className="flex items-center justify-between">
                         <span className="font-medium">{p.display_name}</span>
@@ -3758,7 +3758,7 @@ export default function RoomPage() {
                           </button>
                           <button
                             onClick={() => sendWs({ type: 'DECLINE_PARTICIPANT', participantId: p.id })}
-                            className="rounded bg-white px-2 py-0.5 border border-[#E2DFD7]"
+                            className="rounded border border-[#E2DFD7] bg-white px-2 py-0.5 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                           >
                             Decline
                           </button>
@@ -3769,11 +3769,11 @@ export default function RoomPage() {
                 )}
 
                 {speakingQueue.length > 0 && (
-                  <div className="space-y-1.5 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2.5">
-                    <p className="font-semibold text-[#18181B]">Speaking Queue</p>
+                  <div className="space-y-1.5 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-2.5 dark:border-zinc-800 dark:bg-[#1B1B20]">
+                    <p className="font-semibold text-[#18181B] dark:text-zinc-100">Speaking Queue</p>
                     {speakingQueue.map((q, idx) => (
                       <div key={q.participantId} className="flex items-center justify-between">
-                        <span className={q.skipped ? 'line-through text-[#52525B]' : 'font-medium'}>
+                        <span className={q.skipped ? 'line-through text-[#52525B] dark:text-zinc-500' : 'font-medium'}>
                           {idx + 1}. {q.displayName} {q.skipped ? '(skipped)' : ''}
                         </span>
                         {isCreator && !q.skipped && (
@@ -3781,7 +3781,7 @@ export default function RoomPage() {
                             onClick={() =>
                               sendWs({ type: 'VOICE_QUEUE_SKIP', participantId: q.participantId })
                             }
-                            className="text-[11px] text-[#B45309] hover:underline"
+                            className="text-[11px] text-[#B45309] hover:underline dark:text-amber-300"
                           >
                             Skip
                           </button>
@@ -3792,15 +3792,15 @@ export default function RoomPage() {
                 )}
 
                 <div className="space-y-2">
-                  <p className="font-semibold text-[#52525B]">In Classroom</p>
+                  <p className="font-semibold text-[#52525B] dark:text-zinc-400">In Classroom</p>
                   {admittedParticipants.map((p) => (
                     <div
                       key={p.id}
-                      className="flex items-center justify-between rounded-md border border-[#E2DFD7] p-2.5"
+                      className="flex items-center justify-between rounded-md border border-[#E2DFD7] p-2.5 dark:border-zinc-800 dark:bg-[#1B1B20]"
                     >
                       <div>
                         <span className="font-medium">{p.display_name}</span>
-                        <span className="ml-1.5 text-[10px] uppercase text-[#52525B]">{p.role}</span>
+                        <span className="ml-1.5 text-[10px] uppercase text-[#52525B] dark:text-zinc-400">{p.role}</span>
                       </div>
                       {isCreator && p.role !== 'creator' && (
                         <div className="flex items-center gap-2">
@@ -3831,7 +3831,7 @@ export default function RoomPage() {
                                 });
                               }
                             }}
-                            className="text-[11px] font-medium text-[#B91C1C] hover:underline"
+                            className="text-[11px] font-medium text-[#B91C1C] hover:underline dark:text-red-400"
                           >
                             Remove
                           </button>

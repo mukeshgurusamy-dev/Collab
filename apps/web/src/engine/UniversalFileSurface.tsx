@@ -416,7 +416,7 @@ export default function UniversalFileSurface({
       nodes[i] = (
         <div
           key={i}
-          className="h-6 pr-2 text-[10px] leading-6"
+          className="h-[24px] pr-[8px] text-[10px] leading-[24px]"
           style={
             leadColor
               ? {
@@ -1672,6 +1672,7 @@ export default function UniversalFileSurface({
       ) : isEditing ? (
         (() => {
           const stageHeight = Math.max(420, editorLineCount * 24 + 24);
+          const safeZoom = Math.max(0.5, Math.min(3, zoom || 1));
           return (
             <div
               ref={scrollRef}
@@ -1679,51 +1680,71 @@ export default function UniversalFileSurface({
                 darkMode ? 'bg-[#141417]' : 'bg-[#FAFAFA]'
               }`}
             >
-              {/* Canonical 880px Scroll-Locked Stage (identical width & 24px/line height across all screens & View/Edit modes) */}
+              {/* Zoom-scaled outer sizer so scrollbars & scrollRatio match 1:1 across PC & Mobile */}
               <div
-                className="relative flex w-[880px] shrink-0"
-                style={{ height: `${stageHeight}px` }}
+                style={{
+                  width: `${Math.round(880 * safeZoom)}px`,
+                  height: `${Math.round(stageHeight * safeZoom)}px`,
+                }}
               >
-                {/* Synchronized Line-Number Gutter + Live Collaborator Active-Line Highlighting */}
+                {/* Canonical 880px Pixel-Locked Stage (ZERO rem units — identical 12px/24px metrics on 320px Mobile, Laptop & 4K TV!) */}
                 <div
-                  ref={editorGutterRef}
-                  className={`w-12 shrink-0 select-none border-r py-3 text-right font-mono text-xs leading-6 ${
-                    darkMode
-                      ? 'border-zinc-800 bg-[#18181D] text-zinc-500'
-                      : 'border-[#E2DFD7] bg-[#F4F3EE] text-[#71717A]'
-                  }`}
-                >
-                  {memoizedEditorGutter}
-                </div>
-                <textarea
-                  ref={textareaRef}
-                  value={textContent}
-                  wrap="off"
-                  onClick={(e) => emitActiveLine(getTextareaLine(e.currentTarget), true)}
-                  onKeyUp={(e) => emitActiveLine(getTextareaLine(e.currentTarget))}
-                  onSelect={(e) => emitActiveLine(getTextareaLine(e.currentTarget))}
-                  onFocus={(e) => emitActiveLine(getTextareaLine(e.currentTarget), true)}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setTextContent(val);
-                    setIsDirty(val !== originalText);
-                    emitActiveLine(getTextareaLine(e.currentTarget));
-                    scheduleSync({ isTable: false, textContent: val, isEditing: true });
+                  className="relative flex w-[880px] shrink-0"
+                  style={{
+                    height: `${stageHeight}px`,
+                    transform: safeZoom !== 1 ? `scale(${safeZoom})` : undefined,
+                    transformOrigin: 'top left',
+                    fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+                    fontSize: '12px',
+                    lineHeight: '24px',
                   }}
-                  spellCheck={false}
-                  className={`h-full w-full flex-1 resize-none overflow-hidden border-0 px-3 py-3 font-mono text-xs leading-6 focus:outline-none ${
-                    darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
-                  }`}
-                />
-                {annotationOverlay && showInkOverlay && (
+                >
+                  {/* Synchronized Line-Number Gutter + Live Collaborator Active-Line Highlighting */}
                   <div
-                    className={`absolute inset-0 z-20 ${
-                      drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+                    ref={editorGutterRef}
+                    className={`w-[48px] shrink-0 select-none border-r py-[12px] text-right ${
+                      darkMode
+                        ? 'border-zinc-800 bg-[#18181D] text-zinc-500'
+                        : 'border-[#E2DFD7] bg-[#F4F3EE] text-[#71717A]'
                     }`}
                   >
-                    {annotationOverlay}
+                    {memoizedEditorGutter}
                   </div>
-                )}
+                  <textarea
+                    ref={textareaRef}
+                    value={textContent}
+                    wrap="off"
+                    onClick={(e) => emitActiveLine(getTextareaLine(e.currentTarget), true)}
+                    onKeyUp={(e) => emitActiveLine(getTextareaLine(e.currentTarget))}
+                    onSelect={(e) => emitActiveLine(getTextareaLine(e.currentTarget))}
+                    onFocus={(e) => emitActiveLine(getTextareaLine(e.currentTarget), true)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTextContent(val);
+                      setIsDirty(val !== originalText);
+                      emitActiveLine(getTextareaLine(e.currentTarget));
+                      scheduleSync({ isTable: false, textContent: val, isEditing: true });
+                    }}
+                    spellCheck={false}
+                    className={`h-full w-full flex-1 resize-none overflow-hidden border-0 px-[12px] py-[12px] focus:outline-none ${
+                      darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
+                    }`}
+                    style={{
+                      fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+                      fontSize: '12px',
+                      lineHeight: '24px',
+                    }}
+                  />
+                  {annotationOverlay && showInkOverlay && (
+                    <div
+                      className={`absolute inset-0 z-20 ${
+                        drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+                      }`}
+                    >
+                      {annotationOverlay}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           );
@@ -1768,7 +1789,15 @@ export default function UniversalFileSurface({
             darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
           }`}
         >
-          <div className="relative min-h-[420px] w-[880px] shrink-0 space-y-2 p-5 text-sm leading-relaxed">
+          <div
+            className="relative min-h-[420px] w-[880px] shrink-0 space-y-[8px] p-[20px]"
+            style={{
+              fontSize: '14px',
+              lineHeight: '22px',
+              transform: zoom && Math.abs(zoom - 1) > 0.01 ? `scale(${Math.max(0.5, Math.min(3, zoom))})` : undefined,
+              transformOrigin: 'top left',
+            }}
+          >
           {textContent.split('\n').map((line, i) => {
             if (line.startsWith('### ')) {
               return (
@@ -1821,99 +1850,111 @@ export default function UniversalFileSurface({
         (() => {
           const codeLines = textContent.split('\n');
           const stageHeight = Math.max(420, codeLines.length * 24 + 24);
+          const safeZoom = Math.max(0.5, Math.min(3, zoom || 1));
           return (
             <div
               ref={scrollRef}
-              className={`relative min-h-0 flex-1 overflow-auto font-mono text-xs leading-6 ${
+              className={`relative min-h-0 flex-1 overflow-auto ${
                 darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
               }`}
             >
-              {/* Canonical 880px Scroll-Anchored Code Stage + Layer 2 Teaching Glass (1:1 pixel-aligned across all screens!) */}
+              {/* Zoom-scaled outer sizer so scrollbars & scrollRatio match 1:1 across PC & Mobile */}
               <div
-                className="relative w-[880px] shrink-0 py-3"
-                style={{ height: `${stageHeight}px` }}
+                style={{
+                  width: `${Math.round(880 * safeZoom)}px`,
+                  height: `${Math.round(stageHeight * safeZoom)}px`,
+                }}
               >
-                {codeLines.map((line, i) => {
-                  const lineNum = i + 1;
-                  const usersOnLine = activeLinesByLine.get(lineNum);
-                  const leadColor =
-                    usersOnLine && usersOnLine.length > 0
-                      ? getLinePresenceColor(usersOnLine[0].participantId, usersOnLine[0].role)
-                      : undefined;
-                  return (
-                    <div
-                      key={i}
-                      onClick={() => {
-                        if (onLineFocus && !drawLayerActive) {
-                          emitActiveLine(lineNum, true);
-                        }
-                      }}
-                      className={`group flex h-6 items-center transition-colors ${
-                        onLineFocus && !drawLayerActive ? 'cursor-pointer' : ''
-                      } ${
-                        !leadColor
-                          ? darkMode
-                            ? 'hover:bg-white/[0.03]'
-                            : 'hover:bg-black/[0.025]'
-                          : ''
-                      }`}
-                      style={
-                        leadColor
-                          ? {
-                              backgroundColor: `${leadColor}1C`,
-                              boxShadow: `inset 3px 0 0 0 ${leadColor}`,
-                            }
-                          : undefined
-                      }
-                    >
-                      <span
-                        className={`w-12 shrink-0 select-none border-r pr-2 text-right text-[10px] leading-6 ${
-                          darkMode ? 'border-zinc-800/80' : 'border-[#E2DFD7]/80'
+                {/* Canonical 880px Pixel-Locked Code Stage + Layer 2 Teaching Glass (ZERO rem units — 1:1 exact across 320px Mobile & 4K PC!) */}
+                <div
+                  className="relative w-[880px] shrink-0 py-[12px]"
+                  style={{
+                    height: `${stageHeight}px`,
+                    transform: safeZoom !== 1 ? `scale(${safeZoom})` : undefined,
+                    transformOrigin: 'top left',
+                    fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+                    fontSize: '12px',
+                    lineHeight: '24px',
+                  }}
+                >
+                  {codeLines.map((line, i) => {
+                    const lineNum = i + 1;
+                    const usersOnLine = activeLinesByLine.get(lineNum);
+                    const leadColor =
+                      usersOnLine && usersOnLine.length > 0
+                        ? getLinePresenceColor(usersOnLine[0].participantId, usersOnLine[0].role)
+                        : undefined;
+                    return (
+                      <div
+                        key={i}
+                        onClick={() => {
+                          if (onLineFocus && !drawLayerActive) {
+                            emitActiveLine(lineNum, true);
+                          }
+                        }}
+                        className={`group flex h-[24px] items-center transition-colors ${
+                          onLineFocus && !drawLayerActive ? 'cursor-pointer' : ''
+                        } ${
+                          !leadColor
+                            ? darkMode
+                              ? 'hover:bg-white/[0.03]'
+                              : 'hover:bg-black/[0.025]'
+                            : ''
                         }`}
                         style={
                           leadColor
-                            ? { color: leadColor, fontWeight: 700 }
-                            : { color: '#A1A1AA' }
+                            ? {
+                                backgroundColor: `${leadColor}1C`,
+                                boxShadow: `inset 3px 0 0 0 ${leadColor}`,
+                              }
+                            : undefined
                         }
                       >
-                        {lineNum}
-                      </span>
-                      <span
-                        className={`min-w-0 flex-1 px-3 ${
-                          wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre overflow-hidden'
-                        }`}
-                      >
-                        {line || ' '}
-                      </span>
-                      {usersOnLine && usersOnLine.length > 0 && (
-                        <span className="mr-2 flex shrink-0 items-center gap-1">
-                          {usersOnLine.map((u) => {
-                            const c = getLinePresenceColor(u.participantId, u.role);
-                            return (
-                              <span
-                                key={u.participantId}
-                                className="rounded-full px-1.5 py-0.2 text-[9px] font-bold text-white shadow-2xs"
-                                style={{ backgroundColor: c }}
-                              >
-                                {u.displayName}
-                              </span>
-                            );
-                          })}
+                        <span
+                          className={`w-[48px] shrink-0 select-none border-r pr-[8px] text-right text-[10px] leading-[24px] ${
+                            darkMode ? 'border-zinc-800/80' : 'border-[#E2DFD7]/80'
+                          }`}
+                          style={
+                            leadColor
+                              ? { color: leadColor, fontWeight: 700 }
+                              : { color: '#A1A1AA' }
+                          }
+                        >
+                          {lineNum}
                         </span>
-                      )}
-                    </div>
-                  );
-                })}
+                        <span className="min-w-0 flex-1 overflow-hidden whitespace-pre px-[12px]">
+                          {line || ' '}
+                        </span>
+                        {usersOnLine && usersOnLine.length > 0 && (
+                          <span className="mr-[8px] flex shrink-0 items-center gap-[4px]">
+                            {usersOnLine.map((u) => {
+                              const c = getLinePresenceColor(u.participantId, u.role);
+                              return (
+                                <span
+                                  key={u.participantId}
+                                  className="rounded-full px-[6px] py-[1px] text-[9px] font-bold text-white shadow-2xs"
+                                  style={{ backgroundColor: c }}
+                                >
+                                  {u.displayName}
+                                </span>
+                              );
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
 
-                {annotationOverlay && showInkOverlay && (
-                  <div
-                    className={`absolute inset-0 z-20 ${
-                      drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
-                    }`}
-                  >
-                    {annotationOverlay}
-                  </div>
-                )}
+                  {annotationOverlay && showInkOverlay && (
+                    <div
+                      className={`absolute inset-0 z-20 ${
+                        drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+                      }`}
+                    >
+                      {annotationOverlay}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           );

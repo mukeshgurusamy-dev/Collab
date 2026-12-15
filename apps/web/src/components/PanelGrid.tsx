@@ -348,18 +348,23 @@ function PanelGrid({
           stagedDocEdits[doc.id] ??
           (getEphemeralDocEdit(doc.id) as DocContentEdit | undefined) ??
           docEdits[doc.id];
-        // Scroll sync rules:
+        // Scroll & zoom sync rules:
         // - "At a Time" (concurrent): NO scroll sync so simultaneous editors aren't yanked around.
-        // - "One After Another" (turn_taking): active turn holder (or creator when idle) drives scroll sync!
+        // - "One After Another" (turn_taking): active turn holder (or creator when idle) drives scroll, zoom & viewport sync for EVERYONE (including creator)!
         const isScrollLeader =
           !isConcurrentMode &&
           isPrimaryLiveGrid &&
           (collab.holderId ? collab.holderId === myParticipantId : isCreator);
-        const shouldFollowScroll = !isConcurrentMode && !isScrollLeader && followPresenter;
+        const shouldFollowScroll =
+          !isConcurrentMode &&
+          !isScrollLeader &&
+          (followPresenter || (isCreator && Boolean(collab.holderId && collab.holderId !== myParticipantId)));
         const isFocused = focusedPanelId === panel.panelId;
         // On mobile (<768px), enforce Single-Focus Stage to prevent split-attention overload
         const mobileVisibilityClass = !focusedPanelId && idx > 0 ? 'hidden md:flex' : 'flex';
-        const syncedPanelScroll = presenterScrolls[panel.panelId];
+        const isInnerScrollDoc = doc.kind === 'other' && Boolean(doc.r2_key);
+        const scrollSyncKey = isInnerScrollDoc ? `${panel.panelId}:inner` : panel.panelId;
+        const syncedPanelScroll = presenterScrolls[scrollSyncKey] ?? presenterScrolls[panel.panelId];
         const presenterZoom =
           syncedPanelScroll?.docId === doc.id && typeof syncedPanelScroll.zoom === 'number'
             ? syncedPanelScroll.zoom
@@ -372,7 +377,7 @@ function PanelGrid({
           const clamped = Math.round(Math.min(3, Math.max(0.5, nextRaw)) * 100) / 100;
           setLocalZooms((prev) => ({ ...prev, [panel.panelId]: clamped }));
           if (isScrollLeader && onPresenterScroll) {
-            const live = getEphemeralScroll(panel.panelId);
+            const live = getEphemeralScroll(scrollSyncKey) ?? getEphemeralScroll(panel.panelId);
             const prevRatioY =
               live?.docId === doc.id
                 ? live.scrollRatioY
@@ -385,7 +390,7 @@ function PanelGrid({
                 : syncedPanelScroll?.docId === doc.id
                 ? syncedPanelScroll.scrollRatioX
                 : 0;
-            onPresenterScroll(panel.panelId, doc.id, prevRatioY, prevRatioX, clamped);
+            onPresenterScroll(scrollSyncKey, doc.id, prevRatioY, prevRatioX, clamped);
           }
         };
 

@@ -40,12 +40,15 @@ export function useSmoothScrollSync({
   const onSendRef = useRef(onSendScroll);
   onSendRef.current = onSendScroll;
 
-  // Leader: stream normalized scroll ratio at ~45 Hz + guaranteed trailing flush so resting position is 100% exact
+  // Leader: stream normalized scroll ratio at 60 Hz (16ms) with sub-pixel dedup + guaranteed trailing flush
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !isCreator) return;
 
     let trailingTimer: number | undefined;
+    let lastRatioY = -1;
+    let lastRatioX = -1;
+    const SCROLL_THROTTLE_MS = Math.min(16, ROOM_LIMITS.CURSOR_THROTTLE_MS);
 
     const emitNow = () => {
       if (!onSendRef.current) return;
@@ -53,6 +56,11 @@ export function useSmoothScrollSync({
       const maxX = Math.max(0, el.scrollWidth - el.clientWidth);
       const ratioY = maxY > 0 ? Math.min(1, Math.max(0, el.scrollTop / maxY)) : 0;
       const ratioX = maxX > 0 ? Math.min(1, Math.max(0, el.scrollLeft / maxX)) : 0;
+      if (Math.abs(ratioY - lastRatioY) < 0.0005 && Math.abs(ratioX - lastRatioX) < 0.0005) {
+        return;
+      }
+      lastRatioY = ratioY;
+      lastRatioX = ratioX;
       onSendRef.current(ratioY, ratioX);
     };
 
@@ -60,7 +68,7 @@ export function useSmoothScrollSync({
       if (!onSendRef.current) return;
       const now = performance.now();
       const elapsed = now - lastSentRef.current;
-      if (elapsed >= ROOM_LIMITS.CURSOR_THROTTLE_MS) {
+      if (elapsed >= SCROLL_THROTTLE_MS) {
         lastSentRef.current = now;
         if (trailingTimer !== undefined) {
           window.clearTimeout(trailingTimer);
@@ -72,7 +80,7 @@ export function useSmoothScrollSync({
           trailingTimer = undefined;
           lastSentRef.current = performance.now();
           emitNow();
-        }, ROOM_LIMITS.CURSOR_THROTTLE_MS + 6);
+        }, SCROLL_THROTTLE_MS + 4);
       }
     };
 
@@ -112,16 +120,15 @@ export function useSmoothScrollSync({
         const diffY = targetY - el.scrollTop;
         const diffX = targetX - el.scrollLeft;
 
-        // Settle cleanly once within sub-pixel threshold and layout has stabilized
-        if (Math.abs(diffY) < 0.6 && Math.abs(diffX) < 0.6 && now - targetUpdatedAt > 120) {
+        // Instant snap on huge jumps (e.g. jump-to-top/bottom), otherwise ultra-snappy 120-240fps glide (lambda=48 -> 95% settled in ~62ms)
+        if ((maxY > 0 && Math.abs(diffY) > maxY * 0.65) || (Math.abs(diffY) < 0.6 && Math.abs(diffX) < 0.6 && now - targetUpdatedAt > 90)) {
           el.scrollTop = targetY;
           el.scrollLeft = targetX;
           rafId = 0;
           return;
         }
 
-        // Snappy critically-damped tracking (lambda=32 -> ~95% settled in <95ms at 60-240fps)
-        const alpha = 1 - Math.exp(-32 * dt);
+        const alpha = 1 - Math.exp(-48 * dt);
         el.scrollTop += diffY * alpha;
         el.scrollLeft += diffX * alpha;
         rafId = requestAnimationFrame(step);

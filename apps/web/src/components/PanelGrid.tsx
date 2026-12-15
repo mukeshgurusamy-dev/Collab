@@ -163,6 +163,14 @@ function PanelBodyScrollContainer({
   const bodyRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  const pendingWheelDeltaRef = useRef(0);
+  const wheelRafRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (wheelRafRef.current) cancelAnimationFrame(wheelRafRef.current);
+    };
+  }, []);
 
   useSmoothScrollSync({
     containerRef: bodyRef,
@@ -178,7 +186,7 @@ function PanelBodyScrollContainer({
       !delegateInnerScroll && onPresenterScroll
         ? (ratioY, ratioX) => onPresenterScroll(panelId, docId, ratioY, ratioX, zoomRef.current)
         : undefined,
-    bindKey: `${docId}-${zoom}-${delegateInnerScroll}`,
+    bindKey: `${docId}-${delegateInnerScroll}`,
   });
 
   return (
@@ -187,7 +195,15 @@ function PanelBodyScrollContainer({
       onWheel={(e) => {
         if ((e.ctrlKey || e.metaKey) && onWheelZoom) {
           e.preventDefault();
-          onWheelZoom(e.deltaY < 0 ? 0.15 : -0.15);
+          pendingWheelDeltaRef.current += e.deltaY < 0 ? 0.15 : -0.15;
+          if (!wheelRafRef.current) {
+            wheelRafRef.current = requestAnimationFrame(() => {
+              wheelRafRef.current = 0;
+              const delta = pendingWheelDeltaRef.current;
+              pendingWheelDeltaRef.current = 0;
+              if (delta !== 0) onWheelZoom(delta);
+            });
+          }
         }
       }}
       className={`relative min-h-0 flex-1 ${

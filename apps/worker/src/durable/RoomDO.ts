@@ -31,6 +31,7 @@ export class RoomDO extends DurableObject<Env> {
   private mutedSenders = new Set<string>();
   private questionFlags = new Map<string, Set<string>>();
   private bookmarkHeat = new Map<string, Set<string>>();
+  private presenterDocCache: { docId: string; page: number } | null = null;
   private docCollabMap: Record<
     string,
     {
@@ -1139,8 +1140,8 @@ export class RoomDO extends DurableObject<Env> {
               updatedAt: Date.now(),
             };
             this.docCollabMap[msg.docId] = next;
-            this.saveJsonMeta('state:docCollab', this.docCollabMap);
             this.broadcastAdmitted({ type: 'DOC_COLLAB_UPDATED', docId: msg.docId, collab: next });
+            this.saveJsonMeta('state:docCollab', this.docCollabMap);
           }
         } else if (msg.action === 'stop') {
           if (cur.holderId === sender.id || sender.role === 'creator') {
@@ -1151,8 +1152,8 @@ export class RoomDO extends DurableObject<Env> {
               updatedAt: Date.now(),
             };
             this.docCollabMap[msg.docId] = next;
-            this.saveJsonMeta('state:docCollab', this.docCollabMap);
             this.broadcastAdmitted({ type: 'DOC_COLLAB_UPDATED', docId: msg.docId, collab: next });
+            this.saveJsonMeta('state:docCollab', this.docCollabMap);
           }
         } else if (msg.action === 'force_release') {
           if (sender.role === 'creator') {
@@ -1163,8 +1164,8 @@ export class RoomDO extends DurableObject<Env> {
               updatedAt: Date.now(),
             };
             this.docCollabMap[msg.docId] = next;
-            this.saveJsonMeta('state:docCollab', this.docCollabMap);
             this.broadcastAdmitted({ type: 'DOC_COLLAB_UPDATED', docId: msg.docId, collab: next });
+            this.saveJsonMeta('state:docCollab', this.docCollabMap);
           }
         }
         break;
@@ -1262,20 +1263,29 @@ export class RoomDO extends DurableObject<Env> {
 
         // An editor holding a turn may navigate pages ONLY on the file currently on the shared live board
         if (sender.role !== 'creator') {
-          let liveDocId = 'wb-default';
-          const rawPresenter = this.getMeta('presenterDoc');
-          if (rawPresenter) {
-            try {
-              const parsed = JSON.parse(rawPresenter);
-              if (typeof parsed?.docId === 'string') liveDocId = parsed.docId;
-            } catch {
-              // ignore
+          if (!this.presenterDocCache) {
+            const rawPresenter = this.getMeta('presenterDoc');
+            if (rawPresenter) {
+              try {
+                const parsed = JSON.parse(rawPresenter);
+                if (typeof parsed?.docId === 'string') {
+                  this.presenterDocCache = { docId: parsed.docId, page: Number(parsed.page) || 1 };
+                }
+              } catch {
+                // ignore
+              }
             }
           }
+          const liveDocId = this.presenterDocCache?.docId ?? 'wb-default';
           if (msg.docId !== liveDocId) return;
         }
 
         const presenter = { docId: msg.docId, page: msg.page };
+        this.presenterDocCache = presenter;
+        // Broadcast IMMEDIATELY FIRST (0ms hot-path relay, zero SQLite blocking!)
+        this.broadcastAdmitted({ type: 'PRESENTER_NAVIGATED', presenter }, sender.id);
+
+        // Persist metadata after broadcast for late joiners & refresh recovery
         this.setMeta('presenterDoc', JSON.stringify(presenter));
         const layoutRaw = this.getMeta('layout');
         if (layoutRaw) {
@@ -1289,7 +1299,6 @@ export class RoomDO extends DurableObject<Env> {
             // ignore
           }
         }
-        this.broadcastAdmitted({ type: 'PRESENTER_NAVIGATED', presenter }, sender.id);
         break;
       }
       case 'PRESENTER_SCROLL': {

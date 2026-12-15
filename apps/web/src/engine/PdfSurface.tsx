@@ -14,14 +14,27 @@ interface PdfSurfaceProps {
   onPageCount?: (count: number) => void;
 }
 
-export default function PdfSurface({ url, pageNumber, darkMode = false, onPageCount }: PdfSurfaceProps) {
+const MAX_CACHED_PAGES = 12;
+
+export default function PdfSurface({
+  url,
+  pageNumber,
+  darkMode = false,
+  onPageCount,
+}: PdfSurfaceProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Per-document LRU cache of pre-rendered offscreen canvases for 0ms instant page turns
+  const pageCacheRef = useRef<Map<number, HTMLCanvasElement>>(new Map());
+  const inFlightPreRenderRef = useRef<Set<number>>(new Set());
+
   useEffect(() => {
     let cancelled = false;
     let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
+    pageCacheRef.current.clear();
+    inFlightPreRenderRef.current.clear();
 
     const loadingTask = pdfjsLib.getDocument({ url, withCredentials: true });
     loadingTask.promise
@@ -40,6 +53,8 @@ export default function PdfSurface({ url, pageNumber, darkMode = false, onPageCo
 
     return () => {
       cancelled = true;
+      pageCacheRef.current.clear();
+      inFlightPreRenderRef.current.clear();
       loadedDoc?.destroy();
     };
   }, [url, onPageCount]);
@@ -47,46 +62,116 @@ export default function PdfSurface({ url, pageNumber, darkMode = false, onPageCo
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     const canvas = canvasRef.current;
-    let renderTask: pdfjsLib.RenderTask | null = null;
-    let activePage: pdfjsLib.PDFPageProxy | null = null;
-    let cancelled = false;
+    const safePage = Math.min(Math.max(1, pageNumber), pdfDoc.numPages);
+    const cache = pageCacheRef.current;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
-    pdfDoc.getPage(Math.min(Math.max(1, pageNumber), pdfDoc.numPages)).then((page) => {
-      if (cancelled) {
-        page.cleanup();
-        return;
+    const blitFromOffscreen = (offscreen: HTMLCanvasElement) => {
+      if (canvas.width !== offscreen.width || canvas.height !== offscreen.height) {
+        canvas.width = offscreen.width;
+        canvas.height = offscreen.height;
       }
-      activePage = page;
-      const viewport = page.getViewport({ scale: 1.5 });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
       canvas.style.width = '100%';
       canvas.style.height = 'auto';
-
       const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return;
+      if (ctx) {
+        ctx.drawImage(offscreen, 0, 0);
+      }
+    };
 
-      renderTask = page.render({
-        canvasContext: ctx,
-        canvas,
+    const putCache = (pNum: number, offscreen: HTMLCanvasElement) => {
+      if (cache.has(pNum)) cache.delete(pNum);
+      cache.set(pNum, offscreen);
+      if (cache.size > MAX_CACHED_PAGES) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined && oldestKey !== safePage) {
+          const evicted = cache.get(oldestKey);
+          if (evicted) {
+            evicted.width = 0;
+            evicted.height = 0;
+          }
+          cache.delete(oldestKey);
+        }
+      }
+    };
+
+    const renderPageToOffscreen = async (
+      pNum: number,
+      signal: { cancelled: boolean; task: pdfjsLib.RenderTask | null }
+    ): Promise<HTMLCanvasElement | null> => {
+      const page = await pdfDoc.getPage(pNum);
+      if (signal.cancelled) {
+        page.cleanup();
+        return null;
+      }
+      const viewport = page.getViewport({ scale: 1.5 });
+      const offscreen = document.createElement('canvas');
+      offscreen.width = Math.floor(viewport.width * dpr);
+      offscreen.height = Math.floor(viewport.height * dpr);
+      const offCtx = offscreen.getContext('2d', { alpha: false });
+      if (!offCtx) {
+        page.cleanup();
+        return null;
+      }
+      offCtx.fillStyle = '#FFFFFF';
+      offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+
+      const renderTask = page.render({
+        canvasContext: offCtx,
+        canvas: offscreen,
         viewport,
         transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
       });
+      signal.task = renderTask;
+      try {
+        await renderTask.promise;
+        if (signal.cancelled) return null;
+        putCache(pNum, offscreen);
+        return offscreen;
+      } catch {
+        return null;
+      } finally {
+        page.cleanup();
+      }
+    };
 
-      renderTask.promise.catch(() => {
-        // Cancelled on rapid page switch
-      });
+    const prefetchAdjacent = () => {
+      const neighbors = [safePage + 1, safePage - 1].filter(
+        (n) => n >= 1 && n <= pdfDoc.numPages && !cache.has(n) && !inFlightPreRenderRef.current.has(n)
+      );
+      for (const n of neighbors) {
+        inFlightPreRenderRef.current.add(n);
+        const bgSignal = { cancelled: false, task: null as pdfjsLib.RenderTask | null };
+        void renderPageToOffscreen(n, bgSignal).finally(() => {
+          inFlightPreRenderRef.current.delete(n);
+        });
+      }
+    };
+
+    // Fast path: 0ms instant blit from LRU cache (zero flicker, zero layout collapse!)
+    const cached = cache.get(safePage);
+    if (cached) {
+      // Touch LRU recency
+      cache.delete(safePage);
+      cache.set(safePage, cached);
+      blitFromOffscreen(cached);
+      const idleId = window.setTimeout(prefetchAdjacent, 30);
+      return () => window.clearTimeout(idleId);
+    }
+
+    // Cache miss: render into offscreen canvas first so visible canvas NEVER collapses to 0x0!
+    const signal = { cancelled: false, task: null as pdfjsLib.RenderTask | null };
+    let prefetchTimer: number | undefined;
+    void renderPageToOffscreen(safePage, signal).then((offscreen) => {
+      if (signal.cancelled || !offscreen) return;
+      blitFromOffscreen(offscreen);
+      prefetchTimer = window.setTimeout(prefetchAdjacent, 40);
     });
 
     return () => {
-      cancelled = true;
-      renderTask?.cancel();
-      activePage?.cleanup();
-      const ctx = canvas.getContext('2d');
-      ctx?.clearRect(0, 0, canvas.width, canvas.height);
-      canvas.width = 0;
-      canvas.height = 0;
+      signal.cancelled = true;
+      signal.task?.cancel();
+      if (prefetchTimer !== undefined) window.clearTimeout(prefetchTimer);
     };
   }, [pdfDoc, pageNumber]);
 

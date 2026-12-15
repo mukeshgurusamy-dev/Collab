@@ -217,8 +217,6 @@ export default function RoomPage() {
   const [isRecording, setIsRecording] = useState(false);
   const [slowDownCount, setSlowDownCount] = useState(0);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const voicePeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const voiceStreamRef = useRef<MediaStream | null>(null);
   const [voiceJoined, setVoiceJoined] = useState(false);
   const [voiceJoining, setVoiceJoining] = useState(false);
   const [micMuted, setMicMuted] = useState(true);
@@ -234,7 +232,6 @@ export default function RoomPage() {
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const voiceEngineRef = useRef<SelectiveVoiceEngine | null>(null);
-  const [remoteAudioStreams, setRemoteAudioStreams] = useState<Record<string, MediaStream>>({});
   const recorderRef = useRef<SessionRecorder | null>(null);
   const screenCleanupRef = useRef<(() => void) | null>(null);
   const lastSeenSeqRef = useRef<number>(0);
@@ -263,6 +260,7 @@ export default function RoomPage() {
 
   useEffect(() => {
     let closedByUser = false;
+    let everOpened = false;
     let reconnectTimer: number | undefined;
     useRoomStore.getState().resetRoomState();
     resetEphemeralPresence();
@@ -275,6 +273,7 @@ export default function RoomPage() {
       wsRef.current = ws;
 
       ws.onopen = async () => {
+        everOpened = true;
         useRoomStore.getState().setConnectionState('saved');
         const drafts = await getPendingDrafts(roomId);
         for (const d of drafts) {
@@ -765,6 +764,11 @@ export default function RoomPage() {
           case 'ERROR':
             if (msg.message) s.setBannerNotice(msg.message);
             break;
+          case 'WAITING_ROOM':
+          case 'ADMISSION_DECLINED':
+            closedByUser = true;
+            navigate(`/join/${roomId}`, { replace: true });
+            break;
           case 'REMOVED_FROM_ROOM':
             closedByUser = true;
             s.setBannerNotice(`Removed from classroom: ${msg.reason}. Your download snapshot is ready.`);
@@ -779,11 +783,45 @@ export default function RoomPage() {
       };
 
       ws.onclose = () => {
-        if (!closedByUser) {
-          wasDisconnectedRef.current = true;
-          useRoomStore.getState().setConnectionState('reconnecting');
-          reconnectTimer = window.setTimeout(connect, 1500);
+        if (closedByUser) return;
+        if (!everOpened) {
+          void fetch(`/api/rooms/${roomId}/status`, { credentials: 'include' })
+            .then(async (res) => {
+              if (closedByUser) return;
+              if (res.status === 401 || res.status === 403 || res.status === 404) {
+                closedByUser = true;
+                navigate(`/join/${roomId}`, { replace: true });
+                return;
+              }
+              if (res.ok) {
+                const info = (await res.json()) as { status?: string };
+                if (info.status === 'waiting' || info.status === 'declined') {
+                  closedByUser = true;
+                  navigate(`/join/${roomId}`, { replace: true });
+                  return;
+                }
+                if (info.status === 'left' || info.status === 'removed') {
+                  closedByUser = true;
+                  navigate(`/export/${roomId}`, { replace: true });
+                  return;
+                }
+              }
+              wasDisconnectedRef.current = true;
+              useRoomStore.getState().setConnectionState('reconnecting');
+              reconnectTimer = window.setTimeout(connect, 1500);
+            })
+            .catch(() => {
+              if (!closedByUser) {
+                wasDisconnectedRef.current = true;
+                useRoomStore.getState().setConnectionState('reconnecting');
+                reconnectTimer = window.setTimeout(connect, 1500);
+              }
+            });
+          return;
         }
+        wasDisconnectedRef.current = true;
+        useRoomStore.getState().setConnectionState('reconnecting');
+        reconnectTimer = window.setTimeout(connect, 1500);
       };
     };
 
@@ -848,10 +886,6 @@ export default function RoomPage() {
       screenCleanupRef.current = null;
       peersRef.current.forEach((pc) => pc.close());
       peersRef.current.clear();
-      voiceStreamRef.current?.getTracks().forEach((t) => t.stop());
-      voiceStreamRef.current = null;
-      voicePeersRef.current.forEach((pc) => pc.close());
-      voicePeersRef.current.clear();
     };
   }, []);
 
@@ -1014,17 +1048,31 @@ export default function RoomPage() {
       return;
     }
 
-    const existingSlots = store.documents.filter((d) => d.kind === kind).length;
-    const slotIndex = Math.min(
-      existingSlots + 1,
+    const maxSlots =
       kind === 'pdf'
         ? ROOM_LIMITS.MAX_PDF_SLOTS
         : kind === 'image'
         ? ROOM_LIMITS.MAX_IMAGE_SLOTS
         : kind === 'video'
         ? ROOM_LIMITS.MAX_VIDEO_SLOTS
-        : ROOM_LIMITS.MAX_OTHER_SLOTS
+        : ROOM_LIMITS.MAX_OTHER_SLOTS;
+    const usedSlots = new Set(
+      store.documents.filter((d) => d.kind === kind).map((d) => d.slot_index)
     );
+    let slotIndex = 0;
+    for (let sIdx = 1; sIdx <= maxSlots; sIdx++) {
+      if (!usedSlots.has(sIdx)) {
+        slotIndex = sIdx;
+        break;
+      }
+    }
+    if (slotIndex === 0) {
+      const label = kind === 'other' ? 'code/document' : kind.toUpperCase();
+      store.setBannerNotice(
+        `All ${maxSlots} ${label} slots are currently in use. Remove an existing file first.`
+      );
+      return;
+    }
 
     const uploadRes = await fetch(
       `/api/rooms/${roomId}/media?kind=${kind}&filename=${encodeURIComponent(file.name)}`,
@@ -1035,10 +1083,14 @@ export default function RoomPage() {
         body: file,
       }
     );
-    if (!uploadRes.ok) return;
+    if (!uploadRes.ok) {
+      const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
+      store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
+      return;
+    }
     const { r2Key } = await uploadRes.json();
 
-    await fetch(`/api/rooms/${roomId}/documents`, {
+    const regRes = await fetch(`/api/rooms/${roomId}/documents`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -1050,6 +1102,10 @@ export default function RoomPage() {
         pageCount: 1,
       }),
     });
+    if (!regRes.ok) {
+      const errData = (await regRes.json().catch(() => ({}))) as { error?: string };
+      store.setBannerNotice(errData.error ?? 'Could not register uploaded file.');
+    }
   };
 
   const handleAskQuestion = async (e: React.FormEvent) => {
@@ -1274,33 +1330,27 @@ export default function RoomPage() {
     payload: unknown
   ) => {
     const isVoice = Boolean(payload && typeof payload === 'object' && '__voice' in (payload as any));
-    const inner = isVoice ? (payload as any).data : payload;
-    const targetMap = isVoice ? voicePeersRef.current : peersRef.current;
+    if (isVoice) return;
+    const inner = payload;
+    const targetMap = peersRef.current;
 
     let pc = targetMap.get(fromId);
     if (!pc && signalType === 'offer') {
       pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
       targetMap.set(fromId, pc);
-      if (isVoice && voiceStreamRef.current) {
-        voiceStreamRef.current.getTracks().forEach((track) => pc!.addTrack(track, voiceStreamRef.current!));
-      }
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
           sendWs({
             type: 'RTC_SIGNAL',
             targetParticipantId: fromId,
             signalType: 'ice',
-            payload: isVoice ? { __voice: true, data: ev.candidate } : ev.candidate,
+            payload: ev.candidate,
           });
         }
       };
       pc.ontrack = (ev) => {
         const stream = ev.streams[0] ?? new MediaStream([ev.track]);
-        if (isVoice) {
-          setRemoteAudioStreams((prev) => ({ ...prev, [fromId]: stream }));
-        } else {
-          setScreenStream(stream);
-        }
+        setScreenStream(stream);
       };
     }
     if (!pc) return;
@@ -1312,7 +1362,7 @@ export default function RoomPage() {
         type: 'RTC_SIGNAL',
         targetParticipantId: fromId,
         signalType: 'answer',
-        payload: isVoice ? { __voice: true, data: answer } : answer,
+        payload: answer,
       });
     } else if (signalType === 'answer') {
       await pc.setRemoteDescription(new RTCSessionDescription(inner as RTCSessionDescriptionInit));
@@ -1453,6 +1503,21 @@ export default function RoomPage() {
       setVoiceRecordingAudio(false);
       const clip = await engine.stopClassAudioRecording();
       if (clip) void uploadRecordedVoiceClip(clip);
+    }
+  };
+
+  const flushVoiceRecordingBeforeExit = async () => {
+    const engine = voiceEngineRef.current;
+    if (engine && voiceRecordingAudio) {
+      setVoiceRecordingAudio(false);
+      try {
+        const clip = await engine.stopClassAudioRecording();
+        if (clip) {
+          await uploadRecordedVoiceClip(clip);
+        }
+      } catch {
+        // non-fatal
+      }
     }
   };
 
@@ -2245,8 +2310,9 @@ export default function RoomPage() {
                         </button>
                       )}
                       <button
-                        onClick={() => {
+                        onClick={async () => {
                           setShowHostMenu(false);
+                          await flushVoiceRecordingBeforeExit();
                           sendWs({ type: 'END_ROOM' });
                         }}
                         className="mt-1 w-full cursor-pointer rounded-lg bg-[#FEF2F2] px-2.5 py-2 text-left font-semibold text-[#B91C1C] hover:bg-red-100"
@@ -2278,7 +2344,10 @@ export default function RoomPage() {
 
             {/* Leave */}
             <button
-              onClick={() => sendWs({ type: 'LEAVE_EARLY' })}
+              onClick={async () => {
+                await flushVoiceRecordingBeforeExit();
+                sendWs({ type: 'LEAVE_EARLY' });
+              }}
               className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
                 isDarkUi
                   ? 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
@@ -3211,11 +3280,7 @@ export default function RoomPage() {
                 <button
                   onClick={async () => {
                     setShowQuickMenu(false);
-                    if (voiceRecordingAudio && voiceEngineRef.current) {
-                      setVoiceRecordingAudio(false);
-                      const clip = await voiceEngineRef.current.stopClassAudioRecording();
-                      if (clip) await uploadRecordedVoiceClip(clip);
-                    }
+                    await flushVoiceRecordingBeforeExit();
                     navigate(`/replay/${roomId}`);
                   }}
                   className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium transition ${
@@ -3228,11 +3293,7 @@ export default function RoomPage() {
                 <button
                   onClick={async () => {
                     setShowQuickMenu(false);
-                    if (voiceRecordingAudio && voiceEngineRef.current) {
-                      setVoiceRecordingAudio(false);
-                      const clip = await voiceEngineRef.current.stopClassAudioRecording();
-                      if (clip) await uploadRecordedVoiceClip(clip);
-                    }
+                    await flushVoiceRecordingBeforeExit();
                     navigate(`/export/${roomId}`);
                   }}
                   className={`flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-medium transition ${
@@ -3607,6 +3668,7 @@ export default function RoomPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              handleClosePrivateFile();
                               store.setFollowPresenter(false);
                               store.setActiveView(b.docId, b.page);
                               store.setBannerNotice(`Jumped to ${b.docTitle} (Page ${b.page}).`);
@@ -3800,20 +3862,6 @@ export default function RoomPage() {
           }
         }}
       />
-
-      {/* Hidden WebRTC Audio Receivers for Quiet Library Voice Mode */}
-      {Object.entries(remoteAudioStreams).map(([peerId, stream]) => (
-        <audio
-          key={peerId}
-          autoPlay
-          playsInline
-          ref={(el) => {
-            if (el && el.srcObject !== stream) {
-              el.srcObject = stream;
-            }
-          }}
-        />
-      ))}
     </div>
   );
 }

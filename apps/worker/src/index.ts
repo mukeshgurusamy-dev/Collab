@@ -124,19 +124,37 @@ app.use('*', async (c, next) => {
   c.res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
 });
 
-// Simple in-memory per-isolate rate limiter for 6-char passcode attempts
+// Per-isolate brute-force rate limiter for FAILED 6-char passcode attempts only
+// (never penalizes valid joins from 40+ students sharing a school/campus NAT IP!)
 const joinAttempts = new Map<string, { count: number; resetAt: number }>();
 
-function checkJoinRateLimit(key: string): boolean {
+function pruneExpiredJoinAttempts(now: number) {
+  if (joinAttempts.size < 128) return;
+  for (const [k, v] of joinAttempts.entries()) {
+    if (v.resetAt <= now) joinAttempts.delete(k);
+  }
+}
+
+function isJoinRateLimited(key: string): boolean {
+  const now = Date.now();
+  pruneExpiredJoinAttempts(now);
+  const entry = joinAttempts.get(key);
+  if (!entry) return false;
+  if (entry.resetAt <= now) {
+    joinAttempts.delete(key);
+    return false;
+  }
+  return entry.count >= 8;
+}
+
+function recordFailedJoinAttempt(key: string) {
   const now = Date.now();
   const entry = joinAttempts.get(key);
-  if (!entry || entry.resetAt < now) {
+  if (!entry || entry.resetAt <= now) {
     joinAttempts.set(key, { count: 1, resetAt: now + 60_000 });
-    return true;
+    return;
   }
-  if (entry.count >= 8) return false;
   entry.count += 1;
-  return true;
 }
 
 const routes = app
@@ -305,8 +323,9 @@ const routes = app
   .post('/api/rooms/:roomId/join', zValidator('json', JoinRoomRequestSchema), async (c) => {
     const roomId = c.req.param('roomId');
     const ip = c.req.header('CF-Connecting-IP') ?? 'local';
-    if (!checkJoinRateLimit(`${ip}:${roomId}`)) {
-      return c.json({ error: 'Too many passcode attempts. Wait 1 minute.' }, 429);
+    const rateKey = `${ip}:${roomId}`;
+    if (isJoinRateLimited(rateKey)) {
+      return c.json({ error: 'Too many failed passcode attempts. Wait 1 minute.' }, 429);
     }
 
     const db = drizzle(c.env.DB);
@@ -317,6 +336,7 @@ const routes = app
     const { displayName, passcode } = c.req.valid('json');
     const valid = await verifySecret(passcode, room.passcodeHash, room.passcodeSalt);
     if (!valid) {
+      recordFailedJoinAttempt(rateKey);
       return c.json({ error: 'Incorrect 6-character password' }, 401);
     }
 

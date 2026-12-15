@@ -253,7 +253,7 @@ function renderOpsToCanvas(
         );
       } else if (op.kind === 'shape') {
         const s = op.payload as {
-          shape?: 'rect' | 'arrow';
+          shape?: 'rect' | 'circle' | 'line' | 'arrow';
           x1: number;
           y1: number;
           x2: number;
@@ -278,6 +278,23 @@ function renderOpsToCanvas(
             Math.abs(x2 - x1),
             Math.abs(y2 - y1)
           );
+        } else if (s.shape === 'circle') {
+          ctx.beginPath();
+          ctx.ellipse(
+            (x1 + x2) / 2,
+            (y1 + y2) / 2,
+            Math.max(1, Math.abs(x2 - x1) / 2),
+            Math.max(1, Math.abs(y2 - y1) / 2),
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+        } else if (s.shape === 'line') {
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
         } else {
           ctx.beginPath();
           ctx.moveTo(x1, y1);
@@ -717,7 +734,7 @@ async function buildSingleAnnotatedPdf(
           }
         } else if (op.kind === 'shape') {
           const s = op.payload as {
-            shape?: 'rect' | 'arrow';
+            shape?: 'rect' | 'circle' | 'line' | 'arrow';
             x1: number;
             y1: number;
             x2: number;
@@ -740,6 +757,15 @@ async function buildSingleAnnotatedPdf(
               borderColor: rgb(r, g, b),
               borderWidth: sw,
             });
+          } else if (s.shape === 'circle') {
+            page.drawEllipse({
+              x: (px1 + px2) / 2,
+              y: (py1 + py2) / 2,
+              xScale: Math.max(1, Math.abs(px2 - px1) / 2),
+              yScale: Math.max(1, Math.abs(py2 - py1) / 2),
+              borderColor: rgb(r, g, b),
+              borderWidth: sw,
+            });
           } else {
             page.drawLine({
               start: { x: px1, y: py1 },
@@ -747,6 +773,28 @@ async function buildSingleAnnotatedPdf(
               color: rgb(r, g, b),
               thickness: sw,
             });
+            if (s.shape !== 'line') {
+              const angle = Math.atan2(py2 - py1, px2 - px1);
+              const head = 8 + sw;
+              page.drawLine({
+                start: { x: px2, y: py2 },
+                end: {
+                  x: px2 - head * Math.cos(angle - Math.PI / 6),
+                  y: py2 - head * Math.sin(angle - Math.PI / 6),
+                },
+                color: rgb(r, g, b),
+                thickness: sw,
+              });
+              page.drawLine({
+                start: { x: px2, y: py2 },
+                end: {
+                  x: px2 - head * Math.cos(angle + Math.PI / 6),
+                  y: py2 - head * Math.sin(angle + Math.PI / 6),
+                },
+                color: rgb(r, g, b),
+                thickness: sw,
+              });
+            }
           }
         } else if (op.kind === 'text') {
           const t = op.payload as {

@@ -57,6 +57,50 @@ interface DraggingOpState {
   dy: number;
 }
 
+function drawShapeGeometry(
+  ctx: CanvasRenderingContext2D,
+  shape: 'rect' | 'circle' | 'line' | 'arrow',
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rawSize: number,
+  scale: number
+) {
+  if (shape === 'rect') {
+    ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+  } else if (shape === 'circle') {
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const rx = Math.max(1, Math.abs(x2 - x1) / 2);
+    const ry = Math.max(1, Math.abs(y2 - y1) / 2);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (shape === 'line') {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const head = (10 + rawSize) * scale;
+    ctx.lineTo(
+      x2 - head * Math.cos(angle - Math.PI / 6),
+      y2 - head * Math.sin(angle - Math.PI / 6)
+    );
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(
+      x2 - head * Math.cos(angle + Math.PI / 6),
+      y2 - head * Math.sin(angle + Math.PI / 6)
+    );
+    ctx.stroke();
+  }
+}
+
 function findScrollParent(el: HTMLElement | null): HTMLElement | null {
   let cur = el?.parentElement ?? null;
   while (cur) {
@@ -91,6 +135,7 @@ export default function AnnotationCanvas({
 
   // Hot-path refs (zero React re-renders during 120Hz pointermove)
   const isDrawingRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
   const currentPointsRef = useRef<NormalizedPoint[]>([]);
   const shapeStartRef = useRef<{ x: number; y: number } | null>(null);
   const shapeEndRef = useRef<{ x: number; y: number } | null>(null);
@@ -359,7 +404,7 @@ export default function AnnotationCanvas({
           );
         } else if (op.kind === 'shape') {
           const s = op.payload as {
-            shape: 'rect' | 'arrow';
+            shape: 'rect' | 'circle' | 'line' | 'arrow';
             x1: number;
             y1: number;
             x2: number;
@@ -377,19 +422,7 @@ export default function AnnotationCanvas({
           ctx.lineWidth = scaledSize;
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
-          if (s.shape === 'rect') {
-            ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-          } else {
-            ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
-            const angle = Math.atan2(y2 - y1, x2 - x1);
-            const head = (10 + s.size) * stageScale;
-            ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
-            ctx.moveTo(x2, y2);
-            ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
-            ctx.stroke();
-          }
+          drawShapeGeometry(ctx, s.shape, x1, y1, x2, y2, s.size, stageScale);
           ctx.restore();
         } else if (op.kind === 'text') {
           const t = op.payload as {
@@ -569,7 +602,7 @@ export default function AnnotationCanvas({
               );
             } else if (op.kind === 'shape') {
               const s = op.payload as {
-                shape: 'rect' | 'arrow';
+                shape: 'rect' | 'circle' | 'line' | 'arrow';
                 x1: number;
                 y1: number;
                 x2: number;
@@ -585,19 +618,7 @@ export default function AnnotationCanvas({
               ctx.lineWidth = s.size * liveScale;
               ctx.lineCap = 'round';
               ctx.lineJoin = 'round';
-              if (s.shape === 'rect') {
-                ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-              } else {
-                ctx.beginPath();
-                ctx.moveTo(x1, y1);
-                ctx.lineTo(x2, y2);
-                const angle = Math.atan2(y2 - y1, x2 - x1);
-                const head = (10 + s.size) * liveScale;
-                ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
-                ctx.moveTo(x2, y2);
-                ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
-                ctx.stroke();
-              }
+              drawShapeGeometry(ctx, s.shape, x1, y1, x2, y2, s.size, liveScale);
             } else if (op.kind === 'text') {
               const t = op.payload as { x: number; y: number; text: string; color: string; fontSize: number };
               ctx.fillStyle = adaptLive(t.color);
@@ -633,7 +654,7 @@ export default function AnnotationCanvas({
           );
         } else if (op.kind === 'shape') {
           const s = op.payload as {
-            shape: 'rect' | 'arrow';
+            shape: 'rect' | 'circle' | 'line' | 'arrow';
             x1: number;
             y1: number;
             x2: number;
@@ -649,19 +670,7 @@ export default function AnnotationCanvas({
           ctx.lineWidth = s.size * liveScale;
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
-          if (s.shape === 'rect') {
-            ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-          } else {
-            ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
-            const angle = Math.atan2(y2 - y1, x2 - x1);
-            const head = (10 + s.size) * liveScale;
-            ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
-            ctx.moveTo(x2, y2);
-            ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
-            ctx.stroke();
-          }
+          drawShapeGeometry(ctx, s.shape, x1, y1, x2, y2, s.size, liveScale);
         } else if (op.kind === 'text') {
           const t = op.payload as { x: number; y: number; text: string; color: string; fontSize: number };
           ctx.fillStyle = adaptLive(t.color);
@@ -736,6 +745,7 @@ export default function AnnotationCanvas({
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (!e.isPrimary || e.button > 0) return;
       const { tool } = useRoomStore.getState();
       const pt = normalize(e.clientX, e.clientY, e.pressure);
 
@@ -744,6 +754,7 @@ export default function AnnotationCanvas({
         return;
       }
       if (!canEdit) return;
+      activePointerIdRef.current = e.pointerId;
 
       if (tool === 'select') {
         const hitW = 16 / Math.max(1, container.clientWidth || stageSizeRef.current.width || 900);
@@ -873,6 +884,14 @@ export default function AnnotationCanvas({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (!e.isPrimary) return;
+      if (
+        (isDrawingRef.current || draggingOpRef.current) &&
+        activePointerIdRef.current !== null &&
+        e.pointerId !== activePointerIdRef.current
+      ) {
+        return;
+      }
       const { tool } = useRoomStore.getState();
       const r = container.getBoundingClientRect();
       const inside =
@@ -972,7 +991,14 @@ export default function AnnotationCanvas({
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (
+        activePointerIdRef.current !== null &&
+        e.pointerId !== activePointerIdRef.current
+      ) {
+        return;
+      }
+      activePointerIdRef.current = null;
       const isDraft = useRoomStore.getState().draftMode;
       if (draggingOpRef.current) {
         const { op, dx, dy } = draggingOpRef.current;
@@ -1026,15 +1052,37 @@ export default function AnnotationCanvas({
       emitOrStageOp(kind, { points: pts, color, size: strokeSize });
     };
 
+    const onPointerCancel = (e: PointerEvent) => {
+      if (
+        activePointerIdRef.current !== null &&
+        e.pointerId !== activePointerIdRef.current
+      ) {
+        return;
+      }
+      activePointerIdRef.current = null;
+      const hadActive = isDrawingRef.current || Boolean(draggingOpRef.current);
+      isDrawingRef.current = false;
+      draggingOpRef.current = null;
+      currentPointsRef.current = [];
+      shapeStartRef.current = null;
+      shapeEndRef.current = null;
+      setLocalDraggingOpId(null);
+      if (hadActive && !useRoomStore.getState().draftMode) {
+        onLiveDrawRef.current?.('clear');
+      }
+    };
+
     active.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
 
     return () => {
       cancelAnimationFrame(rafId);
       active.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
     };
   }, [canEdit, docId, docVersion, page]);
 

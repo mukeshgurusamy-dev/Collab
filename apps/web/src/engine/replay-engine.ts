@@ -545,7 +545,7 @@ export function renderReplayInkToCanvas(
         );
       } else if (op.kind === 'shape') {
         const s = op.payload as {
-          shape?: 'rect' | 'arrow';
+          shape?: 'rect' | 'circle' | 'line' | 'arrow';
           x1: number;
           y1: number;
           x2: number;
@@ -570,12 +570,24 @@ export function renderReplayInkToCanvas(
             Math.abs(x2 - x1),
             Math.abs(y2 - y1)
           );
+        } else if (s.shape === 'circle') {
+          ctx.beginPath();
+          ctx.ellipse(
+            (x1 + x2) / 2,
+            (y1 + y2) / 2,
+            Math.max(1, Math.abs(x2 - x1) / 2),
+            Math.max(1, Math.abs(y2 - y1) / 2),
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
         } else {
           ctx.beginPath();
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
           ctx.stroke();
-          if (progress > 0.75) {
+          if (s.shape !== 'line' && progress > 0.75) {
             const angle = Math.atan2(y2 - y1, x2 - x1);
             const head = (10 + (Number(s.size) || 4)) * stageScale;
             ctx.beginPath();

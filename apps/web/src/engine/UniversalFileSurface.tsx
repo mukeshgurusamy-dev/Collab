@@ -1148,16 +1148,16 @@ export default function UniversalFileSurface({
   return (
     <div
       style={Math.abs(zoom - 1) > 0.01 ? ({ zoom } as React.CSSProperties) : undefined}
-      className={`flex h-full min-h-0 flex-1 flex-col ${
+      className={`@container flex h-full min-h-0 flex-1 flex-col ${
         darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
       }`}
     >
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs ${
+        className={`no-scrollbar flex flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b px-2.5 py-1.5 text-xs @[680px]:flex-wrap @[680px]:overflow-visible @[680px]:px-3 ${
           darkMode ? 'border-zinc-800 bg-[#1B1B20]' : 'border-[#E2DFD7] bg-[#F8F7F4]'
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex shrink-0 items-center gap-1.5 @[680px]:min-w-0 @[680px]:shrink">
           {kind === 'xlsx' || kind === 'csv' ? (
             <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
           ) : kind === 'docx' ? (
@@ -1172,7 +1172,7 @@ export default function UniversalFileSurface({
           >
             {badge}
           </span>
-          <span className="truncate font-medium">{filename}</span>
+          <span className="max-w-[110px] truncate font-medium @[480px]:max-w-[200px] @[680px]:max-w-none">{filename}</span>
           {isDirty && (
             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
               Edited
@@ -1192,7 +1192,7 @@ export default function UniversalFileSurface({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 flex-nowrap items-center gap-1.5 @[680px]:flex-wrap">
           {!isEditing && isWebPreview && (!isSharedBoard || canLiveEdit || !followPresenter) && (
             <button
               onClick={() => {

@@ -318,6 +318,8 @@ function PanelGrid({
       ? 'grid-cols-1 grid-rows-1'
       : visiblePanels.length === 2
       ? 'grid-cols-1 md:grid-cols-2 grid-rows-1'
+      : visiblePanels.length === 4
+      ? 'grid-cols-1 md:grid-cols-2 md:grid-rows-2 5xl:grid-cols-4 5xl:grid-rows-1'
       : 'grid-cols-1 md:grid-cols-2 md:grid-rows-2';
 
   const isDark = boardTheme === 'dark';
@@ -390,7 +392,7 @@ function PanelGrid({
         return (
           <div
             key={panel.panelId}
-            className={`${mobileVisibilityClass} h-full min-h-0 flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow ${
+            className={`${mobileVisibilityClass} study-panel @container h-full min-h-0 flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow ${
               isCreator && isPrimaryLiveGrid
                 ? isDark
                   ? 'border-emerald-500/80 bg-[#141417] text-zinc-100 ring-2 ring-emerald-500/35'
@@ -445,7 +447,7 @@ function PanelGrid({
                   <select
                     value={doc.id}
                     onChange={(e) => onChangePanelDoc(panel.panelId, e.target.value, 1)}
-                    className={`min-w-0 max-w-[180px] truncate rounded-md border px-2 py-0.5 text-xs font-medium ${
+                    className={`min-w-0 max-w-[120px] @[420px]:max-w-[185px] @[640px]:max-w-[260px] truncate rounded-md border px-2 py-0.5 text-xs font-medium ${
                       isDark
                         ? 'border-zinc-700 bg-zinc-900 text-zinc-100 [color-scheme:dark]'
                         : 'border-[#E2DFD7] bg-white text-[#18181B] [color-scheme:light]'
@@ -755,15 +757,25 @@ function PanelGrid({
                 (doc.kind === 'image' ? effectiveDocEdit?.textContent : undefined);
               if (!displayedOcr) return null;
               return (
-                <div className="border-b border-[#E2DFD7] bg-[#EFF6FF]/60 px-3 py-2 text-xs">
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="font-semibold text-[#18181B]">
+                <div
+                  className={`border-b px-3 py-2 text-xs ${
+                    isDark
+                      ? 'border-zinc-800 bg-blue-950/35 text-zinc-100'
+                      : 'border-[#E2DFD7] bg-[#EFF6FF]/60 text-[#18181B]'
+                  }`}
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold">
                       Scanned Text ({doc.title})
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-2">
                       <button
                         onClick={() => void navigator.clipboard?.writeText(displayedOcr)}
-                        className="cursor-pointer rounded border border-[#E2DFD7] bg-white px-2 py-0.5 text-[11px] font-medium hover:bg-[#F1EFEA]"
+                        className={`cursor-pointer rounded border px-2 py-0.5 text-[11px] font-medium ${
+                          isDark
+                            ? 'border-zinc-700 bg-zinc-900 text-zinc-100 hover:bg-zinc-800'
+                            : 'border-[#E2DFD7] bg-white hover:bg-[#F1EFEA]'
+                        }`}
                       >
                         Copy
                       </button>
@@ -778,13 +790,13 @@ function PanelGrid({
                             onSyncDocEdit(doc.id, { isTable: false, textContent: '' });
                           }
                         }}
-                        className="cursor-pointer text-[#71717A] hover:text-[#18181B]"
+                        className="cursor-pointer opacity-70 hover:opacity-100"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
-                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-[#18181B]">
+                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[11px]">
                     {displayedOcr}
                   </pre>
                 </div>

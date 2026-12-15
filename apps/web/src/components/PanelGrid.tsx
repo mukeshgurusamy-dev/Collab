@@ -941,12 +941,13 @@ function PanelGrid({
                         isDark ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
                       }`}
                     >
-                      {/* Canonical 16:10 Virtual Whiteboard Stage — identical aspect ratio across all screens */}
+                      {/* Canonical 16:10 Virtual Whiteboard Stage — pixel-exact aspect ratio across 320px Mobile & 4K PC */}
                       <div
-                        className="relative mx-auto aspect-[16/10] shrink-0 rounded-lg shadow-xs transition-colors duration-200"
+                        className="relative mx-auto h-auto shrink-0 rounded-lg shadow-xs transition-colors duration-200"
                         style={{
                           ...getWhiteboardSurfaceStyle(boardTheme, boardTemplate),
                           width: `${Math.round(effectiveZoom * 100)}%`,
+                          aspectRatio: '16 / 10',
                         }}
                       >
                         {boardTemplate === 'cornell' && (

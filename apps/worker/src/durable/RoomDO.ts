@@ -2245,7 +2245,12 @@ export class RoomDO extends DurableObject<Env> {
         const polls = this.loadJsonMeta<StoredPoll[]>('state:polls', []);
         const target = polls.find((p) => p.id === msg.pollId && !p.closed);
         if (!target || msg.optionIndex >= target.options.length) return;
-        target.votes[sender.id] = msg.optionIndex;
+        // WhatsApp-style toggle: clicking your already-selected option un-votes; clicking another switches vote
+        if (target.votes[sender.id] === msg.optionIndex) {
+          delete target.votes[sender.id];
+        } else {
+          target.votes[sender.id] = msg.optionIndex;
+        }
         this.saveJsonMeta('state:polls', polls);
         this.broadcastPolls('voted');
         break;
@@ -2276,12 +2281,19 @@ export class RoomDO extends DurableObject<Env> {
 
   private serializePolls(viewerId: string) {
     const polls = this.loadJsonMeta<StoredPoll[]>('state:polls', []);
+    const participantRows = this.sql
+      .exec('SELECT id, display_name FROM participants')
+      .toArray() as Array<{ id: string; display_name: string }>;
+    const nameById = new Map(participantRows.map((r) => [r.id, r.display_name]));
+
     return polls.map((p) => {
       const counts = p.options.map(() => 0);
+      const votersByOption: string[][] = p.options.map(() => []);
       let totalVotes = 0;
-      for (const optIdx of Object.values(p.votes)) {
+      for (const [voterId, optIdx] of Object.entries(p.votes)) {
         if (optIdx >= 0 && optIdx < counts.length) {
           counts[optIdx]++;
+          votersByOption[optIdx].push(nameById.get(voterId) ?? 'Participant');
           totalVotes++;
         }
       }
@@ -2291,6 +2303,7 @@ export class RoomDO extends DurableObject<Env> {
         question: p.question,
         options: p.options,
         counts,
+        votersByOption,
         totalVotes,
         myVote,
         revealed: p.revealed,

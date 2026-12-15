@@ -24,17 +24,15 @@ export default function ImageSurface({
         darkMode ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
       }`}
     >
-      {/* Asset-bound stage: hugs the exact rendered image bounds (zero letterbox drift across screens!) */}
+      {/* Asset-bound stage: hugs the exact rendered image bounds (zero letterbox drift across PC & Mobile!) */}
       <div
         className="relative inline-block leading-none shadow-xs"
-        style={
-          isZoomed
-            ? {
-                width: `${Math.round(zoom * 100)}%`,
-                aspectRatio: naturalAspect ? `${naturalAspect}` : undefined,
-              }
-            : undefined
-        }
+        style={{
+          ...(isZoomed
+            ? { width: `${Math.round(zoom * 100)}%` }
+            : { maxWidth: '100%' }),
+          aspectRatio: naturalAspect ? `${naturalAspect}` : undefined,
+        }}
       >
         <img
           src={url}
@@ -43,11 +41,12 @@ export default function ImageSurface({
             const img = e.currentTarget;
             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
               setNaturalAspect(img.naturalWidth / img.naturalHeight);
+              window.dispatchEvent(new Event('resize'));
             }
           }}
           className={
             isZoomed
-              ? 'block h-auto w-full rounded select-none'
+              ? 'block h-full w-full rounded object-contain select-none'
               : 'block h-auto max-h-[74vh] w-auto max-w-full rounded select-none'
           }
           draggable={false}

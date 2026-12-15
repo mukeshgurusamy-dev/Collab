@@ -218,6 +218,7 @@ export default function RoomPage() {
   const [isRecording, setIsRecording] = useState(false);
   const [slowDownCount, setSlowDownCount] = useState(0);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const screenPendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const [voiceJoined, setVoiceJoined] = useState(false);
   const [voiceJoining, setVoiceJoining] = useState(false);
   const [micMuted, setMicMuted] = useState(true);
@@ -1327,7 +1328,7 @@ export default function RoomPage() {
 
   const handleRtcSignal = async (
     fromId: string,
-    signalType: 'offer' | 'answer' | 'ice',
+    signalType: 'offer' | 'answer' | 'ice' | 'request',
     payload: unknown
   ) => {
     const isVoice = Boolean(payload && typeof payload === 'object' && '__voice' in (payload as any));
@@ -1335,40 +1336,104 @@ export default function RoomPage() {
     const inner = payload;
     const targetMap = peersRef.current;
 
-    let pc = targetMap.get(fromId);
-    if (!pc && signalType === 'offer') {
-      pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-      targetMap.set(fromId, pc);
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          sendWs({
-            type: 'RTC_SIGNAL',
-            targetParticipantId: fromId,
-            signalType: 'ice',
-            payload: ev.candidate,
-          });
+    if (signalType === 'request') {
+      const activeStream = screenStreamRef.current;
+      if (useRoomStore.getState().me?.role === 'creator' && activeStream) {
+        const oldPc = targetMap.get(fromId);
+        if (oldPc) {
+          try { oldPc.close(); } catch {}
+          targetMap.delete(fromId);
         }
-      };
-      pc.ontrack = (ev) => {
-        const stream = ev.streams[0] ?? new MediaStream([ev.track]);
-        setScreenStream(stream);
-      };
+        screenPendingIceRef.current.delete(fromId);
+        await sendOfferToViewerRef.current(fromId, activeStream);
+      }
+      return;
     }
-    if (!pc) return;
+
+    let pc = targetMap.get(fromId);
     if (signalType === 'offer') {
-      await pc.setRemoteDescription(new RTCSessionDescription(inner as RTCSessionDescriptionInit));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      sendWs({
-        type: 'RTC_SIGNAL',
-        targetParticipantId: fromId,
-        signalType: 'answer',
-        payload: answer,
-      });
-    } else if (signalType === 'answer') {
-      await pc.setRemoteDescription(new RTCSessionDescription(inner as RTCSessionDescriptionInit));
-    } else if (signalType === 'ice') {
-      await pc.addIceCandidate(new RTCIceCandidate(inner as RTCIceCandidateInit));
+      if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'closed')) {
+        try { pc.close(); } catch {}
+        targetMap.delete(fromId);
+        pc = undefined;
+      }
+      if (!pc) {
+        pc = new RTCPeerConnection({
+          iceServers: [
+            { urls: 'stun:stun.cloudflare.com:3478' },
+            { urls: 'stun:stun.l.google.com:19302' },
+          ],
+        });
+        targetMap.set(fromId, pc);
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) {
+            sendWs({
+              type: 'RTC_SIGNAL',
+              targetParticipantId: fromId,
+              signalType: 'ice',
+              payload: ev.candidate,
+            });
+          }
+        };
+        pc.ontrack = (ev) => {
+          const stream = ev.streams[0] ?? new MediaStream([ev.track]);
+          setScreenStream(stream);
+        };
+        pc.onconnectionstatechange = () => {
+          if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'closed')) {
+            if (targetMap.get(fromId) === pc) {
+              targetMap.delete(fromId);
+              screenPendingIceRef.current.delete(fromId);
+            }
+          }
+        };
+      }
+    }
+    if (!pc) {
+      if (signalType === 'ice' && inner) {
+        const q = screenPendingIceRef.current.get(fromId) ?? [];
+        q.push(inner as RTCIceCandidateInit);
+        screenPendingIceRef.current.set(fromId, q);
+      }
+      return;
+    }
+
+    try {
+      if (signalType === 'offer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(inner as RTCSessionDescriptionInit));
+        const queued = screenPendingIceRef.current.get(fromId) ?? [];
+        screenPendingIceRef.current.delete(fromId);
+        for (const cand of queued) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        }
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendWs({
+          type: 'RTC_SIGNAL',
+          targetParticipantId: fromId,
+          signalType: 'answer',
+          payload: answer,
+        });
+      } else if (signalType === 'answer') {
+        if (pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(inner as RTCSessionDescriptionInit));
+          const queued = screenPendingIceRef.current.get(fromId) ?? [];
+          screenPendingIceRef.current.delete(fromId);
+          for (const cand of queued) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          }
+        }
+      } else if (signalType === 'ice') {
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(inner as RTCIceCandidateInit)).catch(() => {});
+        } else {
+          const q = screenPendingIceRef.current.get(fromId) ?? [];
+          q.push(inner as RTCIceCandidateInit);
+          screenPendingIceRef.current.set(fromId, q);
+        }
+      }
+    } catch {
+      // Ignore transient WebRTC negotiation races for individual peers
     }
   };
 
@@ -1595,44 +1660,96 @@ export default function RoomPage() {
 
   const sendOfferToViewer = useCallback(
     async (viewerId: string, stream: MediaStream) => {
-      if (peersRef.current.has(viewerId)) return;
-      const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-      peersRef.current.set(viewerId, pc);
-      stream.getTracks().forEach((track) => {
-        const sender = pc.addTrack(track, stream);
-        if (track.kind === 'video') {
-          const params = sender.getParameters();
-          if (!params.encodings || params.encodings.length === 0) {
-            params.encodings = [{}];
+      const existing = peersRef.current.get(viewerId);
+      if (
+        existing &&
+        existing.connectionState !== 'failed' &&
+        existing.connectionState !== 'closed' &&
+        existing.connectionState !== 'disconnected'
+      ) {
+        return;
+      }
+      if (existing) {
+        try { existing.close(); } catch {}
+        peersRef.current.delete(viewerId);
+      }
+      screenPendingIceRef.current.delete(viewerId);
+
+      try {
+        const pc = new RTCPeerConnection({
+          iceServers: [
+            { urls: 'stun:stun.cloudflare.com:3478' },
+            { urls: 'stun:stun.l.google.com:19302' },
+          ],
+        });
+        peersRef.current.set(viewerId, pc);
+        stream.getTracks().forEach((track) => {
+          const sender = pc.addTrack(track, stream);
+          if (track.kind === 'video') {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.encodings[0].maxBitrate = 1_200_000;
+            params.encodings[0].maxFramerate = 15;
+            (params as any).degradationPreference = 'maintain-resolution';
+            void sender.setParameters(params).catch(() => {});
           }
-          params.encodings[0].maxBitrate = 1_500_000;
-          params.encodings[0].maxFramerate = 15;
-          (params as any).degradationPreference = 'maintain-resolution';
-          void sender.setParameters(params).catch(() => {});
-        }
-      });
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          sendWs({
-            type: 'RTC_SIGNAL',
-            targetParticipantId: viewerId,
-            signalType: 'ice',
-            payload: ev.candidate,
-          });
-        }
-      };
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendWs({
-        type: 'RTC_SIGNAL',
-        targetParticipantId: viewerId,
-        signalType: 'offer',
-        payload: offer,
-      });
+        });
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) {
+            sendWs({
+              type: 'RTC_SIGNAL',
+              targetParticipantId: viewerId,
+              signalType: 'ice',
+              payload: ev.candidate,
+            });
+          }
+        };
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+            if (peersRef.current.get(viewerId) === pc) {
+              peersRef.current.delete(viewerId);
+              screenPendingIceRef.current.delete(viewerId);
+            }
+          }
+        };
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendWs({
+          type: 'RTC_SIGNAL',
+          targetParticipantId: viewerId,
+          signalType: 'offer',
+          payload: offer,
+        });
+      } catch {
+        peersRef.current.delete(viewerId);
+      }
     },
     [sendWs]
   );
   sendOfferToViewerRef.current = sendOfferToViewer;
+
+  // Viewer-side resilience: if screen share is active but stream hasn't arrived yet (e.g. 3rd+ viewer or late joiner), request an offer
+  useEffect(() => {
+    if (!isScreenShareActive || screenStream || isCreator) return;
+    const creator = store.participants.find((p) => p.role === 'creator' && p.status === 'admitted');
+    if (!creator) return;
+    const requestOffer = () => {
+      sendWs({
+        type: 'RTC_SIGNAL',
+        targetParticipantId: creator.id,
+        signalType: 'request',
+        payload: {},
+      });
+    };
+    const t1 = window.setTimeout(requestOffer, 1200);
+    const t2 = window.setInterval(requestOffer, 4000);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearInterval(t2);
+    };
+  }, [isScreenShareActive, screenStream, isCreator, store.participants, sendWs]);
 
   const startScreenShare = async () => {
     try {
@@ -1643,7 +1760,7 @@ export default function RoomPage() {
       setIsScreenShareActive(true);
       sendWs({ type: 'SCREEN_SHARE_STATE', active: true });
 
-      // Automatically record screen share + mixed audio to R2 so students can download it
+      // Automatically record screen share + mixed audio so students can download it
       if (!recorderRef.current) {
         recorderRef.current = new SessionRecorder(
           roomId,
@@ -1654,9 +1771,7 @@ export default function RoomPage() {
       recorderRef.current.startWithStream(stream);
 
       const viewers = admittedParticipants.filter((p) => p.id !== store.me?.id);
-      for (const viewer of viewers) {
-        await sendOfferToViewer(viewer.id, stream);
-      }
+      await Promise.allSettled(viewers.map((viewer) => sendOfferToViewer(viewer.id, stream)));
 
       stream.getVideoTracks()[0].onended = () => stopScreenShare();
     } catch {
@@ -3414,21 +3529,23 @@ export default function RoomPage() {
               </div>
 
             {drawerTab === 'qa' && (
-              <div className="flex flex-1 flex-col overflow-hidden p-3">
-                <ConceptPollPanel
-                  polls={polls}
-                  canManage={isCreator || canEdit}
-                  onCreatePoll={(question, options) =>
-                    sendWs({ type: 'POLL_CREATE', question, options })
-                  }
-                  onVote={(pollId, optionIndex) =>
-                    sendWs({ type: 'POLL_VOTE', pollId, optionIndex })
-                  }
-                  onReveal={(pollId, correctIndex) =>
-                    sendWs({ type: 'POLL_REVEAL', pollId, correctIndex })
-                  }
-                  onClosePoll={(pollId) => sendWs({ type: 'POLL_CLOSE', pollId })}
-                />
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+                <div className="max-h-[48%] shrink-0 overflow-y-auto">
+                  <ConceptPollPanel
+                    polls={polls}
+                    canManage={isCreator || canEdit}
+                    onCreatePoll={(question, options) =>
+                      sendWs({ type: 'POLL_CREATE', question, options })
+                    }
+                    onVote={(pollId, optionIndex) =>
+                      sendWs({ type: 'POLL_VOTE', pollId, optionIndex })
+                    }
+                    onReveal={(pollId, correctIndex) =>
+                      sendWs({ type: 'POLL_REVEAL', pollId, correctIndex })
+                    }
+                    onClosePoll={(pollId) => sendWs({ type: 'POLL_CLOSE', pollId })}
+                  />
+                </div>
                 <CommentsPanel
                   roomId={roomId}
                   questions={filteredQuestions}

@@ -90,14 +90,20 @@ interface UniversalFileSurfaceProps {
   onLineFocus?: (line: number) => void;
 }
 
-const PRESENCE_PALETTE = ['#059669', '#D97706', '#E11D48', '#7C3AED', '#0891B2'];
-function getLinePresenceColor(participantId: string, role: string): string {
-  if (role === 'creator') return '#2563EB';
+const PRESENCE_PALETTE = [
+  '#2563EB', // Cobalt
+  '#0D9488', // Teal
+  '#7C3AED', // Violet
+  '#EA580C', // Orange
+  '#DB2777', // Pink
+  '#059669', // Emerald
+];
+function getLinePresenceColor(participantId: string, _role: string): string {
   let hash = 0;
   for (let i = 0; i < participantId.length; i++) {
-    hash = (hash * 31 + participantId.charCodeAt(i)) >>> 0;
+    hash = (hash * 31 + participantId.charCodeAt(i)) | 0;
   }
-  return PRESENCE_PALETTE[hash % PRESENCE_PALETTE.length];
+  return PRESENCE_PALETTE[Math.abs(hash) % PRESENCE_PALETTE.length];
 }
 
 type DetectedKind =
@@ -1984,8 +1990,12 @@ export default function UniversalFileSurface({
       )}
 
       {runResult && (
-        <div className="border-t border-[#E2DFD7] bg-[#18181B] text-zinc-100">
-          <div className="flex items-center justify-between border-b border-white/10 px-3 py-1 text-[11px]">
+        <div
+          className="flex max-h-[45%] min-h-[120px] shrink-0 flex-col border-t border-[#E2DFD7] bg-[#18181B] text-zinc-100"
+          onWheel={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+        >
+          <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-3 py-1.5 text-[11px]">
             <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
               <Terminal className="h-3.5 w-3.5" />
               Output ({langInfo?.label ?? runnableLang?.toUpperCase()}
@@ -2006,12 +2016,15 @@ export default function UniversalFileSurface({
               </button>
             )}
           </div>
-          <div className="max-h-52 overflow-auto p-3 font-mono text-xs leading-relaxed">
+          <div
+            className="min-h-0 flex-1 overflow-y-auto overflow-x-auto overscroll-contain p-3 font-mono text-xs leading-relaxed select-text touch-pan-y"
+            style={{ WebkitOverflowScrolling: 'touch' }}
+          >
             {runResult.stdout && (
-              <pre className="whitespace-pre-wrap text-zinc-100">{runResult.stdout}</pre>
+              <pre className="whitespace-pre-wrap break-words text-zinc-100">{runResult.stdout}</pre>
             )}
             {runResult.stderr && (
-              <pre className="whitespace-pre-wrap text-rose-400">{runResult.stderr}</pre>
+              <pre className="whitespace-pre-wrap break-words text-rose-400">{runResult.stderr}</pre>
             )}
             {!runResult.stdout && !runResult.stderr && (
               <span className="text-zinc-400">Finished with no output.</span>

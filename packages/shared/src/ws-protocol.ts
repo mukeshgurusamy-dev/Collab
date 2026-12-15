@@ -103,7 +103,7 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('RTC_SIGNAL'),
     targetParticipantId: z.string().min(1),
-    signalType: z.enum(['offer', 'answer', 'ice']),
+    signalType: z.enum(['offer', 'answer', 'ice', 'request']),
     payload: z.unknown(),
   }),
   z.object({

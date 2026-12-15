@@ -183,8 +183,9 @@ export default function AnnotationCanvas({
     scrollParentRef.current = sp;
 
     const updateSizes = () => {
-      const rw = Math.max(1, container.clientWidth || container.getBoundingClientRect().width);
-      const rh = Math.max(1, container.clientHeight || container.getBoundingClientRect().height);
+      const rect = container.getBoundingClientRect();
+      const rw = Math.max(1, rect.width || container.clientWidth);
+      const rh = Math.max(1, rect.height || container.clientHeight);
       stageSizeRef.current = { width: rw, height: rh };
       if (sp && (rw > 2400 || rh > 2400)) {
         const vpW = Math.min(rw, Math.max(1, sp.clientWidth));
@@ -287,9 +288,13 @@ export default function AnnotationCanvas({
     const tree = new RBush<SpatialOpItem>();
     const opMap = new Map<string, RoomOperation>();
     const isDarkSurface = boardTheme === 'dark';
-    const adaptColor = (c: string) =>
-      isDarkSurface && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
-    const stageScale = Math.max(0.5, Math.min(1.5, rect.width / 900));
+    const adaptColor = (c: string) => {
+      const upper = (c || '#18181B').toUpperCase();
+      if (isDarkSurface && (upper === '#18181B' || upper === '#000000')) return '#F4F4F5';
+      if (!isDarkSurface && (upper === '#F4F4F5' || upper === '#FFFFFF')) return '#18181B';
+      return c;
+    };
+    const stageScale = Math.max(0.22, Math.min(2.0, rect.width / 900));
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -487,8 +492,9 @@ export default function AnnotationCanvas({
       }
 
       wasActiveCanvasDirtyRef.current = true;
-      const rw = Math.max(1, container.clientWidth || stageSizeRef.current.width);
-      const rh = Math.max(1, container.clientHeight || stageSizeRef.current.height);
+      const liveRect = container.getBoundingClientRect();
+      const rw = Math.max(1, liveRect.width || stageSizeRef.current.width);
+      const rh = Math.max(1, liveRect.height || stageSizeRef.current.height);
       const r = { width: rw, height: rh };
       const vp = viewportBoxRef.current;
       const sp = scrollParentRef.current;
@@ -516,9 +522,13 @@ export default function AnnotationCanvas({
 
       const { color, strokeSize, tool, boardTheme: curBoardTheme } = useRoomStore.getState();
       const liveDark = curBoardTheme === 'dark';
-      const adaptLive = (c: string) =>
-        liveDark && c.toUpperCase() === '#18181B' ? '#F4F4F5' : c;
-      const liveScale = Math.max(0.5, Math.min(1.5, rw / 900));
+      const adaptLive = (c: string) => {
+        const upper = (c || '#18181B').toUpperCase();
+        if (liveDark && (upper === '#18181B' || upper === '#000000')) return '#F4F4F5';
+        if (!liveDark && (upper === '#F4F4F5' || upper === '#FFFFFF')) return '#18181B';
+        return c;
+      };
+      const liveScale = Math.max(0.22, Math.min(2.0, rw / 900));
       const liveColor = adaptLive(color);
 
       // Render peers' live in-progress drawings smoothly (zero React re-renders!)

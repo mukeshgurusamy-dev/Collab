@@ -1,4 +1,5 @@
 import type { VoiceTargetMode } from '@studytogether/shared';
+import { createAncWorkletNode } from './anc-worklet';
 
 export interface VoicePeerSnapshot {
   participantId: string;
@@ -157,6 +158,9 @@ export class SelectiveVoiceEngine {
   private audioCtx: AudioContext | null = null;
   private rawStream: MediaStream | null = null;
   private rawTrack: MediaStreamTrack | null = null;
+  private ancDest: MediaStreamAudioDestinationNode | null = null;
+  private ancTrack: MediaStreamTrack | null = null;
+  private ancWorkletNode: AudioWorkletNode | null = null;
   private analyser: AnalyserNode | null = null;
   private broadcastMixDest: MediaStreamAudioDestinationNode | null = null;
   private localRecordGain: GainNode | null = null;
@@ -174,6 +178,8 @@ export class SelectiveVoiceEngine {
   private targetMode: VoiceTargetMode = 'all';
   private targetIds: string[] = [];
 
+  // Studio Active Noise Cancellation (85Hz HPF + 50/100/60Hz Hum Notches + 7.5kHz LPF + Adaptive AudioWorklet Gate)
+  private ancEnabled = true;
   // Default to pure native <audio> playback (100% hardware AEC3, zero resampling buzz);
   // user can toggle Spatial Whispers (StereoPannerNode) anytime in the Voice popover.
   private spatialEnabled = false;
@@ -204,6 +210,7 @@ export class SelectiveVoiceEngine {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
+        channelCount: 1,
       },
       video: false,
     });
@@ -216,24 +223,71 @@ export class SelectiveVoiceEngine {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (AudioCtx) {
-      // NEVER force sampleRate — let OS match hardware natively (eliminates 44.1kHz/48kHz buzz!)
+      // Let OS match hardware sample rate natively (eliminates 44.1kHz/48kHz resampling buzz!)
       this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
       if (this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume().catch(() => {});
       }
 
       const micSource = this.audioCtx.createMediaStreamSource(this.rawStream);
+
+      // Studio ANC Stage 2: Precision IIR Hum & Rumble Killer
+      // Kills AC/fan rumble (<85Hz), 50Hz/100Hz/60Hz electrical adapter buzz ("brrrr"), and high-freq hiss (>7.5kHz)
+      const hpf = this.audioCtx.createBiquadFilter();
+      hpf.type = 'highpass';
+      hpf.frequency.value = 85;
+      hpf.Q.value = 0.707;
+
+      const notch50 = this.audioCtx.createBiquadFilter();
+      notch50.type = 'notch';
+      notch50.frequency.value = 50;
+      notch50.Q.value = 12;
+
+      const notch100 = this.audioCtx.createBiquadFilter();
+      notch100.type = 'notch';
+      notch100.frequency.value = 100;
+      notch100.Q.value = 12;
+
+      const notch60 = this.audioCtx.createBiquadFilter();
+      notch60.type = 'notch';
+      notch60.frequency.value = 60;
+      notch60.Q.value = 12;
+
+      const lpf = this.audioCtx.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.value = 7500;
+      lpf.Q.value = 0.707;
+
+      micSource.connect(hpf);
+      hpf.connect(notch50);
+      notch50.connect(notch100);
+      notch100.connect(notch60);
+      notch60.connect(lpf);
+
+      // Studio ANC Stage 3: Real-Time Adaptive Noise-Floor Gate AudioWorklet
+      this.ancWorkletNode = await createAncWorkletNode(this.audioCtx);
+      const cleanTail: AudioNode = this.ancWorkletNode ?? lpf;
+      if (this.ancWorkletNode) {
+        lpf.connect(this.ancWorkletNode);
+        this.ancWorkletNode.port.postMessage({ enabled: this.ancEnabled });
+      }
+
+      // Dedicated cleaned outbound WebRTC track (never connected to local speakers!)
+      this.ancDest = this.audioCtx.createMediaStreamDestination();
+      cleanTail.connect(this.ancDest);
+      this.ancTrack = this.ancDest.stream.getAudioTracks()[0] ?? null;
+
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.65;
-      // Read-only tap: NEVER connected to audioCtx.destination!
-      micSource.connect(this.analyser);
+      // Read-only tap on cleaned speech signal: NEVER connected to audioCtx.destination!
+      cleanTail.connect(this.analyser);
 
       // Isolated public-only recording bus (never connected to speakers)
       this.broadcastMixDest = this.audioCtx.createMediaStreamDestination();
       this.localRecordGain = this.audioCtx.createGain();
       this.localRecordGain.gain.value = 0;
-      micSource.connect(this.localRecordGain);
+      cleanTail.connect(this.localRecordGain);
       this.localRecordGain.connect(this.broadcastMixDest);
 
       this.startMeterLoop();
@@ -284,12 +338,25 @@ export class SelectiveVoiceEngine {
     }, 70);
   }
 
-  setAudioPreferences(prefs: { spatialEnabled?: boolean; priorityDuckingEnabled?: boolean }) {
+  setAudioPreferences(prefs: {
+    spatialEnabled?: boolean;
+    priorityDuckingEnabled?: boolean;
+    ancEnabled?: boolean;
+  }) {
     const spatialChanged =
       prefs.spatialEnabled !== undefined && prefs.spatialEnabled !== this.spatialEnabled;
+    const ancChanged =
+      prefs.ancEnabled !== undefined && prefs.ancEnabled !== this.ancEnabled;
     if (prefs.spatialEnabled !== undefined) this.spatialEnabled = prefs.spatialEnabled;
     if (prefs.priorityDuckingEnabled !== undefined) {
       this.priorityDuckingEnabled = prefs.priorityDuckingEnabled;
+    }
+    if (prefs.ancEnabled !== undefined) {
+      this.ancEnabled = prefs.ancEnabled;
+      this.ancWorkletNode?.port.postMessage({ enabled: this.ancEnabled });
+    }
+    if (ancChanged) {
+      this.applyOutboundRouting();
     }
     if (spatialChanged) {
       for (const link of this.links.values()) {
@@ -359,10 +426,12 @@ export class SelectiveVoiceEngine {
       this.allowStudentsAll
     );
 
+    const activeOutboundTrack = this.ancEnabled && this.ancTrack ? this.ancTrack : this.rawTrack;
+
     for (const [pid, link] of this.links.entries()) {
       if (!link.sender) continue;
-      const shouldSend = !this.isMuted && allowed.has(pid) && this.rawTrack !== null;
-      const desiredTrack = shouldSend ? this.rawTrack : null;
+      const shouldSend = !this.isMuted && allowed.has(pid) && activeOutboundTrack !== null;
+      const desiredTrack = shouldSend ? activeOutboundTrack : null;
       if (link.sender.track !== desiredTrack) {
         void link.sender.replaceTrack(desiredTrack).catch(() => {});
       }
@@ -496,22 +565,28 @@ export class SelectiveVoiceEngine {
       void audioEl.play().catch(() => {});
     }
 
-    // Isolated public-only recording tap (never routed to speakers)
-    if (this.audioCtx && this.broadcastMixDest) {
-      try {
-        const recSrc = this.audioCtx.createMediaStreamSource(stream);
-        const recGain = this.audioCtx.createGain();
-        recGain.gain.value = 0;
-        recSrc.connect(recGain);
-        recGain.connect(this.broadcastMixDest);
-        link.recordSourceNode = recSrc;
-        link.recordGainNode = recGain;
-      } catch {
-        // ignore recording tap failure
-      }
+    // Attach recording tap ONLY when class audio recording is actively running!
+    // Creating createMediaStreamSource(remoteStream) unconditionally triggers Chrome's WebRTC+WebAudio dual-clock "brrrr" buzz.
+    if (this.audioRecorder && this.audioCtx && this.broadcastMixDest) {
+      this.attachRemoteRecordingTap(link, stream);
     }
 
     this.updateSpatialAndDucking();
+  }
+
+  private attachRemoteRecordingTap(link: RemotePeerLink, stream: MediaStream) {
+    if (link.recordSourceNode || !this.audioCtx || !this.broadcastMixDest) return;
+    try {
+      const recSrc = this.audioCtx.createMediaStreamSource(stream);
+      const recGain = this.audioCtx.createGain();
+      recGain.gain.value = 0;
+      recSrc.connect(recGain);
+      recGain.connect(this.broadcastMixDest);
+      link.recordSourceNode = recSrc;
+      link.recordGainNode = recGain;
+    } catch {
+      // ignore recording tap failure
+    }
   }
 
   private detachRemoteAudio(link: RemotePeerLink) {
@@ -611,6 +686,13 @@ export class SelectiveVoiceEngine {
       };
       rec.start(1000);
       this.audioRecorder = rec;
+      // Attach remote recording taps lazily now that recording is active
+      for (const link of this.links.values()) {
+        if (link.remoteStream) {
+          this.attachRemoteRecordingTap(link, link.remoteStream);
+        }
+      }
+      this.updateSpatialAndDucking();
       return true;
     } catch {
       return false;

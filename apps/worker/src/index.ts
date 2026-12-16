@@ -25,6 +25,7 @@ import {
   type ParticipantJwtPayload,
 } from './lib/crypto.js';
 import { createLiveKitAccessToken } from './lib/livekit.js';
+import agoraToken from 'agora-token';
 
 export { RoomDO };
 
@@ -844,12 +845,28 @@ const routes = app
 
     const agoraAppId = c.env.AGORA_APP_ID?.trim();
     if (agoraAppId) {
+      const channel = `collab-${roomId}`;
+      const agoraCert = c.env.AGORA_APP_CERTIFICATE?.trim();
+      let token: string | null = null;
+      if (agoraCert) {
+        const ttlSec = 6 * 3600;
+        const { RtcTokenBuilder, RtcRole } = agoraToken;
+        token = RtcTokenBuilder.buildTokenWithUserAccount(
+          agoraAppId,
+          agoraCert,
+          channel,
+          auth.participant.sub,
+          RtcRole.PUBLISHER,
+          ttlSec,
+          ttlSec
+        );
+      }
       return c.json({
         mode: 'agora' as const,
         appId: agoraAppId,
-        channel: `collab-${roomId}`,
+        channel,
         uid: auth.participant.sub,
-        token: null,
+        token,
       });
     }
 

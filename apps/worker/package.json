@@ -12,6 +12,7 @@
   "dependencies": {
     "@hono/zod-validator": "^0.4.3",
     "@studytogether/shared": "*",
+    "agora-token": "^2.0.7",
     "aws4fetch": "^1.0.20",
     "drizzle-orm": "^0.41.0",
     "hono": "^4.7.4",

@@ -14,4 +14,5 @@ export interface Env {
   LIVEKIT_API_KEY?: string;
   LIVEKIT_API_SECRET?: string;
   AGORA_APP_ID?: string;
+  AGORA_APP_CERTIFICATE?: string;
 }

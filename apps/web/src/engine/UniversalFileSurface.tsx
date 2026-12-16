@@ -1153,8 +1153,7 @@ export default function UniversalFileSurface({
   // Interactive Viewer + In-Place Editor for Code, JSON, XML/Markup, CSV/XLSX, and DOCX
   return (
     <div
-      style={Math.abs(zoom - 1) > 0.01 ? ({ zoom } as React.CSSProperties) : undefined}
-      className={`@container flex h-full min-h-0 flex-1 flex-col ${
+      className={`@container flex h-full min-h-0 flex-1 flex-col overflow-hidden ${
         darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-white text-[#18181B]'
       }`}
     >
@@ -1961,10 +1960,10 @@ export default function UniversalFileSurface({
         })()
       )}
 
-      {/* Overlay for non-scrollable iframe/DOCX views (DOCX / HTML Preview) */}
+      {/* Overlay for DOCX iframe only — never bleed code annotations onto HTML/CSS Live Preview output */}
       {annotationOverlay &&
         showInkOverlay &&
-        ((kind === 'docx') || (isWebPreview && showWebPreview && !remoteIsEditing && !isEditing)) && (
+        kind === 'docx' && (
           <div
             className={`absolute inset-0 z-20 ${
               drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
@@ -2032,7 +2031,7 @@ export default function UniversalFileSurface({
 
       {runResult && (
         <div
-          className="flex max-h-[45%] min-h-[120px] shrink-0 flex-col border-t border-[#E2DFD7] bg-[#18181B] text-zinc-100"
+          className="relative z-30 flex h-[210px] max-h-[50%] shrink-0 flex-col border-t border-zinc-700 bg-[#18181B] text-zinc-100 shadow-inner"
           onWheel={(e) => e.stopPropagation()}
           onTouchMove={(e) => e.stopPropagation()}
         >
@@ -2058,7 +2057,7 @@ export default function UniversalFileSurface({
             )}
           </div>
           <div
-            className="min-h-0 flex-1 overflow-y-auto overflow-x-auto overscroll-contain p-3 font-mono text-xs leading-relaxed select-text touch-pan-y"
+            className="min-h-0 flex-1 overflow-y-scroll overflow-x-auto overscroll-contain p-3 font-mono text-xs leading-relaxed select-text touch-pan-y [color-scheme:dark]"
             style={{ WebkitOverflowScrolling: 'touch' }}
           >
             {runResult.stdout && (

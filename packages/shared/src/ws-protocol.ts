@@ -189,6 +189,13 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     docId: z.string().min(1),
   }),
   z.object({
+    type: z.literal('DELETE_DOC_DECISION'),
+    docId: z.string().min(1),
+    requesterId: z.string().min(1),
+    requesterName: z.string().min(1),
+    approve: z.boolean(),
+  }),
+  z.object({
     type: z.literal('DOC_CONTENT_SYNC'),
     docId: z.string().min(1),
     isTable: z.boolean(),

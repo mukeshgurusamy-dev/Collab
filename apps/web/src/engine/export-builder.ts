@@ -99,6 +99,7 @@ export type PackMode = 'both' | 'annotated' | 'originals';
 export interface ExportOptions {
   packMode?: PackMode;
   selectedDocIds?: string[];
+  selectedRecordingKeys?: string[];
   includePrivateNotes?: boolean;
   includeReplay?: boolean;
   includeLargeMedia?: boolean;
@@ -952,11 +953,15 @@ export async function buildStudyPackZip(
   const {
     packMode = 'both',
     selectedDocIds,
+    selectedRecordingKeys,
     includePrivateNotes = true,
     includeReplay = true,
     includeLargeMedia = false,
     onProgress,
   } = options;
+  const selectedRecSet = selectedRecordingKeys ? new Set(selectedRecordingKeys) : null;
+  const shouldBundleRecKey = (key: string) =>
+    selectedRecSet ? selectedRecSet.has(key) : includeLargeMedia;
 
   const includeOriginals = packMode === 'both' || packMode === 'originals';
   const includeAnnotated = packMode === 'both' || packMode === 'annotated';
@@ -1035,9 +1040,9 @@ export async function buildStudyPackZip(
       continue;
     }
 
-    // 2) Videos (only bundled when includeLargeMedia is requested)
+    // 2) Videos (bundled into 3. Recordings/ whenever checked in the Recordings Checklist across ALL 3 modes)
     if (doc.kind === 'video') {
-      if (includeLargeMedia && doc.r2_key) {
+      if (doc.r2_key && shouldBundleRecKey(doc.r2_key)) {
         const bytes = await fetchMediaBytes(doc.r2_key);
         if (bytes) {
           addUniqueEntry(`3. Recordings/${cleanFilename(doc.r2_key, doc.title)}`, bytes);
@@ -1241,14 +1246,27 @@ export async function buildStudyPackZip(
     addUniqueEntry(`${replayPrefix}Step-by-Step-Replay.html`, replayHtml);
   }
 
-  // Optional screen-share recordings
-  if (includeLargeMedia && snapshot.recordingChunks.length > 0) {
-    onProgress?.(92, 'Bundling screen recordings...');
-    for (const chunk of snapshot.recordingChunks) {
+  // Screen-share recordings & class voice audio recordings (available in ALL 3 pack modes via checklist!)
+  const chunksToBundle = snapshot.recordingChunks.filter((c) => shouldBundleRecKey(c.r2_key));
+  const audioClipsToBundle = (snapshot.audioClips ?? []).filter((a) => shouldBundleRecKey(a.r2_key));
+
+  if (chunksToBundle.length > 0 || audioClipsToBundle.length > 0) {
+    onProgress?.(92, 'Bundling selected recordings...');
+    for (const chunk of chunksToBundle) {
       const bytes = await fetchMediaBytes(chunk.r2_key);
       if (bytes) {
         addUniqueEntry(
           `3. Recordings/screenshare-part-${String(chunk.chunk_index + 1).padStart(3, '0')}.webm`,
+          bytes
+        );
+      }
+    }
+    for (let i = 0; i < audioClipsToBundle.length; i++) {
+      const clip = audioClipsToBundle[i];
+      const bytes = await fetchMediaBytes(clip.r2_key);
+      if (bytes) {
+        addUniqueEntry(
+          `3. Recordings/class-voice-${String(i + 1).padStart(3, '0')}.webm`,
           bytes
         );
       }

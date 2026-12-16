@@ -1629,61 +1629,54 @@ export class RoomDO extends DurableObject<Env> {
         if (!sender.can_edit) return;
         if (msg.docId === 'wb-default') return;
         const docRow = this.sql
-          .exec<{ title: string }>('SELECT title FROM documents WHERE id = ? LIMIT 1', msg.docId)
+          .exec<{ title: string }>(
+            "SELECT title FROM documents WHERE id = ? AND is_active = 1 AND kind != 'whiteboard' LIMIT 1",
+            msg.docId
+          )
           .toArray()[0];
-        const res = this.sql.exec(
-          "UPDATE documents SET is_active = 0 WHERE id = ? AND kind != 'whiteboard'",
-          msg.docId
-        );
-        if (res.rowsWritten > 0) {
-          if (msg.docId in this.docCollabMap) {
-            delete this.docCollabMap[msg.docId];
-            this.saveJsonMeta('state:docCollab', this.docCollabMap);
-          }
-          const pendingTimer = this.docEditFlushTimers.get(msg.docId);
-          if (pendingTimer) {
-            clearTimeout(pendingTimer);
-            this.docEditFlushTimers.delete(msg.docId);
-          }
-          delete this.docEditsMap[msg.docId];
-          this.lastDocEditPersistAt.delete(msg.docId);
-          this.sql.exec('DELETE FROM room_meta WHERE key = ?', `doc_edit:${msg.docId}`);
+        if (!docRow) return;
 
-          if (this.presenterDocCache?.docId === msg.docId) {
-            const fallbackPresenter = { docId: 'wb-default', page: 1 };
-            this.presenterDocCache = fallbackPresenter;
-            this.setMeta('presenterDoc', JSON.stringify(fallbackPresenter));
-            this.broadcastAdmitted({ type: 'PRESENTER_NAVIGATED', presenter: fallbackPresenter });
-          }
-
-          const layoutRaw = this.getMeta('layout');
-          if (layoutRaw) {
-            try {
-              const layout = JSON.parse(layoutRaw);
-              if (Array.isArray(layout?.panels)) {
-                let changed = false;
-                layout.panels = layout.panels.map((p: any) => {
-                  if (p.docId === msg.docId) {
-                    changed = true;
-                    return { ...p, docId: 'wb-default', page: 1 };
-                  }
-                  return p;
-                });
-                if (changed) {
-                  this.setMeta('layout', JSON.stringify(layout));
-                  this.broadcastAdmitted({ type: 'LAYOUT_UPDATED', layout });
-                }
-              }
-            } catch {
-              // ignore malformed layout
-            }
-          }
-          this.broadcastAdmitted({
-            type: 'DOCUMENT_DELETED',
+        // Editors cannot delete directly — send deletion approval request to the Creator!
+        if (sender.role !== 'creator') {
+          this.broadcastToRole('creator', {
+            type: 'DELETE_DOC_REQUESTED',
             docId: msg.docId,
-            docTitle: docRow?.title ?? 'file',
-            actorId: sender.id,
-            actorName: attachment.displayName,
+            docTitle: docRow.title,
+            requesterId: sender.id,
+            requesterName: attachment.displayName,
+          });
+          ws.send(
+            JSON.stringify({
+              type: 'DELETE_DOC_REQUEST_SENT',
+              docId: msg.docId,
+              docTitle: docRow.title,
+            })
+          );
+          return;
+        }
+
+        this.performDocumentDelete(msg.docId, docRow.title, sender.id, attachment.displayName);
+        break;
+      }
+      case 'DELETE_DOC_DECISION': {
+        if (sender.role !== 'creator') return;
+        if (msg.docId === 'wb-default') return;
+        const docRow = this.sql
+          .exec<{ title: string }>(
+            "SELECT title FROM documents WHERE id = ? AND is_active = 1 AND kind != 'whiteboard' LIMIT 1",
+            msg.docId
+          )
+          .toArray()[0];
+        const docTitle = docRow?.title ?? 'file';
+        if (msg.approve) {
+          if (docRow) {
+            this.performDocumentDelete(msg.docId, docTitle, msg.requesterId, msg.requesterName);
+          }
+        } else {
+          this.sendToParticipant(msg.requesterId, {
+            type: 'DELETE_DOC_DECLINED',
+            docId: msg.docId,
+            docTitle,
           });
         }
         break;
@@ -2387,6 +2380,71 @@ export class RoomDO extends DurableObject<Env> {
       allowStudentsAll: this.voiceAllowStudentsAll,
       peers: Array.from(this.voicePeers.values()),
     };
+  }
+
+  private performDocumentDelete(
+    docId: string,
+    docTitle: string,
+    actorId: string,
+    actorName: string
+  ) {
+    const res = this.sql.exec(
+      "UPDATE documents SET is_active = 0 WHERE id = ? AND kind != 'whiteboard'",
+      docId
+    );
+    if (res.rowsWritten <= 0) return;
+
+    if (docId in this.docCollabMap) {
+      delete this.docCollabMap[docId];
+      this.saveJsonMeta('state:docCollab', this.docCollabMap);
+    }
+    const pendingTimer = this.docEditFlushTimers.get(docId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.docEditFlushTimers.delete(docId);
+    }
+    delete this.docEditsMap[docId];
+    this.lastDocEditPersistAt.delete(docId);
+    this.sql.exec('DELETE FROM room_meta WHERE key = ?', `doc_edit:${docId}`);
+
+    if (this.presenterDocCache?.docId === docId) {
+      const fallbackPresenter = { docId: 'wb-default', page: 1 };
+      this.presenterDocCache = fallbackPresenter;
+      this.setMeta('presenterDoc', JSON.stringify(fallbackPresenter));
+      this.broadcastAdmitted({ type: 'PRESENTER_NAVIGATED', presenter: fallbackPresenter });
+    }
+
+    const layoutRaw = this.getMeta('layout');
+    if (layoutRaw) {
+      try {
+        const layout = JSON.parse(layoutRaw);
+        if (Array.isArray(layout?.panels)) {
+          let changed = false;
+          layout.panels = layout.panels.map((p: any) => {
+            if (p.docId === docId) {
+              changed = true;
+              return { ...p, docId: 'wb-default', page: 1 };
+            }
+            return p;
+          });
+          if (changed) {
+            this.setMeta('layout', JSON.stringify(layout));
+            this.broadcastAdmitted({ type: 'LAYOUT_UPDATED', layout });
+          }
+        }
+      } catch {
+        // ignore malformed layout
+      }
+    }
+
+    // Notify EVERYONE in the room (Creator, Editor, and Students) who deleted the file
+    this.broadcastAdmitted({
+      type: 'DOCUMENT_DELETED',
+      docId,
+      docTitle: docTitle || 'file',
+      actorId,
+      actorName,
+    });
   }
 
   private sendToParticipant(participantId: string, payload: unknown) {

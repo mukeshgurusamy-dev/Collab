@@ -46,6 +46,7 @@ export default function ExportPage() {
   const [includePrivateNotes, setIncludePrivateNotes] = useState(true);
   const [includeReplay, setIncludeReplay] = useState(true);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [selectedRecordingKeys, setSelectedRecordingKeys] = useState<string[]>([]);
   const [showFilePicker, setShowFilePicker] = useState(false);
 
   useEffect(() => {
@@ -57,6 +58,12 @@ export default function ExportPage() {
       const data = (await res.json()) as ExportSnapshot;
       setSnapshot(data);
       setSelectedDocIds(data.documents.map((d) => d.id));
+      const allRecKeys: string[] = [
+        ...data.recordingChunks.map((c) => c.r2_key),
+        ...data.documents.filter((d) => d.kind === 'video' && d.r2_key).map((d) => d.r2_key!),
+        ...(data.audioClips ?? []).map((a) => a.r2_key),
+      ];
+      setSelectedRecordingKeys(allRecKeys);
     });
     void getPrivateNotesForRoom(roomId).then((notes) =>
       setPrivateNotes(notes.filter((n) => n.text.trim().length > 0))
@@ -82,8 +89,14 @@ export default function ExportPage() {
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
-  const handleDownload = async (includeLargeMedia = false) => {
-    if (!snapshot || selectedDocIds.length === 0) return;
+  const toggleRecordingKey = (key: string) => {
+    setSelectedRecordingKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleDownload = async () => {
+    if (!snapshot || (selectedDocIds.length === 0 && selectedRecordingKeys.length === 0)) return;
     setError(null);
     setBusy(true);
     setProgress({ pct: 4, label: 'Preparing your Study Pack...' });
@@ -91,9 +104,10 @@ export default function ExportPage() {
       const zipBlob = await buildStudyPackZip(roomId, snapshot, {
         packMode,
         selectedDocIds,
+        selectedRecordingKeys,
         includePrivateNotes,
         includeReplay,
-        includeLargeMedia,
+        includeLargeMedia: selectedRecordingKeys.length > 0,
         onProgress: (pct, label) => setProgress({ pct, label }),
       });
       const modeSuffix =
@@ -116,10 +130,39 @@ export default function ExportPage() {
     snapshot.documents.length > 0 &&
     selectedDocIds.length === snapshot.documents.length;
 
-  const hasRecordings =
-    snapshot !== null &&
-    (snapshot.recordingChunks.length > 0 ||
-      snapshot.documents.some((d) => d.kind === 'video' && d.r2_key));
+  const recordingItems: Array<{
+    key: string;
+    label: string;
+    badge: string;
+    downloadName: string;
+  }> = snapshot
+    ? [
+        ...snapshot.recordingChunks.map((c) => ({
+          key: c.r2_key,
+          label: `Screen Recording Part ${c.chunk_index + 1}`,
+          badge: `${Math.max(1, Math.round((c.duration_ms || 1000) / 1000))}s · Video`,
+          downloadName: `screenshare-part-${c.chunk_index + 1}.webm`,
+        })),
+        ...snapshot.documents
+          .filter((d) => d.kind === 'video' && d.r2_key)
+          .map((v) => ({
+            key: v.r2_key!,
+            label: v.title,
+            badge: 'Uploaded Video',
+            downloadName: v.title,
+          })),
+        ...(snapshot.audioClips ?? []).map((a, idx) => ({
+          key: a.r2_key,
+          label: `Class Voice Audio ${idx + 1}`,
+          badge: `${Math.max(1, Math.round((a.duration_ms || 1000) / 1000))}s · Audio`,
+          downloadName: `class-voice-${idx + 1}.webm`,
+        })),
+      ]
+    : [];
+
+  const hasRecordings = recordingItems.length > 0;
+  const allRecordingsSelected =
+    hasRecordings && selectedRecordingKeys.length === recordingItems.length;
 
   const modeCards: Array<{
     id: PackMode;
@@ -132,19 +175,19 @@ export default function ExportPage() {
       id: 'both',
       title: 'Complete Pack',
       badge: 'Recommended',
-      desc: 'Clean originals + annotated files with drawings & notes',
+      desc: 'Clean originals + annotated work, notes & recordings',
       icon: Package,
     },
     {
       id: 'annotated',
       title: 'Class Work & Notes',
-      desc: 'Whiteboard, drawings, edited code, outputs & your notes',
+      desc: 'Whiteboard, drawings, edited code, notes & recordings',
       icon: NotebookPen,
     },
     {
       id: 'originals',
       title: 'Clean Originals Only',
-      desc: 'Untouched uploaded files for fresh practice',
+      desc: 'Untouched uploaded files + optional recordings',
       icon: Files,
     },
   ];
@@ -272,6 +315,14 @@ export default function ExportPage() {
                       {includeReplay ? ', and offline Step-by-Step Replay' : ''}
                     </p>
                   )}
+                  {selectedRecordingKeys.length > 0 && (
+                    <p>
+                      <span className="font-semibold text-[#18181B]">3. Recordings/</span> —{' '}
+                      {selectedRecordingKeys.length} selected{' '}
+                      {selectedRecordingKeys.length === 1 ? 'recording' : 'recordings'} (screen
+                      video &amp; class voice audio)
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -321,6 +372,85 @@ export default function ExportPage() {
                     className="h-4 w-4 shrink-0 rounded accent-[#2563EB]"
                   />
                 </label>
+
+                {/* Recordings Checklist — available across ALL 3 Pack Modes */}
+                <div className="rounded-xl border border-[#E2DFD7] p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Video className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                      <div>
+                        <p className="text-xs font-semibold text-[#18181B]">
+                          Include Class Recordings
+                          {hasRecordings && (
+                            <span className="ml-1.5 font-normal text-[#71717A]">
+                              ({selectedRecordingKeys.length} of {recordingItems.length} selected)
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-[#71717A]">
+                          {hasRecordings
+                            ? 'Choose which screen recordings, videos & class voice clips to include in your ZIP.'
+                            : 'No screen or voice recordings were captured in this session.'}
+                        </p>
+                      </div>
+                    </div>
+                    {hasRecordings && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedRecordingKeys(
+                            allRecordingsSelected ? [] : recordingItems.map((r) => r.key)
+                          )
+                        }
+                        className="shrink-0 cursor-pointer text-[11px] font-semibold text-[#2563EB] hover:underline"
+                      >
+                        {allRecordingsSelected ? 'Uncheck all' : 'Check all'}
+                      </button>
+                    )}
+                  </div>
+
+                  {hasRecordings && (
+                    <div className="mt-2.5 space-y-1.5 border-t border-[#E2DFD7] pt-2.5">
+                      {recordingItems.map((item) => {
+                        const checked = selectedRecordingKeys.includes(item.key);
+                        return (
+                          <div
+                            key={item.key}
+                            className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                              checked ? 'bg-[#F8F7F4] text-[#18181B]' : 'text-[#A1A1AA]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => toggleRecordingKey(item.key)}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                            >
+                              {checked ? (
+                                <CheckSquare className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
+                              ) : (
+                                <Square className="h-3.5 w-3.5 shrink-0" />
+                              )}
+                              <span className="truncate font-medium">{item.label}</span>
+                              <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#52525B] ring-1 ring-[#E2DFD7]">
+                                {item.badge}
+                              </span>
+                            </button>
+                            <a
+                              href={`/api/rooms/${roomId}/media?key=${encodeURIComponent(
+                                item.key
+                              )}&download=1`}
+                              download={item.downloadName}
+                              title={`Download ${item.label} directly`}
+                              className="shrink-0 rounded p-1 text-[#52525B] hover:bg-white hover:text-[#2563EB]"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Optional Collapsible File Picker */}
@@ -406,63 +536,13 @@ export default function ExportPage() {
               {/* Primary Download Button */}
               <button
                 type="button"
-                onClick={() => handleDownload(false)}
-                disabled={busy || selectedDocIds.length === 0}
+                onClick={handleDownload}
+                disabled={busy || (selectedDocIds.length === 0 && selectedRecordingKeys.length === 0)}
                 className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-3.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <FileArchive className="h-4 w-4" />
                 {busy ? 'Packaging Study Pack...' : 'Download Study Pack (.zip)'}
               </button>
-
-              {/* Direct Recordings Section (only when room has videos / screen-shares) */}
-              {hasRecordings && (
-                <div className="rounded-xl border border-[#E2DFD7] p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="flex items-center gap-1.5 text-xs font-semibold text-[#18181B]">
-                      <Video className="h-3.5 w-3.5 text-[#2563EB]" />
-                      Class Recordings &amp; Videos
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => handleDownload(true)}
-                      disabled={busy || selectedDocIds.length === 0}
-                      className="cursor-pointer text-[11px] font-medium text-[#2563EB] hover:underline disabled:opacity-50"
-                    >
-                      Bundle into ZIP
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {snapshot.documents
-                      .filter((d) => d.kind === 'video' && d.r2_key)
-                      .map((v) => (
-                        <a
-                          key={v.id}
-                          href={`/api/rooms/${roomId}/media?key=${encodeURIComponent(
-                            v.r2_key!
-                          )}&download=1`}
-                          download={v.title}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-1.5 text-xs font-medium hover:bg-[#F1EFEA]"
-                        >
-                          <Download className="h-3 w-3 text-[#2563EB]" />
-                          {v.title}
-                        </a>
-                      ))}
-                    {snapshot.recordingChunks.map((c) => (
-                      <a
-                        key={c.chunk_index}
-                        href={`/api/rooms/${roomId}/media?key=${encodeURIComponent(
-                          c.r2_key
-                        )}&download=1`}
-                        download={`recording-part-${c.chunk_index + 1}.webm`}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-1.5 text-xs font-medium hover:bg-[#F1EFEA]"
-                      >
-                        <Download className="h-3 w-3 text-[#2563EB]" />
-                        Screen Recording Part {c.chunk_index + 1}
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               <div className="flex items-center gap-2 text-[11px] text-[#71717A]">
                 <Lock className="h-3.5 w-3.5 shrink-0" />

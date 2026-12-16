@@ -175,6 +175,12 @@ export default function RoomPage() {
     requesterName: string;
     template: 'blank' | 'dot' | 'grid' | 'ruled' | 'cornell';
   } | null>(null);
+  const [deleteDocRequest, setDeleteDocRequest] = useState<{
+    docId: string;
+    docTitle: string;
+    requesterId: string;
+    requesterName: string;
+  } | null>(null);
   const [speakingQueue, setSpeakingQueue] = useState<Array<{ participantId: string; displayName: string; skipped: boolean }>>([]);
   const [autoAdmit, setAutoAdmit] = useState(false);
   const [lowDataMode, setLowDataMode] = useState(false);
@@ -501,17 +507,54 @@ export default function RoomPage() {
           }
           case 'DOCUMENT_DELETED': {
             s.removeDocument(msg.docId);
-            const isSource = msg.actorId && msg.actorId === s.me?.id;
-            if (!isSource) {
-              pushToast(
-                {
-                  kind: 'info',
-                  title: `${msg.actorName || 'Member'} dropped ${msg.docTitle || 'a file'}`,
-                  body: 'Removed from Class Materials.',
-                },
-                'file_removed'
-              );
-            }
+            setDeleteDocRequest((prev) => (prev?.docId === msg.docId ? null : prev));
+            pushToast(
+              {
+                kind: 'info',
+                title: `${msg.docTitle || 'File'} deleted by ${msg.actorName || 'Member'}`,
+                body: 'Removed from Class Materials.',
+              },
+              'file_removed'
+            );
+            break;
+          }
+          case 'DELETE_DOC_REQUESTED': {
+            setDeleteDocRequest({
+              docId: msg.docId,
+              docTitle: msg.docTitle || 'file',
+              requesterId: msg.requesterId,
+              requesterName: msg.requesterName || 'Editor',
+            });
+            pushToast(
+              {
+                kind: 'waiting',
+                title: `${msg.requesterName || 'Editor'} requested to delete ${msg.docTitle || 'file'}`,
+                body: 'Approve or decline in the top bar.',
+              },
+              'waiting_knock'
+            );
+            break;
+          }
+          case 'DELETE_DOC_REQUEST_SENT': {
+            pushToast(
+              {
+                kind: 'info',
+                title: 'Deletion request sent',
+                body: `Waiting for creator approval to delete "${msg.docTitle || 'file'}".`,
+              },
+              'comment_new'
+            );
+            break;
+          }
+          case 'DELETE_DOC_DECLINED': {
+            pushToast(
+              {
+                kind: 'info',
+                title: 'Deletion request declined',
+                body: `Creator kept "${msg.docTitle || 'file'}" in the room.`,
+              },
+              'comment_new'
+            );
             break;
           }
           case 'DOC_CONTENT_UPDATED': {
@@ -2580,11 +2623,14 @@ export default function RoomPage() {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (window.confirm(`Remove "${doc.title}" from class materials?`)) {
+                        const promptMsg = isCreator
+                          ? `Delete "${doc.title}" from class materials?`
+                          : `Request creator approval to delete "${doc.title}"?`;
+                        if (window.confirm(promptMsg)) {
                           sendWs({ type: 'DELETE_DOCUMENT', docId: doc.id });
                         }
                       }}
-                      title={`Delete ${doc.title}`}
+                      title={isCreator ? `Delete ${doc.title}` : `Request to delete ${doc.title}`}
                       className={`mr-1 cursor-pointer rounded p-0.5 transition ${
                         isLive
                           ? isDarkUi
@@ -2715,6 +2761,48 @@ export default function RoomPage() {
         </div>
       </header>
 
+      {deleteDocRequest && isCreator && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-[#18181B] dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-zinc-100">
+          <span>
+            <strong>{deleteDocRequest.requesterName}</strong> made a deletion request for{' '}
+            <strong>{deleteDocRequest.docTitle}</strong>.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                sendWs({
+                  type: 'DELETE_DOC_DECISION',
+                  docId: deleteDocRequest.docId,
+                  requesterId: deleteDocRequest.requesterId,
+                  requesterName: deleteDocRequest.requesterName,
+                  approve: true,
+                });
+                setDeleteDocRequest(null);
+              }}
+              className="cursor-pointer rounded-md bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-700"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sendWs({
+                  type: 'DELETE_DOC_DECISION',
+                  docId: deleteDocRequest.docId,
+                  requesterId: deleteDocRequest.requesterId,
+                  requesterName: deleteDocRequest.requesterName,
+                  approve: false,
+                });
+                setDeleteDocRequest(null);
+              }}
+              className="cursor-pointer rounded-md border border-[#E2DFD7] bg-white px-2.5 py-1 font-medium text-[#52525B] hover:text-[#18181B] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+            >
+              Decline
+            </button>
+          </div>
+        </div>
+      )}
       {editRequest && isCreator && (
         <div className="flex items-center justify-between bg-[#EFF6FF] px-4 py-1.5 text-xs text-[#18181B] border-b border-[#E2DFD7]">
           <span>

@@ -40,6 +40,7 @@ interface RemotePeerLink {
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
 /**
@@ -196,9 +197,10 @@ export class SelectiveVoiceEngine {
 
   /**
    * Acquires clean hardware-processed microphone (native C++ AEC3 + Neural NS + AGC2 + OS Voice Isolation).
-   * Feeds the RAW mic track directly to WebRTC (preserving 100% hardware acoustic echo cancellation —
-   * zero high-pitched feedback loop, zero Web Audio gate clipping, zero dual-clock radio buzz!).
-   * Web Audio AudioContext is used strictly read-only for the visual mic meter & optional recording mix.
+   * ZERO AudioContext is created during normal voice calls!
+   * - Keeps Android/iOS locked in Hardware Voice Communication Mode (MODE_IN_COMMUNICATION AEC3)
+   * - Zero WebAudio <-> WebRTC dual-clock resampling buzz or high-pitched feedback
+   * - Mic level & speaking state are read directly from WebRTC's own C++ `pc.getStats()` audioLevel!
    */
   async start(): Promise<void> {
     if (this.rawStream) return;
@@ -232,36 +234,10 @@ export class SelectiveVoiceEngine {
 
     this.rawTrack = this.rawStream.getAudioTracks()[0] ?? null;
     if (this.rawTrack) {
-      this.rawTrack.enabled = true;
+      this.rawTrack.enabled = !this.isMuted;
     }
 
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx) {
-      // Let OS match hardware sample rate natively (zero 44.1kHz/48kHz resampling buzz)
-      this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
-      if (this.audioCtx.state === 'suspended') {
-        await this.audioCtx.resume().catch(() => {});
-      }
-
-      const micSource = this.audioCtx.createMediaStreamSource(this.rawStream);
-
-      this.analyser = this.audioCtx.createAnalyser();
-      this.analyser.fftSize = 256;
-      this.analyser.smoothingTimeConstant = 0.65;
-      // Read-only tap for visual mic level meter: NEVER connected to audioCtx.destination or RTCPeerConnection!
-      micSource.connect(this.analyser);
-
-      // Isolated public-only recording bus (never connected to speakers)
-      this.broadcastMixDest = this.audioCtx.createMediaStreamDestination();
-      this.localRecordGain = this.audioCtx.createGain();
-      this.localRecordGain.gain.value = 0;
-      micSource.connect(this.localRecordGain);
-      this.localRecordGain.connect(this.broadcastMixDest);
-
-      this.startMeterLoop();
-    }
+    this.startMeterLoop();
 
     // Autoplay-policy unlock: retry playing any paused remote <audio> on the next user tap/key
     const onGesture = () => this.resumeAllRemoteAudio();
@@ -273,6 +249,19 @@ export class SelectiveVoiceEngine {
     };
 
     this.applyOutboundRouting();
+  }
+
+  private ensureSpatialAudioCtx(): AudioContext | null {
+    if (this.audioCtx) return this.audioCtx;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
+    if (this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+    return this.audioCtx;
   }
 
   private resumeAllRemoteAudio() {
@@ -288,11 +277,9 @@ export class SelectiveVoiceEngine {
 
   private startMeterLoop() {
     if (this.meterTimer !== null) return;
-    const buf = new Uint8Array(this.analyser?.frequencyBinCount ?? 128);
     let silenceFrames = 0;
 
-    this.meterTimer = window.setInterval(() => {
-      if (!this.analyser) return;
+    this.meterTimer = window.setInterval(async () => {
       if (this.isMuted) {
         if (this.isSpeaking) {
           this.isSpeaking = false;
@@ -302,17 +289,29 @@ export class SelectiveVoiceEngine {
         return;
       }
 
-      this.analyser.getByteTimeDomainData(buf);
-      let sumSq = 0;
-      for (let i = 0; i < buf.length; i++) {
-        const v = (buf[i] - 128) / 128;
-        sumSq += v * v;
+      // Read hardware-measured mic audioLevel directly from WebRTC C++ APM stats (zero AudioContext!)
+      let audioLevel = 0;
+      const firstLink = this.links.values().next().value as RemotePeerLink | undefined;
+      if (firstLink?.pc && firstLink.pc.connectionState !== 'closed') {
+        try {
+          const stats = await firstLink.pc.getStats();
+          stats.forEach((report) => {
+            if (report.type === 'media-source' && report.kind === 'audio') {
+              const lvl = (report as { audioLevel?: number }).audioLevel;
+              if (typeof lvl === 'number' && lvl > audioLevel) {
+                audioLevel = lvl;
+              }
+            }
+          });
+        } catch {
+          // ignore transient stats errors
+        }
       }
-      const rms = Math.sqrt(sumSq / buf.length);
-      const normalized = Math.min(1, rms * 4.5);
+
+      const normalized = Math.min(1, audioLevel * 3.2);
       this.callbacks.onMicLevel?.(normalized);
 
-      if (rms > 0.018) {
+      if (audioLevel > 0.015) {
         silenceFrames = 0;
         if (!this.isSpeaking) {
           this.isSpeaking = true;
@@ -325,7 +324,7 @@ export class SelectiveVoiceEngine {
           this.callbacks.onSpeakingChange(false);
         }
       }
-    }, 70);
+    }, 120);
   }
 
   setAudioPreferences(prefs: {
@@ -434,6 +433,9 @@ export class SelectiveVoiceEngine {
     // Always transmit the raw hardware-processed mic track directly to WebRTC so Chrome/Safari/Firefox
     // C++ AEC3 (Acoustic Echo Cancellation) + Neural Noise Suppression stay 100% active (zero feedback screech!).
     const activeOutboundTrack = this.rawTrack;
+    if (activeOutboundTrack) {
+      activeOutboundTrack.enabled = !this.isMuted;
+    }
 
     for (const [pid, link] of this.links.entries()) {
       if (!link.sender) continue;
@@ -458,6 +460,7 @@ export class SelectiveVoiceEngine {
       iceServers: ICE_SERVERS,
       bundlePolicy: 'max-bundle',
       rtcpMuxPolicy: 'require',
+      iceCandidatePoolSize: 4,
     });
 
     const isPolite = this.myId < remoteId;
@@ -528,8 +531,12 @@ export class SelectiveVoiceEngine {
       }
     };
 
-    // Create a clean sendrecv audio transceiver with no active track until unmuted & targeted
-    const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+    // Attach rawTrack immediately if available so every browser (Safari/Firefox/Chrome/Mobile)
+    // negotiates a valid audio SSRC on the very first offer/answer!
+    const transceiver =
+      this.rawTrack && this.rawStream
+        ? pc.addTransceiver(this.rawTrack, { direction: 'sendrecv', streams: [this.rawStream] })
+        : pc.addTransceiver('audio', { direction: 'sendrecv' });
     link.sender = transceiver.sender;
 
     // Watchdog: if no offer/answer has completed after 2.2s (e.g. peer joined asynchronously or missed event),
@@ -564,37 +571,35 @@ export class SelectiveVoiceEngine {
     document.body.appendChild(audioEl);
     link.audioEl = audioEl;
 
-    if (this.spatialEnabled && this.audioCtx) {
-      // Muted native <audio> keeps Chrome's hardware AEC3 engaged while StereoPannerNode renders output
-      audioEl.muted = true;
-      void audioEl.play().catch(() => {});
-      if (this.audioCtx.state === 'suspended') {
-        void this.audioCtx.resume().catch(() => {});
+    if (this.spatialEnabled) {
+      const ctx = this.ensureSpatialAudioCtx();
+      if (ctx) {
+        // Muted native <audio> keeps Chrome's hardware AEC3 engaged while StereoPannerNode renders output
+        audioEl.muted = true;
+        void audioEl.play().catch(() => {});
+        const source = ctx.createMediaStreamSource(stream);
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = 0;
+        const gain = ctx.createGain();
+        gain.gain.value = 1.0;
+
+        source.connect(panner);
+        panner.connect(gain);
+        gain.connect(ctx.destination);
+
+        link.spatialSourceNode = source;
+        link.spatialPannerNode = panner;
+        link.spatialGainNode = gain;
+      } else {
+        audioEl.muted = false;
+        audioEl.volume = 1.0;
+        void audioEl.play().catch(() => {});
       }
-      const source = this.audioCtx.createMediaStreamSource(stream);
-      const panner = this.audioCtx.createStereoPanner();
-      panner.pan.value = 0;
-      const gain = this.audioCtx.createGain();
-      gain.gain.value = 1.0;
-
-      source.connect(panner);
-      panner.connect(gain);
-      gain.connect(this.audioCtx.destination);
-
-      link.spatialSourceNode = source;
-      link.spatialPannerNode = panner;
-      link.spatialGainNode = gain;
     } else {
-      // Pure native <audio> playback — crystal-clear, zero resampling buzz!
+      // Pure native <audio> playback — 100% hardware AEC3, zero AudioContext, zero resampling buzz!
       audioEl.muted = false;
       audioEl.volume = 1.0;
       void audioEl.play().catch(() => {});
-    }
-
-    // Attach recording tap ONLY when class audio recording is actively running!
-    // Creating createMediaStreamSource(remoteStream) unconditionally triggers Chrome's WebRTC+WebAudio dual-clock "brrrr" buzz.
-    if (this.audioRecorder && this.audioCtx && this.broadcastMixDest) {
-      this.attachRemoteRecordingTap(link, stream);
     }
 
     this.updateSpatialAndDucking();
@@ -693,7 +698,7 @@ export class SelectiveVoiceEngine {
   }
 
   startClassAudioRecording(): boolean {
-    if (!this.broadcastMixDest || this.audioRecorder) return false;
+    if (!this.rawStream || this.audioRecorder) return false;
     if (typeof MediaRecorder === 'undefined') return false;
     try {
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
@@ -701,7 +706,8 @@ export class SelectiveVoiceEngine {
         : MediaRecorder.isTypeSupported('audio/webm')
         ? 'audio/webm'
         : '';
-      const rec = new MediaRecorder(this.broadcastMixDest.stream, {
+      // Record directly from rawStream (ZERO AudioContext / ZERO createMediaStreamSource interference!)
+      const rec = new MediaRecorder(this.rawStream, {
         ...(mimeType ? { mimeType } : {}),
         audioBitsPerSecond: 32_000,
       });
@@ -712,13 +718,6 @@ export class SelectiveVoiceEngine {
       };
       rec.start(1000);
       this.audioRecorder = rec;
-      // Attach remote recording taps lazily now that recording is active
-      for (const link of this.links.values()) {
-        if (link.remoteStream) {
-          this.attachRemoteRecordingTap(link, link.remoteStream);
-        }
-      }
-      this.updateSpatialAndDucking();
       return true;
     } catch {
       return false;

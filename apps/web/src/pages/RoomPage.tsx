@@ -3457,6 +3457,7 @@ export default function RoomPage() {
                     <VideoSurface
                       url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`}
                       isCreator={isCreator}
+                      followPresenter={store.followPresenter}
                       syncState={videoSyncMap[doc.id]}
                       onSyncChange={(isPlaying, currentTime) =>
                         sendWs({ type: 'VIDEO_SYNC', docId: doc.id, isPlaying, currentTime })

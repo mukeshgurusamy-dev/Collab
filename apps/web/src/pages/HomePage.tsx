@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import { BrandLogo } from '../components/BrandLogo';
 import {
   ArrowRight,
-  Bookmark,
   BrainCircuit,
   Check,
   ChevronDown,
@@ -260,7 +259,7 @@ const FAQS = [
   },
   {
     q: 'How does the built-in Video Explainer & Offline Step-by-Step Replay work?',
-    a: 'On the homepage you can watch the interactive walkthrough right away. Inside any live room, every stroke, code edit, run output, PDF page turn, comment, bookmark, and public class audio clip is automatically recorded into a Step-by-Step Replay you can watch online or download as an offline HTML file forever.',
+    a: 'On the homepage you can watch the interactive walkthrough right away. Inside any live room, every stroke, code edit, run output, PDF page turn, comment, and public class audio clip is automatically recorded into a Step-by-Step Replay you can watch online or download as an offline HTML file forever.',
   },
   {
     q: 'What are the room limits and offline recovery guarantees?',
@@ -812,8 +811,8 @@ export default function HomePage() {
             },
             {
               icon: BrainCircuit,
-              title: 'FSRS Flashcards & Bookmarks',
-              desc: 'Turn any comment or note into an FSRS spaced-repetition card (Anki CSV export) and save 1-click visual moment bookmarks.',
+              title: 'WhatsApp-Style Live Polls',
+              desc: 'Launch live concept checks with real-time progress bars, tap-to-change votes, and expandable View Votes breakdowns.',
             },
             {
               icon: Timer,
@@ -925,7 +924,7 @@ export default function HomePage() {
           />
           <div className="relative mx-auto max-w-2xl">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-blue-200">
-              <Bookmark className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5" />
               100% Student-First · Free Forever
             </span>
             <h2 className="font-display mt-4 text-2xl font-bold tracking-tight sm:text-4xl">

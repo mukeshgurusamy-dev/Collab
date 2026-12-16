@@ -18,9 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
-  getBookmarksForRoom,
   getPrivateNotesForRoom,
-  type BookmarkRecord,
   type PrivateNoteRecord,
 } from '../lib/offline-db';
 import {
@@ -37,7 +35,6 @@ export default function ExportPage() {
   const { roomId = '' } = useParams();
   const [snapshot, setSnapshot] = useState<ExportSnapshot | null>(null);
   const [privateNotes, setPrivateNotes] = useState<PrivateNoteRecord[]>([]);
-  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ pct: number; label: string } | null>(null);
@@ -73,7 +70,6 @@ export default function ExportPage() {
     void getPrivateNotesForRoom(roomId).then((notes) =>
       setPrivateNotes(notes.filter((n) => n.text.trim().length > 0))
     );
-    void getBookmarksForRoom(roomId).then(setBookmarks);
   }, [roomId]);
 
   const toggleDoc = (docId: string) => {
@@ -337,14 +333,10 @@ export default function ExportPage() {
                   <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2DFD7] px-4 py-3 hover:bg-[#F8F7F4]">
                     <div>
                       <p className="text-xs font-semibold text-[#18181B]">
-                        Include my Private Notes &amp; Bookmarks
-                        {(privateNotes.length > 0 || bookmarks.length > 0) && (
+                        Include my Private Notes
+                        {privateNotes.length > 0 && (
                           <span className="ml-1.5 font-normal text-[#71717A]">
-                            ({privateNotes.length} {privateNotes.length === 1 ? 'note' : 'notes'}
-                            {bookmarks.length > 0
-                              ? ` · ${bookmarks.length} ${bookmarks.length === 1 ? 'bookmark' : 'bookmarks'}`
-                              : ''}
-                            )
+                            ({privateNotes.length} {privateNotes.length === 1 ? 'note' : 'notes'})
                           </span>
                         )}
                       </p>

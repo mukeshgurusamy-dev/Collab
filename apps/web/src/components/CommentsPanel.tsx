@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   AtSign,
-  BrainCircuit,
   CheckCircle2,
   CornerDownRight,
   MinusSquare,
@@ -25,8 +24,6 @@ interface CommentsPanelProps {
   onChangeFilter: (f: 'unanswered' | 'supported' | 'mine') => void;
   flagCounts: Record<string, number>;
   onResetFlags: (questionId: string) => void;
-  savedCardIds: Set<string>;
-  onSaveAsFlashcard: (cardKey: string, front: string, back: string) => void;
   onSupport: (questionId: string) => void;
   onResolve: (questionId: string) => void;
   onFlag: (questionId: string) => void;
@@ -143,8 +140,6 @@ export default function CommentsPanel({
   onChangeFilter,
   flagCounts,
   onResetFlags,
-  savedCardIds,
-  onSaveAsFlashcard,
   onSupport,
   onResolve,
   onFlag,
@@ -526,25 +521,6 @@ export default function CommentsPanel({
                   className="cursor-pointer font-semibold text-[#2563EB] hover:underline"
                 >
                   Reply {qReplies.length > 0 ? `(${qReplies.length})` : ''}
-                </button>
-                <button
-                  onClick={() =>
-                    onSaveAsFlashcard(
-                      `qa:${q.id}`,
-                      q.body,
-                      qReplies.map((r) => `${r.author_display}: ${r.body}`).join('\n') ||
-                        'Pending answer — review notes'
-                    )
-                  }
-                  title="Turn this thread into an offline FSRS flashcard"
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                    savedCardIds.has(`qa:${q.id}`)
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <BrainCircuit className="h-3 w-3" />
-                  {savedCardIds.has(`qa:${q.id}`) ? 'Saved' : '+ Card'}
                 </button>
                 {q.isMine && q.resolution_status !== 'understood' && (
                   <button

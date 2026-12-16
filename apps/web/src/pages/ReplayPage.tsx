@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  Bookmark,
   Check,
   Copy,
   Download,
@@ -26,7 +25,6 @@ import {
   type ReplaySnapshot,
   type ResolvedReplayFrame,
 } from '../engine/replay-engine';
-import { getBookmarksForRoom, type BookmarkRecord } from '../lib/offline-db';
 
 function formatClock(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -124,7 +122,6 @@ const SPEEDS = [0.5, 1, 1.5, 2, 4] as const;
 export default function ReplayPage() {
   const { roomId = '' } = useParams();
   const [snapshot, setSnapshot] = useState<ReplaySnapshot | null>(null);
-  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isDark, setIsDark] = useState(false);
 
@@ -189,16 +186,15 @@ export default function ReplayPage() {
       })
       .catch(() => setError('Could not load session replay.'));
 
-    void getBookmarksForRoom(roomId).then(setBookmarks);
   }, [roomId]);
 
   const timeline = useMemo(() => {
     if (!snapshot) return null;
-    return compileReplayTimeline(snapshot, bookmarks, {
+    return compileReplayTimeline(snapshot, [], {
       skipPauses,
       filterDocId: filterDocId === 'all' ? null : filterDocId,
     });
-  }, [snapshot, bookmarks, skipPauses, filterDocId]);
+  }, [snapshot, skipPauses, filterDocId]);
 
   // Reset playhead cleanly if filter changes
   useEffect(() => {
@@ -679,7 +675,6 @@ export default function ReplayPage() {
                   >
                     {ch.kind === 'run' && <Terminal className="h-2.5 w-2.5" />}
                     {ch.kind === 'comment' && <MessageSquare className="h-2.5 w-2.5" />}
-                    {ch.kind === 'bookmark' && <Bookmark className="h-2.5 w-2.5" />}
                     <span className="max-w-[150px] truncate">{ch.label}</span>
                   </button>
                 );

@@ -4,8 +4,6 @@ import {
   ArrowUpRight,
   Bell,
   BellOff,
-  Bookmark,
-  BrainCircuit,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -82,20 +80,15 @@ import UniversalFileSurface from '../engine/UniversalFileSurface';
 import VideoSurface from '../engine/VideoSurface';
 import { useSmoothScrollSync } from '../hooks/useSmoothScrollSync';
 import {
-  deleteBookmark,
   deletePrivateFile,
   deletePrivateNote,
   enqueuePendingDraft,
-  getBookmarksForRoom,
   getPendingDrafts,
   getPrivateFilesForRoom,
   getPrivateNotesForRoom,
   removePendingDraft,
-  saveBookmark,
-  saveFlashcard,
   savePrivateFile,
   savePrivateNote,
-  type BookmarkRecord,
   type PrivateFileRecord,
   type PrivateNoteRecord,
 } from '../lib/offline-db';
@@ -170,8 +163,6 @@ export default function RoomPage() {
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteLinkedDocIds, setNoteLinkedDocIds] = useState<string[]>([]);
   const [noteStatus, setNoteStatus] = useState<'Saved on this device' | 'Saving...'>('Saved on this device');
-  const [savedCardIds, setSavedCardIds] = useState<Set<string>>(() => new Set());
-  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [polls, setPolls] = useState<ConceptPollItem[]>([]);
   const [privateFiles, setPrivateFiles] = useState<PrivateFileRecord[]>([]);
   const [openPrivateFile, setOpenPrivateFile] = useState<{
@@ -936,7 +927,6 @@ export default function RoomPage() {
     };
 
     connect();
-    void getBookmarksForRoom(roomId).then(setBookmarks);
     void getPrivateFilesForRoom(roomId).then(setPrivateFiles);
     void getPrivateNotesForRoom(roomId).then((notes) => {
       const map: Record<string, string> = {};
@@ -1374,24 +1364,6 @@ export default function RoomPage() {
     }
   };
 
-  const handleSaveBookmark = async () => {
-    const snapshotDataUrl = captureMomentSnapshot();
-    const bm: BookmarkRecord = {
-      id: crypto.randomUUID(),
-      roomId,
-      docId: activeDoc.id,
-      docTitle: activeDoc.kind === 'whiteboard' ? 'Whiteboard' : activeDoc.title,
-      page: store.activePage,
-      label: `${activeDoc.kind === 'whiteboard' ? 'Whiteboard' : activeDoc.title} · Page ${store.activePage}`,
-      snapshotDataUrl,
-      createdAt: Date.now(),
-    };
-    await saveBookmark(bm);
-    setBookmarks((prev) => [bm, ...prev]);
-    sendWs({ type: 'BOOKMARK_SIGNAL', docId: activeDoc.id, page: store.activePage });
-    store.setBannerNotice(`Bookmarked ${bm.docTitle} (Page ${store.activePage}) with snapshot.`);
-  };
-
   const noteKey = editingNoteId ?? `${roomId}:${activeDoc.id}:${store.activePage}`;
 
   useEffect(() => {
@@ -1461,24 +1433,6 @@ export default function RoomPage() {
       setEditingNoteId(null);
       setMyNoteText('');
     }
-  };
-
-  const handleSaveAsFlashcard = async (cardKey: string, front: string, back: string) => {
-    if (!front.trim()) return;
-    const { createEmptyCard } = await import('ts-fsrs');
-    const card = createEmptyCard();
-    await saveFlashcard({
-      id: `${roomId}:${cardKey}`,
-      roomId,
-      roomTitle: activeDoc.title,
-      front: front.trim(),
-      back: back.trim() || 'Review session notes',
-      cardJson: JSON.stringify(card),
-      dueAt: Date.now(),
-      createdAt: Date.now(),
-    });
-    setSavedCardIds((prev) => new Set(prev).add(cardKey));
-    store.setBannerNotice('Saved FSRS Flashcard on this device — review anytime from Hub!');
   };
 
   const handleRtcSignal = async (
@@ -3772,8 +3726,6 @@ export default function RoomPage() {
                   onChangeFilter={setQaFilter}
                   flagCounts={flagCounts}
                   onResetFlags={(qId) => setFlagCounts((p) => ({ ...p, [qId]: 0 }))}
-                  savedCardIds={savedCardIds}
-                  onSaveAsFlashcard={(k, f, b) => void handleSaveAsFlashcard(k, f, b)}
                   onSupport={(qId) => sendWs({ type: 'QUESTION_SUPPORT', questionId: qId })}
                   onResolve={(qId) =>
                     sendWs({ type: 'QUESTION_RESOLVE', questionId: qId, status: 'understood' })
@@ -3825,28 +3777,6 @@ export default function RoomPage() {
                     >
                       <Plus className="h-3 w-3" /> New Note
                     </button>
-                    <button
-                      onClick={handleSaveBookmark}
-                      title="Save current page bookmark"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#18181B] hover:bg-[#F1EFEA] dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                    >
-                      <Bookmark className="h-3 w-3" /> Bookmark
-                    </button>
-                    {myNoteText.trim() && (
-                      <button
-                        onClick={() =>
-                          void handleSaveAsFlashcard(
-                            `note:${noteKey}`,
-                            `${activeDoc.title} (Page ${store.activePage})`,
-                            myNoteText
-                          )
-                        }
-                        title="Turn this note into an FSRS flashcard"
-                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E2DFD7] px-2 py-0.5 font-medium text-[#2563EB] hover:bg-[#EFF6FF] dark:border-zinc-700 dark:text-blue-400 dark:hover:bg-zinc-800"
-                      >
-                        <BrainCircuit className="h-3 w-3" /> + Card
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -4020,59 +3950,6 @@ export default function RoomPage() {
                     </div>
                   )}
                 </div>
-
-                {bookmarks.length > 0 && (
-                  <div className="mt-3 border-t border-[#E2DFD7] pt-2.5 dark:border-zinc-800">
-                    <p className="mb-1.5 text-xs font-semibold text-[#52525B] dark:text-zinc-300">
-                      Saved Moments ({bookmarks.length})
-                    </p>
-                    <div className="max-h-44 space-y-1.5 overflow-y-auto">
-                      {bookmarks.map((b) => (
-                        <div
-                          key={b.id}
-                          className="flex items-center gap-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] p-1.5 hover:border-[#2563EB]/50 dark:border-zinc-800 dark:bg-[#1B1B20]"
-                        >
-                          {b.snapshotDataUrl && (
-                            <img
-                              src={b.snapshotDataUrl}
-                              alt={b.label}
-                              className="h-9 w-12 shrink-0 rounded border border-[#E2DFD7] bg-white object-cover dark:border-zinc-700"
-                            />
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleClosePrivateFile();
-                              store.setFollowPresenter(false);
-                              store.setActiveView(b.docId, b.page);
-                              store.setBannerNotice(`Jumped to ${b.docTitle} (Page ${b.page}).`);
-                            }}
-                            title="Jump straight to this file & page"
-                            className="min-w-0 flex-1 cursor-pointer text-left"
-                          >
-                            <p className="truncate text-xs font-medium text-[#18181B] dark:text-zinc-100">
-                              {b.label}
-                            </p>
-                            <p className="text-[10px] text-[#71717A] dark:text-zinc-400">
-                              Click to jump · {new Date(b.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                            </p>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteBookmark(b.id);
-                              setBookmarks((prev) => prev.filter((item) => item.id !== b.id));
-                            }}
-                            title="Remove bookmark"
-                            className="rounded p-1 text-[#71717A] hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
             )}
 

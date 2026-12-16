@@ -1,11 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { BrainCircuit, Copy, Check, LogIn, Plus, UserPlus } from 'lucide-react';
+import { Copy, Check, LogIn, Plus, UserPlus } from 'lucide-react';
 import { api } from '../lib/api';
 import { BrandLogo } from '../components/BrandLogo';
-import { getAllFlashcards, type FlashcardRecord } from '../lib/offline-db';
-
-const FlashcardReviewModal = lazy(() => import('../components/FlashcardReviewModal'));
 
 interface CreatorInfo {
   id: string;
@@ -33,8 +30,6 @@ export default function HubPage() {
   const [copiedField, setCopiedField] = useState<'link' | 'pass' | null>(null);
 
   const [joinRoomId, setJoinRoomId] = useState('');
-  const [flashcards, setFlashcards] = useState<FlashcardRecord[]>([]);
-  const [showFlashcards, setShowFlashcards] = useState(false);
 
   useEffect(() => {
     api.api.auth.me.$get().then(async (res: Response) => {
@@ -43,7 +38,6 @@ export default function HubPage() {
         setCreator(data.creator);
       }
     });
-    void getAllFlashcards().then(setFlashcards).catch(() => {});
   }, []);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -331,41 +325,8 @@ export default function HubPage() {
               Continue to password &amp; waiting room
             </button>
           </form>
-
-          {/* Offline FSRS Spaced-Repetition Flashcard Deck */}
-          <div className="mt-6 rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <BrainCircuit className="h-4 w-4 text-[#2563EB]" />
-                <div>
-                  <h3 className="text-xs font-bold text-[#18181B]">My Offline Flashcards (FSRS)</h3>
-                  <p className="text-[11px] text-[#52525B]">
-                    {flashcards.filter((c) => c.dueAt <= Date.now()).length} due now ·{' '}
-                    {flashcards.length} saved card(s)
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowFlashcards(true)}
-                className="rounded-md bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-              >
-                Review
-              </button>
-            </div>
-          </div>
         </section>
       </main>
-
-      {showFlashcards && (
-        <Suspense fallback={null}>
-          <FlashcardReviewModal
-            cards={flashcards}
-            onCardsChange={setFlashcards}
-            onClose={() => setShowFlashcards(false)}
-          />
-        </Suspense>
-      )}
     </div>
   );
 }

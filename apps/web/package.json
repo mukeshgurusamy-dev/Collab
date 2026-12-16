@@ -11,12 +11,12 @@
   },
   "dependencies": {
     "@studytogether/shared": "*",
+    "agora-rtc-sdk-ng": "^4.24.10",
     "client-zip": "^2.6.0",
     "hono": "^4.7.4",
     "idb": "^8.0.2",
     "jszip": "^3.10.1",
     "katex": "^0.19.1",
-    "livekit-client": "^2.26.3",
     "lucide-react": "^0.483.0",
     "mammoth": "^1.13.1",
     "mermaid": "^12.4.1",

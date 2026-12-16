@@ -830,7 +830,7 @@ const routes = app
     return c.json({ ok: true, r2Key });
   })
 
-  // --- LiveKit SFU Voice Token (Zero-Card Free Tier, Edge-signed HS256 JWT) ---
+  // --- Voice SFU Token (Agora Zero-Card 10,000 mins/mo or LiveKit SFU, with P2P fallback) ---
   .post('/api/rooms/:roomId/voice-token', async (c) => {
     const roomId = c.req.param('roomId');
     const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
@@ -840,6 +840,17 @@ const routes = app
     const statusRow = await stub.getParticipantStatus(auth.participant.sub);
     if (!statusRow || statusRow.status !== 'admitted') {
       return c.json({ error: 'Forbidden' }, 403);
+    }
+
+    const agoraAppId = c.env.AGORA_APP_ID?.trim();
+    if (agoraAppId) {
+      return c.json({
+        mode: 'agora' as const,
+        appId: agoraAppId,
+        channel: `collab-${roomId}`,
+        uid: auth.participant.sub,
+        token: null,
+      });
     }
 
     const lkUrl = c.env.LIVEKIT_URL?.trim();

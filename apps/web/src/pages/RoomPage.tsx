@@ -63,7 +63,7 @@ import PanelGrid from '../components/PanelGrid';
 import RichMathText from '../components/RichMathText';
 import VoiceControlBar from '../components/VoiceControlBar';
 import { SelectiveVoiceEngine, type VoicePeerSnapshot } from '../engine/voice-engine';
-import type { VoiceEngineHandle } from '../engine/livekit-voice-engine';
+import type { VoiceEngineHandle } from '../engine/agora-voice-engine';
 import { focusAudio, type FocusNoiseKind } from '../lib/focus-audio';
 import type { RemoteCursorState } from '../engine/CursorOverlay';
 import {
@@ -1584,9 +1584,9 @@ export default function RoomPage() {
         onError: (msg: string) => setVoiceError(msg),
       };
 
-      // Fetch LiveKit SFU token from Cloudflare Worker (uses LiveKit SFU when configured, P2P fallback otherwise)
+      // Fetch Voice SFU config from Cloudflare Worker (uses Agora Zero-Card 10k mins/mo when configured, P2P fallback otherwise)
       let engine: VoiceEngineHandle | null = null;
-      let usingLiveKit = false;
+      let usingAgora = false;
       try {
         const tokenRes = await fetch(`/api/rooms/${roomId}/voice-token`, {
           method: 'POST',
@@ -1594,18 +1594,19 @@ export default function RoomPage() {
         });
         if (tokenRes.ok) {
           const tokenData = (await tokenRes.json()) as
-            | { mode: 'livekit'; url: string; token: string }
+            | { mode: 'agora'; appId: string; channel: string; uid: string; token: string | null }
             | { mode: 'p2p' };
-          if (tokenData.mode === 'livekit' && tokenData.url && tokenData.token) {
-            const { LiveKitVoiceEngine } = await import('../engine/livekit-voice-engine');
-            engine = new LiveKitVoiceEngine(
-              tokenData.url,
+          if (tokenData.mode === 'agora' && tokenData.appId && tokenData.channel) {
+            const { AgoraVoiceEngine } = await import('../engine/agora-voice-engine');
+            engine = new AgoraVoiceEngine(
+              tokenData.appId,
+              tokenData.channel,
               tokenData.token,
               store.me.id,
               store.me.role,
               callbacks
             );
-            usingLiveKit = true;
+            usingAgora = true;
           }
         }
       } catch {
@@ -1639,8 +1640,8 @@ export default function RoomPage() {
       }
       store.setBannerNotice(
         store.me.role === 'creator'
-          ? `Joined ${usingLiveKit ? 'LiveKit SFU' : 'Studio'} Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).`
-          : `Joined ${usingLiveKit ? 'LiveKit SFU' : 'Studio'} Voice (Hold SPACE to talk or switch to Open Mic).`
+          ? `Joined ${usingAgora ? 'Agora HD' : 'Studio'} Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).`
+          : `Joined ${usingAgora ? 'Agora HD' : 'Studio'} Voice (Hold SPACE to talk or switch to Open Mic).`
       );
     } catch (err) {
       const msg =

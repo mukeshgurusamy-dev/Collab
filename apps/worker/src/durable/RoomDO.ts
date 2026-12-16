@@ -665,9 +665,7 @@ export class RoomDO extends DurableObject<Env> {
       actorName: p.display_name,
       actorRole: p.role,
     });
-    if (params.kind !== 'video') {
-      this.recordReplayEvent('navigate', docId, 1, p.display_name, { docId, page: 1 });
-    }
+    this.recordReplayEvent('navigate', docId, 1, p.display_name, { docId, page: 1 });
     return { ok: true as const, document: doc };
   }
 
@@ -853,7 +851,7 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private recordReplayEvent(
-    kind: 'navigate' | 'doc_edit' | 'code_run',
+    kind: 'navigate' | 'doc_edit' | 'code_run' | 'video_sync' | 'screen_share' | 'scroll',
     docId: string,
     page: number,
     actorName: string,
@@ -883,8 +881,8 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     const row = this.sql
-      .exec<{ left_seq: number | null }>(
-        'SELECT left_seq FROM participants WHERE id = ?',
+      .exec<{ left_seq: number | null; left_chunk_index: number | null }>(
+        'SELECT left_seq, left_chunk_index FROM participants WHERE id = ?',
         participantId
       )
       .one();
@@ -931,14 +929,29 @@ export class RoomDO extends DurableObject<Env> {
             .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
             .toArray();
 
+    const recordingChunks =
+      row.left_chunk_index !== null
+        ? this.sql
+            .exec(
+              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at FROM recording_chunks WHERE chunk_index <= ? ORDER BY chunk_index ASC',
+              row.left_chunk_index
+            )
+            .toArray()
+        : this.sql
+            .exec(
+              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at FROM recording_chunks ORDER BY chunk_index ASC'
+            )
+            .toArray();
+
     return {
-      roomTitle: this.getMeta('title') ?? 'StudyTogether Session',
+      roomTitle: this.getMeta('title') ?? 'Collab Session',
       snapshotSeq: maxSeq,
       documents: docs,
       docEdits: this.buildScopedDocEdits(row.left_seq, replayEvents as any),
       operations: ops,
       replayEvents,
       audioClips,
+      recordingChunks,
       questions: rawQuestions,
     };
   }
@@ -1886,6 +1899,14 @@ export class RoomDO extends DurableObject<Env> {
           }
           this.lastScrollPersistAt = now;
           this.setMeta('state:presenterScrolls', JSON.stringify(this.presenterScrollsMap));
+          if (zoomChanged || now - (this.lastReplayEditAt.get(`scroll:${msg.docId}`) ?? 0) >= 1200) {
+            this.lastReplayEditAt.set(`scroll:${msg.docId}`, now);
+            this.recordReplayEvent('scroll', msg.docId, 1, attachment.displayName, {
+              scrollRatioY: msg.scrollRatioY,
+              scrollRatioX: msg.scrollRatioX ?? 0,
+              zoom: typeof msg.zoom === 'number' ? msg.zoom : undefined,
+            });
+          }
         } else if (!this.scrollFlushTimer) {
           this.scrollFlushTimer = setTimeout(() => {
             this.scrollFlushTimer = null;
@@ -1897,16 +1918,27 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'VIDEO_SYNC': {
         if (sender.role !== 'creator') return;
+        const playbackRate = msg.playbackRate ?? 1;
         this.broadcastAdmitted(
           {
             type: 'VIDEO_SYNCED',
             docId: msg.docId,
             isPlaying: msg.isPlaying,
             currentTime: msg.currentTime,
-            playbackRate: msg.playbackRate ?? 1,
+            playbackRate,
           },
           sender.id
         );
+        const now = Date.now();
+        const vidKey = `video:${msg.docId}`;
+        if (!msg.isPlaying || now - (this.lastReplayEditAt.get(vidKey) ?? 0) >= 1200) {
+          this.lastReplayEditAt.set(vidKey, now);
+          this.recordReplayEvent('video_sync', msg.docId, 1, attachment.displayName, {
+            isPlaying: msg.isPlaying,
+            currentTime: msg.currentTime,
+            playbackRate,
+          });
+        }
         break;
       }
       case 'SCREEN_SHARE_STATE': {
@@ -1916,6 +1948,9 @@ export class RoomDO extends DurableObject<Env> {
           type: 'SCREEN_SHARE_UPDATED',
           active: msg.active,
           creatorId: sender.id,
+        });
+        this.recordReplayEvent('screen_share', '__screen_share__', 1, attachment.displayName, {
+          active: msg.active,
         });
         break;
       }

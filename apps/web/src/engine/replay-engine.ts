@@ -31,7 +31,7 @@ export interface ReplayOpRow {
 export interface ReplayEventRow {
   id: number;
   seq: number;
-  kind: 'navigate' | 'doc_edit' | 'code_run';
+  kind: 'navigate' | 'doc_edit' | 'code_run' | 'video_sync' | 'screen_share' | 'scroll';
   doc_id: string;
   page: number;
   actor_name: string;
@@ -77,13 +77,29 @@ export interface ReplaySnapshot {
     started_at: number;
     duration_ms: number;
   }>;
+  recordingChunks?: Array<{
+    chunk_index: number;
+    r2_key: string;
+    recorded_up_to_seq: number;
+    duration_ms: number;
+    created_at: number;
+  }>;
   questions: ReplayQuestionRow[];
 }
 
 export interface TimelineEvent {
   index: number;
   id: string;
-  type: 'op' | 'navigate' | 'doc_edit' | 'code_run' | 'comment' | 'bookmark';
+  type:
+    | 'op'
+    | 'navigate'
+    | 'doc_edit'
+    | 'code_run'
+    | 'video_sync'
+    | 'screen_share'
+    | 'scroll'
+    | 'comment'
+    | 'bookmark';
   docId: string;
   page: number;
   rawCreatedAt: number;
@@ -102,6 +118,19 @@ export interface TimelineEvent {
       runtimeLabel?: string;
     } | null;
   };
+  videoSync?: {
+    isPlaying: boolean;
+    currentTime: number;
+    playbackRate: number;
+  };
+  screenShare?: {
+    active: boolean;
+  };
+  scrollState?: {
+    scrollRatioY: number;
+    scrollRatioX: number;
+    zoom?: number;
+  };
   comment?: {
     author: string;
     body: string;
@@ -112,7 +141,7 @@ export interface TimelineEvent {
 export interface ReplayChapter {
   id: string;
   label: string;
-  kind: 'doc' | 'run' | 'comment' | 'bookmark';
+  kind: 'doc' | 'run' | 'video' | 'screen_share' | 'comment' | 'bookmark';
   virtualMs: number;
   eventIndex: number;
   docId: string;
@@ -145,6 +174,20 @@ export interface ResolvedReplayFrame {
       runtimeLabel?: string;
     } | null;
   } | null;
+  videoState: {
+    docId: string;
+    isPlaying: boolean;
+    currentTime: number;
+    playbackRate: number;
+    eventVirtualMs: number;
+  } | null;
+  screenShareActive: boolean;
+  screenShareStartVirtualMs: number | null;
+  scrollState: {
+    scrollRatioY: number;
+    scrollRatioX: number;
+    zoom?: number;
+  } | null;
   activeComment: { author: string; body: string } | null;
 }
 
@@ -166,6 +209,9 @@ export function compileReplayTimeline(
     durationMs: number;
     op?: DrawableOp;
     editPayload?: TimelineEvent['editPayload'];
+    videoSync?: TimelineEvent['videoSync'];
+    screenShare?: TimelineEvent['screenShare'];
+    scrollState?: TimelineEvent['scrollState'];
     comment?: TimelineEvent['comment'];
     bookmarkLabel?: string;
   }
@@ -209,22 +255,67 @@ export function compileReplayTimeline(
 
   for (const ev of snapshot.replayEvents ?? []) {
     if (filterDocId && ev.doc_id !== filterDocId) continue;
-    let parsed: TimelineEvent['editPayload'] = undefined;
+    let parsed: Record<string, unknown> | undefined = undefined;
     try {
-      parsed = JSON.parse(ev.payload_json);
+      parsed = JSON.parse(ev.payload_json) as Record<string, unknown>;
     } catch {
       // ignore
     }
-    raw.push({
-      id: `ev:${ev.id}`,
-      type: ev.kind,
-      docId: ev.doc_id,
-      page: ev.page || 1,
-      seq: ev.seq,
-      rawCreatedAt: ev.created_at || ev.seq * 100,
-      durationMs: ev.kind === 'code_run' ? 200 : 80,
-      editPayload: parsed,
-    });
+    if (ev.kind === 'video_sync') {
+      raw.push({
+        id: `ev:${ev.id}`,
+        type: 'video_sync',
+        docId: ev.doc_id,
+        page: 1,
+        seq: ev.seq,
+        rawCreatedAt: ev.created_at || ev.seq * 100,
+        durationMs: 120,
+        videoSync: {
+          isPlaying: Boolean(parsed?.isPlaying),
+          currentTime: typeof parsed?.currentTime === 'number' ? parsed.currentTime : 0,
+          playbackRate: typeof parsed?.playbackRate === 'number' ? parsed.playbackRate : 1,
+        },
+      });
+    } else if (ev.kind === 'screen_share') {
+      raw.push({
+        id: `ev:${ev.id}`,
+        type: 'screen_share',
+        docId: '__screen_share__',
+        page: 1,
+        seq: ev.seq,
+        rawCreatedAt: ev.created_at || ev.seq * 100,
+        durationMs: 120,
+        screenShare: {
+          active: Boolean(parsed?.active),
+        },
+      });
+    } else if (ev.kind === 'scroll') {
+      raw.push({
+        id: `ev:${ev.id}`,
+        type: 'scroll',
+        docId: ev.doc_id,
+        page: ev.page || 1,
+        seq: ev.seq,
+        rawCreatedAt: ev.created_at || ev.seq * 100,
+        durationMs: 60,
+        scrollState: {
+          scrollRatioY: typeof parsed?.scrollRatioY === 'number' ? parsed.scrollRatioY : 0,
+          scrollRatioX: typeof parsed?.scrollRatioX === 'number' ? parsed.scrollRatioX : 0,
+          zoom: typeof parsed?.zoom === 'number' ? parsed.zoom : undefined,
+        },
+      });
+    } else {
+      raw.push({
+        id: `ev:${ev.id}`,
+        type: ev.kind,
+        docId: ev.doc_id,
+        page: ev.page || 1,
+        seq: ev.seq,
+        rawCreatedAt: ev.created_at || ev.seq * 100,
+        durationMs: ev.kind === 'code_run' ? 200 : 80,
+        editPayload: parsed as TimelineEvent['editPayload'],
+      });
+    }
   }
 
   for (const q of snapshot.questions ?? []) {
@@ -282,10 +373,9 @@ export function compileReplayTimeline(
     }
   }
 
-  // Ensure EVERY uploaded room material (PDF, Image, Code, CSV, Whiteboard) appears on the replay timeline
+  // Ensure EVERY uploaded room material (PDF, Image, Video, Code, CSV, Whiteboard) appears on the replay timeline
   // even if the teacher only explained it over Voice without drawing a stroke on it!
   for (const doc of snapshot.documents) {
-    if (doc.kind === 'video') continue;
     if (filterDocId && doc.id !== filterDocId) continue;
     const hasAnyEventForDoc = raw.some((r) => r.docId === doc.id);
     if (!hasAnyEventForDoc) {
@@ -296,7 +386,29 @@ export function compileReplayTimeline(
         page: 1,
         seq: 0,
         rawCreatedAt: doc.created_at || 0,
-        durationMs: 120,
+        durationMs: doc.kind === 'video' ? 1000 : 120,
+      });
+    }
+  }
+
+  // Ensure recorded screen-share chunks ALWAYS appear as a playable chapter on the timeline
+  const recChunks = snapshot.recordingChunks ?? [];
+  if (recChunks.length > 0 && (!filterDocId || filterDocId === '__screen_share__')) {
+    const hasScreenShareEvent = raw.some(
+      (r) => r.type === 'screen_share' && r.screenShare?.active
+    );
+    if (!hasScreenShareEvent) {
+      const firstChunk = recChunks[0];
+      const totalRecMs = recChunks.reduce((acc, c) => acc + Math.max(1000, c.duration_ms || 1000), 0);
+      raw.push({
+        id: `rec-intro:${firstChunk.chunk_index}`,
+        type: 'screen_share',
+        docId: '__screen_share__',
+        page: 1,
+        seq: firstChunk.recorded_up_to_seq || 0,
+        rawCreatedAt: firstChunk.created_at || Date.now(),
+        durationMs: Math.min(totalRecMs, 15000),
+        screenShare: { active: true },
       });
     }
   }
@@ -336,57 +448,73 @@ export function compileReplayTimeline(
       durationMs: item.durationMs,
       op: item.op,
       editPayload: item.editPayload,
+      videoSync: item.videoSync,
+      screenShare: item.screenShare,
+      scrollState: item.scrollState,
       comment: item.comment,
       bookmarkLabel: item.bookmarkLabel,
     };
     events.push(ev);
 
     // Semantic Chapter Marker extraction (Sweller CLT chunking)
-    const doc = docMap.get(item.docId);
-    const docTitle = doc ? (doc.kind === 'whiteboard' ? 'Whiteboard' : doc.title) : 'Board';
-    const docKey = `${item.docId}:${item.page}`;
-    if (docKey !== lastDocKey) {
-      lastDocKey = docKey;
-      const pageSuffix = doc?.kind === 'pdf' ? ` p.${item.page}` : '';
+    if (item.type === 'screen_share' && item.screenShare?.active) {
+      lastDocKey = '__screen_share__:1';
       chapters.push({
-        id: `ch-doc-${i}`,
-        label: `${docTitle}${pageSuffix}`,
-        kind: 'doc',
+        id: `ch-screen-${i}`,
+        label: 'Screen Recording',
+        kind: 'screen_share',
         virtualMs,
         eventIndex: i,
-        docId: item.docId,
-        page: item.page,
+        docId: '__screen_share__',
+        page: 1,
       });
-    } else if (item.type === 'code_run') {
-      chapters.push({
-        id: `ch-run-${i}`,
-        label: `Run ${docTitle}`,
-        kind: 'run',
-        virtualMs,
-        eventIndex: i,
-        docId: item.docId,
-        page: item.page,
-      });
-    } else if (item.type === 'comment' && item.comment) {
-      chapters.push({
-        id: `ch-q-${i}`,
-        label: `${item.comment.author}: ${item.comment.body.slice(0, 26)}`,
-        kind: 'comment',
-        virtualMs,
-        eventIndex: i,
-        docId: item.docId,
-        page: item.page,
-      });
-    } else if (item.type === 'bookmark') {
-      chapters.push({
-        id: `ch-bm-${i}`,
-        label: item.bookmarkLabel ?? `Bookmark (${docTitle})`,
-        kind: 'bookmark',
-        virtualMs,
-        eventIndex: i,
-        docId: item.docId,
-        page: item.page,
-      });
+    } else if (item.type !== 'screen_share') {
+      const doc = docMap.get(item.docId);
+      const docTitle = doc ? (doc.kind === 'whiteboard' ? 'Whiteboard' : doc.title) : 'Board';
+      const docKey = `${item.docId}:${item.page}`;
+      if (docKey !== lastDocKey) {
+        lastDocKey = docKey;
+        const pageSuffix = doc?.kind === 'pdf' ? ` p.${item.page}` : '';
+        chapters.push({
+          id: `ch-doc-${i}`,
+          label: `${docTitle}${pageSuffix}`,
+          kind: doc?.kind === 'video' ? 'video' : 'doc',
+          virtualMs,
+          eventIndex: i,
+          docId: item.docId,
+          page: item.page,
+        });
+      } else if (item.type === 'code_run') {
+        chapters.push({
+          id: `ch-run-${i}`,
+          label: `Run ${docTitle}`,
+          kind: 'run',
+          virtualMs,
+          eventIndex: i,
+          docId: item.docId,
+          page: item.page,
+        });
+      } else if (item.type === 'comment' && item.comment) {
+        chapters.push({
+          id: `ch-q-${i}`,
+          label: `${item.comment.author}: ${item.comment.body.slice(0, 26)}`,
+          kind: 'comment',
+          virtualMs,
+          eventIndex: i,
+          docId: item.docId,
+          page: item.page,
+        });
+      } else if (item.type === 'bookmark') {
+        chapters.push({
+          id: `ch-bm-${i}`,
+          label: item.bookmarkLabel ?? `Bookmark (${docTitle})`,
+          kind: 'bookmark',
+          virtualMs,
+          eventIndex: i,
+          docId: item.docId,
+          page: item.page,
+        });
+      }
     }
   }
 
@@ -396,7 +524,18 @@ export function compileReplayTimeline(
     (acc, clip) => acc + Math.max(0, clip.duration_ms || 0),
     0
   );
-  const totalDurationMs = Math.max(eventsDurationMs, totalAudioDurationMs);
+  const totalRecordingDurationMs =
+    !filterDocId || filterDocId === '__screen_share__'
+      ? (snapshot.recordingChunks ?? []).reduce(
+          (acc, ch) => acc + Math.max(0, ch.duration_ms || 0),
+          0
+        )
+      : 0;
+  const totalDurationMs = Math.max(
+    eventsDurationMs,
+    totalAudioDurationMs,
+    filterDocId === '__screen_share__' ? totalRecordingDurationMs : 0
+  );
   const fallbackDoc =
     (filterDocId ? docMap.get(filterDocId) : undefined) ?? snapshot.documents[0];
 
@@ -426,6 +565,10 @@ export function resolveReplayFrame(
       completedOps: [],
       animatingOp: null,
       codeState: snapshot.docEdits?.[timeline.initialDocId] ?? null,
+      videoState: null,
+      screenShareActive: timeline.initialDocId === '__screen_share__',
+      screenShareStartVirtualMs: timeline.initialDocId === '__screen_share__' ? 0 : null,
+      scrollState: null,
       activeComment: null,
     };
   }
@@ -452,6 +595,10 @@ export function resolveReplayFrame(
       completedOps: [],
       animatingOp: null,
       codeState: null,
+      videoState: null,
+      screenShareActive: timeline.initialDocId === '__screen_share__',
+      screenShareStartVirtualMs: timeline.initialDocId === '__screen_share__' ? 0 : null,
+      scrollState: null,
       activeComment: null,
     };
   }
@@ -463,15 +610,40 @@ export function resolveReplayFrame(
   const rawOpsForView: DrawableOp[] = [];
   let animatingOp: { op: DrawableOp; progress: number } | null = null;
   let latestCodeState: ResolvedReplayFrame['codeState'] = null;
+  let latestVideoState: ResolvedReplayFrame['videoState'] = null;
+  let latestScrollState: ResolvedReplayFrame['scrollState'] = null;
+  let screenShareActive = false;
+  let screenShareStartVirtualMs: number | null = null;
   let activeComment: ResolvedReplayFrame['activeComment'] = null;
 
   for (let i = 0; i <= cursor; i++) {
     const ev = events[i];
+    if (ev.type === 'screen_share' && ev.screenShare) {
+      screenShareActive = ev.screenShare.active;
+      screenShareStartVirtualMs = ev.screenShare.active ? ev.virtualMs : null;
+    } else if (ev.docId !== '__screen_share__' && ev.type === 'navigate') {
+      screenShareActive = false;
+    }
     if (ev.docId === activeDocId && (ev.type === 'doc_edit' || ev.type === 'code_run') && ev.editPayload) {
       latestCodeState = {
         ...(latestCodeState ?? {}),
         ...ev.editPayload,
       };
+    }
+    if (ev.docId === activeDocId && ev.type === 'video_sync' && ev.videoSync) {
+      const elapsedSec = ev.videoSync.isPlaying
+        ? Math.max(0, (virtualMs - ev.virtualMs) / 1000) * (ev.videoSync.playbackRate || 1)
+        : 0;
+      latestVideoState = {
+        docId: ev.docId,
+        isPlaying: ev.videoSync.isPlaying,
+        currentTime: ev.videoSync.currentTime + elapsedSec,
+        playbackRate: ev.videoSync.playbackRate || 1,
+        eventVirtualMs: ev.virtualMs,
+      };
+    }
+    if (ev.docId === activeDocId && ev.type === 'scroll' && ev.scrollState) {
+      latestScrollState = ev.scrollState;
     }
     if (ev.type === 'comment' && ev.comment && virtualMs - ev.virtualMs <= 3600) {
       activeComment = ev.comment;
@@ -499,6 +671,10 @@ export function resolveReplayFrame(
     completedOps: resolveDrawableOperations(rawOpsForView),
     animatingOp,
     codeState: latestCodeState,
+    videoState: latestVideoState,
+    screenShareActive: activeDocId === '__screen_share__' || screenShareActive,
+    screenShareStartVirtualMs,
+    scrollState: latestScrollState,
     activeComment,
   };
 }

@@ -6,7 +6,9 @@ import {
   Copy,
   Download,
   FastForward,
+  Film,
   MessageSquare,
+  Monitor,
   Moon,
   Pause,
   Play,
@@ -87,7 +89,7 @@ function ReplayInkOverlay({
   );
 }
 
-function parseCsvQuick(raw: string): string[][] {
+function parseCsvQuick(raw: string, delimiter = ','): string[][] {
   const rows: string[][] = [];
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -103,7 +105,7 @@ function parseCsvQuick(raw: string): string[][] {
         } else {
           inQuotes = !inQuotes;
         }
-      } else if (ch === ',' && !inQuotes) {
+      } else if (ch === delimiter && !inQuotes) {
         cells.push(cur);
         cur = '';
       } else {
@@ -112,7 +114,7 @@ function parseCsvQuick(raw: string): string[][] {
     }
     cells.push(cur);
     rows.push(cells);
-    if (rows.length >= 160) break;
+    if (rows.length >= 200) break;
   }
   return rows;
 }
@@ -132,13 +134,18 @@ export default function ReplayPage() {
   const [currentMs, setCurrentMs] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
   const [baseFileCache, setBaseFileCache] = useState<
-    Record<string, { text?: string; rows?: string[][] }>
+    Record<string, { text?: string; rows?: string[][]; html?: string; loaded?: boolean }>
   >({});
   const audioRef = useRef<HTMLAudioElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const screenVideoRef = useRef<HTMLVideoElement>(null);
+  const codeScrollRef = useRef<HTMLDivElement>(null);
+  const [screenChunkIdx, setScreenChunkIdx] = useState(0);
   const [audioMuted, setAudioMuted] = useState(false);
   const [audioClipIdx, setAudioClipIdx] = useState(0);
   const [decodedAudioMs, setDecodedAudioMs] = useState(0);
   const audioClips = snapshot?.audioClips ?? [];
+  const recordingChunks = snapshot?.recordingChunks ?? [];
   const audioClipRanges = useMemo(() => {
     let cursor = 0;
     return audioClips.map((clip, idx) => {
@@ -201,6 +208,7 @@ export default function ReplayPage() {
     setPlaying(false);
     setCurrentMs(0);
     setAudioClipIdx(0);
+    setScreenChunkIdx(0);
   }, [filterDocId]);
 
   // Sync optional recorded class audio track with Play / Pause / Speed / Scrub
@@ -317,31 +325,121 @@ export default function ReplayPage() {
 
   const activeDoc = useMemo(() => {
     if (!snapshot || !frame) return null;
+    if (frame.activeDocId === '__screen_share__') return null;
     return snapshot.documents.find((d) => d.id === frame.activeDocId) ?? snapshot.documents[0] ?? null;
   }, [snapshot, frame]);
 
-  // Fetch original text / CSV from R2 when viewing a code/CSV/text file so unedited or pre-edit steps always render!
+  const showScreenRecording = Boolean(frame?.screenShareActive && recordingChunks.length > 0);
+  const activeScreenChunk = recordingChunks[screenChunkIdx] ?? recordingChunks[0] ?? null;
+
+  // Sync class Video stage (<video>) with Replay playhead, speed & recorded VIDEO_SYNC state
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !activeDoc || activeDoc.kind !== 'video') return;
+    const vs = frame?.videoState;
+    const targetRate = Math.min(4, Math.max(0.25, (vs?.playbackRate ?? 1) * speed));
+    if (Math.abs(vid.playbackRate - targetRate) > 0.05) {
+      vid.playbackRate = targetRate;
+    }
+    if (vs && Number.isFinite(vid.duration) && vid.duration > 0) {
+      const clampedTarget = Math.min(Math.max(0, vs.currentTime), Math.max(0, vid.duration - 0.1));
+      if (Math.abs(vid.currentTime - clampedTarget) > 0.75) {
+        vid.currentTime = clampedTarget;
+      }
+    }
+    const shouldPlay = playing && (vs ? vs.isPlaying : true);
+    if (shouldPlay && vid.paused) {
+      void vid.play().catch(() => {});
+    } else if (!shouldPlay && !vid.paused) {
+      vid.pause();
+    }
+  }, [playing, speed, activeDoc, frame?.videoState]);
+
+  // Sync Screen Share Recording player with Replay Play / Pause / Speed
+  useEffect(() => {
+    const vid = screenVideoRef.current;
+    if (!vid || !showScreenRecording || !activeScreenChunk) return;
+    vid.playbackRate = Math.min(4, Math.max(0.5, speed));
+    if (playing && vid.paused) {
+      void vid.play().catch(() => {});
+    } else if (!playing && !vid.paused) {
+      vid.pause();
+    }
+  }, [playing, speed, showScreenRecording, activeScreenChunk]);
+
+  // Smoothly mirror recorded presenter scroll position on long Code/CSV/DOCX stages
+  useEffect(() => {
+    const el = codeScrollRef.current;
+    const sc = frame?.scrollState;
+    if (!el || !sc) return;
+    const maxY = Math.max(0, el.scrollHeight - el.clientHeight);
+    const maxX = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxY > 0) {
+      el.scrollTo({
+        top: Math.round(sc.scrollRatioY * maxY),
+        left: Math.round((sc.scrollRatioX ?? 0) * maxX),
+        behavior: 'smooth',
+      });
+    }
+  }, [frame?.scrollState?.scrollRatioY, frame?.scrollState?.scrollRatioX]);
+
+  // Fetch & parse original Code / CSV / TSV / Excel (.xlsx) / Word (.docx) from storage so unedited files ALWAYS render cleanly!
   useEffect(() => {
     if (!activeDoc || activeDoc.kind !== 'other' || !activeDoc.r2_key) return;
-    if (baseFileCache[activeDoc.id]) return;
+    if (baseFileCache[activeDoc.id]?.loaded) return;
     let cancelled = false;
-    const isCsv = /\.(csv|tsv)$/i.test(activeDoc.title);
-    fetch(`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeDoc.r2_key)}`, {
-      credentials: 'include',
-    })
-      .then((res) => (res.ok ? res.text() : ''))
-      .then((txt) => {
-        if (cancelled) return;
-        setBaseFileCache((prev) => ({
-          ...prev,
-          [activeDoc.id]: isCsv ? { text: txt, rows: parseCsvQuick(txt) } : { text: txt },
-        }));
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setBaseFileCache((prev) => ({ ...prev, [activeDoc.id]: {} }));
+    const lowerTitle = activeDoc.title.toLowerCase();
+    const isCsv = lowerTitle.endsWith('.csv');
+    const isTsv = lowerTitle.endsWith('.tsv');
+    const isExcel = lowerTitle.endsWith('.xlsx') || lowerTitle.endsWith('.xls');
+    const isDocx = lowerTitle.endsWith('.docx');
+    const url = `/api/rooms/${roomId}/media?key=${encodeURIComponent(activeDoc.r2_key)}`;
+
+    (async () => {
+      try {
+        const res = await fetch(url, { credentials: 'include' });
+        if (!res.ok) throw new Error('fetch failed');
+        if (isExcel) {
+          const blob = await res.blob();
+          const { readSheet } = await import('read-excel-file/browser');
+          const rawRows = await readSheet(blob);
+          const rows = rawRows.slice(0, 200).map((r) =>
+            r.map((cell) => (cell === null || cell === undefined ? '' : String(cell)))
+          );
+          if (!cancelled) {
+            setBaseFileCache((prev) => ({
+              ...prev,
+              [activeDoc.id]: { rows, loaded: true },
+            }));
+          }
+        } else if (isDocx) {
+          const buf = await res.arrayBuffer();
+          const mammoth = await import('mammoth');
+          const result = await mammoth.convertToHtml({ arrayBuffer: buf });
+          if (!cancelled) {
+            setBaseFileCache((prev) => ({
+              ...prev,
+              [activeDoc.id]: { html: result.value, loaded: true },
+            }));
+          }
+        } else {
+          const txt = await res.text();
+          if (!cancelled) {
+            setBaseFileCache((prev) => ({
+              ...prev,
+              [activeDoc.id]:
+                isCsv || isTsv
+                  ? { text: txt, rows: parseCsvQuick(txt, isTsv ? '\t' : ','), loaded: true }
+                  : { text: txt, loaded: true },
+            }));
+          }
         }
-      });
+      } catch {
+        if (!cancelled) {
+          setBaseFileCache((prev) => ({ ...prev, [activeDoc.id]: { loaded: true } }));
+        }
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -353,6 +451,11 @@ export default function ReplayPage() {
     (frame?.codeState?.tableRows && frame.codeState.tableRows.length > 0
       ? frame.codeState.tableRows
       : undefined) ?? (activeDoc ? baseFileCache[activeDoc.id]?.rows : undefined);
+  const displayedDocxHtml = activeDoc ? baseFileCache[activeDoc.id]?.html : undefined;
+  const hasReplayableContent = Boolean(
+    timeline &&
+      (timeline.events.length > 0 || Boolean(primaryAudioClip) || recordingChunks.length > 0)
+  );
 
   const handleCopyCode = () => {
     const text = displayedCodeText;
@@ -389,30 +492,39 @@ export default function ReplayPage() {
               {snapshot?.roomTitle ?? 'Loading Replay...'}
             </h1>
           </div>
-          {activeDoc && frame && (
+          {frame && (showScreenRecording || activeDoc) && (
             <span
               className={`hidden md:inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                 isDark ? 'bg-blue-950/60 text-blue-300' : 'bg-[#EFF6FF] text-[#2563EB]'
               }`}
             >
-              {activeDoc.kind === 'whiteboard' ? 'Whiteboard' : activeDoc.title}
-              {activeDoc.kind === 'pdf' ? ` · p.${frame.activePage}` : ''}
+              {showScreenRecording
+                ? `Screen Recording · Part ${screenChunkIdx + 1}/${recordingChunks.length}`
+                : activeDoc?.kind === 'whiteboard'
+                ? 'Whiteboard'
+                : activeDoc?.title}
+              {!showScreenRecording && activeDoc?.kind === 'pdf' ? ` · p.${frame.activePage}` : ''}
             </span>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {snapshot && snapshot.documents.length > 1 && (
+          {snapshot && (snapshot.documents.length > 1 || recordingChunks.length > 0) && (
             <select
               value={filterDocId}
               onChange={(e) => setFilterDocId(e.target.value)}
-              className={`h-8 max-w-[160px] rounded-lg border px-2 text-xs font-medium ${
+              className={`h-8 max-w-[175px] rounded-lg border px-2 text-xs font-medium ${
                 isDark
                   ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
                   : 'border-[#E2DFD7] bg-white text-[#18181B]'
               }`}
             >
               <option value="all">Whole Session</option>
+              {recordingChunks.length > 0 && (
+                <option value="__screen_share__">
+                  Screen Recordings ({recordingChunks.length})
+                </option>
+              )}
               {snapshot.documents.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.kind === 'whiteboard' ? 'Whiteboard Only' : d.title}
@@ -452,20 +564,78 @@ export default function ReplayPage() {
           </div>
         )}
 
-        {!error && snapshot && timeline && timeline.events.length === 0 && !primaryAudioClip && (
+        {!error && snapshot && timeline && !hasReplayableContent && (
           <div className="max-w-md rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center text-sm text-[#52525B]">
             <p className="font-semibold text-[#18181B]">No steps recorded yet</p>
             <p className="mt-1 text-xs">
-              Draw on the whiteboard, annotate a PDF/image, or edit/run code in the room — every step
-              will appear here automatically for instant replay.
+              Draw on the whiteboard, upload PDFs/videos/CSVs, share your screen, or edit/run code
+              in the room — every moment will appear here automatically for full-class replay.
             </p>
           </div>
         )}
 
-        {!error && snapshot && timeline && (timeline.events.length > 0 || Boolean(primaryAudioClip)) && frame && activeDoc && (
+        {!error && snapshot && timeline && hasReplayableContent && frame && (showScreenRecording || activeDoc) && (
           <div className="relative flex h-full w-full max-w-5xl flex-col items-center justify-center">
+            {/* Screen Share Recording Stage */}
+            {showScreenRecording && activeScreenChunk && (
+              <div
+                className={`flex h-full w-full flex-col overflow-hidden rounded-2xl border shadow-sm ${
+                  isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
+                }`}
+              >
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs ${
+                    isDark ? 'border-zinc-800 bg-[#1B1B20]' : 'border-[#E2DFD7] bg-[#F8F7F4]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <Monitor className="h-3.5 w-3.5 text-[#2563EB]" />
+                    Class Screen Recording
+                    {recordingChunks.length > 1
+                      ? ` · Part ${screenChunkIdx + 1} of ${recordingChunks.length}`
+                      : ''}
+                  </span>
+                  {recordingChunks.length > 1 && (
+                    <div className="flex items-center gap-1 overflow-x-auto">
+                      {recordingChunks.map((ch, idx) => (
+                        <button
+                          key={ch.chunk_index}
+                          type="button"
+                          onClick={() => setScreenChunkIdx(idx)}
+                          className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            idx === screenChunkIdx
+                              ? 'bg-[#2563EB] text-white'
+                              : isDark
+                              ? 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                              : 'bg-[#E2DFD7]/60 text-[#52525B] hover:bg-[#E2DFD7]'
+                          }`}
+                        >
+                          Part {idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="flex min-h-0 flex-1 items-center justify-center bg-black p-2">
+                  <video
+                    ref={screenVideoRef}
+                    key={activeScreenChunk.r2_key}
+                    src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeScreenChunk.r2_key)}`}
+                    controls
+                    playsInline
+                    onEnded={() => {
+                      if (screenChunkIdx + 1 < recordingChunks.length) {
+                        setScreenChunkIdx((i) => i + 1);
+                      }
+                    }}
+                    className="max-h-full max-w-full rounded-lg bg-black"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Whiteboard Stage */}
-            {activeDoc.kind === 'whiteboard' && (
+            {!showScreenRecording && activeDoc?.kind === 'whiteboard' && (
               <div
                 className={`relative aspect-16/10 w-full max-h-full overflow-hidden rounded-2xl border shadow-sm ${
                   isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
@@ -482,7 +652,7 @@ export default function ReplayPage() {
             )}
 
             {/* PDF Stage */}
-            {activeDoc.kind === 'pdf' && activeDoc.r2_key && (
+            {!showScreenRecording && activeDoc?.kind === 'pdf' && activeDoc.r2_key && (
               <div className="relative h-full w-full overflow-auto rounded-2xl border border-[#E2DFD7] bg-white p-2 shadow-sm dark:border-zinc-800 dark:bg-[#141417]">
                 <div className="relative mx-auto max-w-3xl">
                   <PdfSurface
@@ -496,7 +666,7 @@ export default function ReplayPage() {
             )}
 
             {/* Image Stage */}
-            {activeDoc.kind === 'image' && activeDoc.r2_key && (
+            {!showScreenRecording && activeDoc?.kind === 'image' && activeDoc.r2_key && (
               <div className="relative inline-block max-h-full max-w-full overflow-hidden rounded-2xl border border-[#E2DFD7] bg-white shadow-sm dark:border-zinc-800 dark:bg-[#141417]">
                 <img
                   src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeDoc.r2_key)}`}
@@ -507,8 +677,47 @@ export default function ReplayPage() {
               </div>
             )}
 
-            {/* Code / Text / CSV Stage (Scrimba Pause & Copy + Canonical 880px Ink Alignment) */}
-            {activeDoc.kind === 'other' && (
+            {/* Video Stage (HTTP 206 Range Streaming + Synced Play/Pause/Rate + Ink Overlay) */}
+            {!showScreenRecording && activeDoc?.kind === 'video' && activeDoc.r2_key && (
+              <div
+                className={`flex h-full w-full flex-col overflow-hidden rounded-2xl border shadow-sm ${
+                  isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
+                }`}
+              >
+                <div
+                  className={`flex items-center justify-between border-b px-3 py-2 text-xs ${
+                    isDark ? 'border-zinc-800 bg-[#1B1B20]' : 'border-[#E2DFD7] bg-[#F8F7F4]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <Film className="h-3.5 w-3.5 text-[#2563EB]" />
+                    {activeDoc.title}
+                  </span>
+                  {frame.videoState && (
+                    <span className="rounded-full bg-[#2563EB]/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#2563EB]">
+                      {frame.videoState.isPlaying ? 'Playing' : 'Paused'} ·{' '}
+                      {frame.videoState.playbackRate}×
+                    </span>
+                  )}
+                </div>
+                <div className="relative flex min-h-0 flex-1 items-center justify-center bg-black p-2">
+                  <div className="relative flex max-h-full max-w-full items-center justify-center">
+                    <video
+                      ref={videoRef}
+                      key={activeDoc.r2_key}
+                      src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeDoc.r2_key)}`}
+                      controls
+                      playsInline
+                      className="max-h-[68vh] max-w-full rounded-lg bg-black"
+                    />
+                    <ReplayInkOverlay frame={frame} darkMode={isDark} />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Code / Text / CSV / Excel / DOCX Stage (Scrimba Pause & Copy + Canonical 880px 1:1 Ink Alignment) */}
+            {!showScreenRecording && activeDoc?.kind === 'other' && (
               <div
                 className={`flex h-full w-full flex-col overflow-hidden rounded-2xl border shadow-sm ${
                   isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
@@ -539,13 +748,13 @@ export default function ReplayPage() {
                   )}
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-auto p-3">
+                <div ref={codeScrollRef} className="min-h-0 flex-1 overflow-auto p-3">
                   <div className="relative mx-auto w-[880px] max-w-full">
                     {displayedTableRows && displayedTableRows.length > 0 ? (
                       <div className="overflow-x-auto">
                         <table className="w-full border-collapse text-left text-xs">
                           <tbody>
-                            {displayedTableRows.slice(0, 120).map((row, ri) => (
+                            {displayedTableRows.slice(0, 200).map((row, ri) => (
                               <tr key={ri}>
                                 {row.map((cell, ci) =>
                                   ri === 0 ? (
@@ -575,18 +784,25 @@ export default function ReplayPage() {
                           </tbody>
                         </table>
                       </div>
-                    ) : displayedCodeText ? (
-                      <div className="flex font-mono text-[13px] leading-[22px]">
+                    ) : displayedDocxHtml ? (
+                      <div
+                        className={`prose max-w-none p-5 text-sm leading-relaxed ${
+                          isDark ? 'prose-invert text-zinc-100' : 'text-[#18181B]'
+                        }`}
+                        dangerouslySetInnerHTML={{ __html: displayedDocxHtml }}
+                      />
+                    ) : displayedCodeText !== undefined ? (
+                      <div className="flex py-[12px] font-mono text-[12px] leading-[24px]">
                         <div
                           className={`select-none border-r pr-2 text-right text-[11px] ${
                             isDark
                               ? 'border-zinc-800 text-zinc-500'
                               : 'border-[#E2DFD7] text-[#A1A1AA]'
                           }`}
-                          style={{ width: 44 }}
+                          style={{ width: 48 }}
                         >
                           {displayedCodeText.split('\n').map((_, idx) => (
-                            <div key={idx} className="h-[22px]">
+                            <div key={idx} className="h-[24px]">
                               {idx + 1}
                             </div>
                           ))}
@@ -641,7 +857,7 @@ export default function ReplayPage() {
       </main>
 
       {/* Bottom Transport & Chapter Scrubber Bar */}
-      {timeline && (timeline.events.length > 0 || Boolean(primaryAudioClip)) && frame && (
+      {timeline && hasReplayableContent && frame && (
         <footer
           className={`shrink-0 border-t px-3 pt-2.5 safe-pb-dock safe-x sm:px-5 ${
             isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
@@ -674,6 +890,8 @@ export default function ReplayPage() {
                     }`}
                   >
                     {ch.kind === 'run' && <Terminal className="h-2.5 w-2.5" />}
+                    {ch.kind === 'video' && <Film className="h-2.5 w-2.5" />}
+                    {ch.kind === 'screen_share' && <Monitor className="h-2.5 w-2.5" />}
                     {ch.kind === 'comment' && <MessageSquare className="h-2.5 w-2.5" />}
                     <span className="max-w-[150px] truncate">{ch.label}</span>
                   </button>

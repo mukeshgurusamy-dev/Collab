@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { VoiceTargetMode } from '@studytogether/shared';
 import { isPeerTargetingMe, type VoicePeerSnapshot } from '../engine/voice-engine';
+import { playSoundEffect } from '../lib/sound-fx';
 
 interface VoiceControlBarProps {
   myId: string;
@@ -98,7 +99,113 @@ export default function VoiceControlBar({
   onToggleRecordAudio,
 }: VoiceControlBarProps) {
   const [open, setOpen] = useState(false);
+  const [speakerTesting, setSpeakerTesting] = useState(false);
+  const [micTestPhase, setMicTestPhase] = useState<'idle' | 'recording' | 'playing'>('idle');
   const wrapRef = useRef<HTMLDivElement>(null);
+  const micTestCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      micTestCleanupRef.current?.();
+      micTestCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleTestSpeaker = () => {
+    if (speakerTesting) return;
+    setSpeakerTesting(true);
+    playSoundEffect('voice_call_ring');
+    window.setTimeout(() => setSpeakerTesting(false), 1100);
+  };
+
+  const handleTestMicLoopback = async () => {
+    if (micTestPhase !== 'idle') {
+      micTestCleanupRef.current?.();
+      micTestCleanupRef.current = null;
+      setMicTestPhase('idle');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        video: false,
+      });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : '';
+      const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const chunks: Blob[] = [];
+      let playbackEl: HTMLAudioElement | null = null;
+      let playbackUrl: string | null = null;
+      let stopped = false;
+
+      const cleanup = () => {
+        stopped = true;
+        try {
+          if (rec.state !== 'inactive') rec.stop();
+        } catch {
+          // ignore
+        }
+        stream.getTracks().forEach((t) => t.stop());
+        if (playbackEl) {
+          playbackEl.pause();
+          playbackEl.src = '';
+          playbackEl = null;
+        }
+        if (playbackUrl) {
+          URL.revokeObjectURL(playbackUrl);
+          playbackUrl = null;
+        }
+      };
+      micTestCleanupRef.current = cleanup;
+
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (stopped || chunks.length === 0) {
+          setMicTestPhase('idle');
+          return;
+        }
+        const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+        playbackUrl = URL.createObjectURL(blob);
+        playbackEl = new Audio(playbackUrl);
+        playbackEl.volume = 1.0;
+        setMicTestPhase('playing');
+        playbackEl.onended = () => {
+          cleanup();
+          micTestCleanupRef.current = null;
+          setMicTestPhase('idle');
+        };
+        playbackEl.onerror = () => {
+          cleanup();
+          micTestCleanupRef.current = null;
+          setMicTestPhase('idle');
+        };
+        void playbackEl.play().catch(() => {
+          cleanup();
+          micTestCleanupRef.current = null;
+          setMicTestPhase('idle');
+        });
+      };
+
+      setMicTestPhase('recording');
+      rec.start();
+      window.setTimeout(() => {
+        if (!stopped && rec.state === 'recording') {
+          rec.stop();
+        }
+      }, 3000);
+    } catch {
+      setMicTestPhase('idle');
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -506,6 +613,44 @@ export default function VoiceControlBar({
                 <span>{isRecordingAudio ? 'Stop' : 'Start'}</span>
               </button>
             )}
+
+            {/* Quick Local Audio Check (Speaker Chime + 3s Mic Loopback) */}
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={handleTestSpeaker}
+                className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                  speakerTesting
+                    ? 'border-blue-500/60 bg-blue-50 text-[#2563EB] dark:bg-blue-950/40 dark:text-blue-300'
+                    : isDark
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#18181B] hover:bg-[#F1EFEA]'
+                }`}
+              >
+                <Volume2 className={`h-3 w-3 ${speakerTesting ? 'animate-pulse' : ''}`} />
+                {speakerTesting ? 'Playing...' : 'Test Speaker'}
+              </button>
+              <button
+                type="button"
+                onClick={handleTestMicLoopback}
+                className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                  micTestPhase === 'recording'
+                    ? 'border-red-500/60 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                    : micTestPhase === 'playing'
+                    ? 'border-emerald-500/60 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : isDark
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#18181B] hover:bg-[#F1EFEA]'
+                }`}
+              >
+                <Mic className={`h-3 w-3 ${micTestPhase !== 'idle' ? 'animate-pulse' : ''}`} />
+                {micTestPhase === 'recording'
+                  ? 'Rec 3s...'
+                  : micTestPhase === 'playing'
+                  ? 'Hearing You...'
+                  : 'Test Mic (3s)'}
+              </button>
+            </div>
           </div>
 
           {/* 4. In-Voice Roster */}

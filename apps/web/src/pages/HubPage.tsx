@@ -49,26 +49,30 @@ export default function HubPage() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
-    if (authMode === 'register') {
-      const res = await api.api.auth.register.$post({
-        json: { email, displayName, password },
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError((data as any).error ?? 'Registration failed');
-        return;
+    try {
+      if (authMode === 'register') {
+        const res = await api.api.auth.register.$post({
+          json: { email, displayName, password },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setAuthError((data as any).error ?? 'Registration failed');
+          return;
+        }
+        setCreator((data as any).creator);
+      } else {
+        const res = await api.api.auth.login.$post({
+          json: { email, password },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setAuthError((data as any).error ?? 'Login failed');
+          return;
+        }
+        setCreator((data as any).creator);
       }
-      setCreator((data as any).creator);
-    } else {
-      const res = await api.api.auth.login.$post({
-        json: { email, password },
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError((data as any).error ?? 'Login failed');
-        return;
-      }
-      setCreator((data as any).creator);
+    } catch {
+      setAuthError('Network error. Please check your connection and try again.');
     }
   };
 

@@ -62,8 +62,8 @@ export default function VideoSurface({
       el.play()
         .then(() => setNeedsInteraction(false))
         .catch(() => setNeedsInteraction(true));
-    } else if (!syncState.isPlaying && !el.paused) {
-      el.pause();
+    } else if (!syncState.isPlaying) {
+      if (!el.paused) el.pause();
       setNeedsInteraction(false);
     }
   }, [syncState, shouldFollowSync]);

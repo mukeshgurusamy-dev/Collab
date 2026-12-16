@@ -1115,7 +1115,7 @@ export default function AnnotationCanvas({
     <div
       ref={containerRef}
       className="relative h-full w-full select-none"
-      style={{ touchAction: 'none' }}
+      style={{ touchAction: canEdit || activeTool === 'ask_pin' ? 'none' : 'pan-x pan-y pinch-zoom' }}
     >
       <div
         style={
@@ -1410,7 +1410,11 @@ export default function AnnotationCanvas({
           <button
             type="button"
             onClick={() => setTextEditor(null)}
-            className="cursor-pointer rounded px-1.5 py-1 text-[11px] text-[#52525B] hover:bg-[#F1EFEA]"
+            className={`cursor-pointer rounded px-1.5 py-1 text-[11px] ${
+              boardTheme === 'dark'
+                ? 'text-zinc-300 hover:bg-zinc-800 hover:text-white'
+                : 'text-[#52525B] hover:bg-[#F1EFEA]'
+            }`}
           >
             Cancel
           </button>

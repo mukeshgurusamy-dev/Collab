@@ -107,8 +107,15 @@ export default function VoiceControlBar({
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [open]);
 
   const otherPeers = peers.filter((p) => p.participantId !== myId);
@@ -199,6 +206,7 @@ export default function VoiceControlBar({
                 onPttStart();
               }}
               onPointerUp={onPttEnd}
+              onPointerCancel={onPttEnd}
               onPointerLeave={() => {
                 if (!isMuted) onPttEnd();
               }}

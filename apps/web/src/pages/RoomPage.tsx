@@ -139,6 +139,18 @@ export default function RoomPage() {
     []
   );
 
+  // Auto-dismiss transient banner notices (keeps active upload % progress visible until finished)
+  useEffect(() => {
+    const notice = store.bannerNotice;
+    if (!notice || /^Uploading .+ \(\d+%\)\.\.\.$/.test(notice)) return;
+    const t = window.setTimeout(() => {
+      if (useRoomStore.getState().bannerNotice === notice) {
+        useRoomStore.getState().setBannerNotice(null);
+      }
+    }, 4500);
+    return () => window.clearTimeout(t);
+  }, [store.bannerNotice]);
+
   useEffect(() => {
     if (drawerTab === 'qa') {
       setUnreadQaCount(0);
@@ -347,6 +359,7 @@ export default function RoomPage() {
             if (msg.state.voiceRoom) {
               const vPeers: VoicePeerSnapshot[] = msg.state.voiceRoom.peers ?? [];
               const vAllow = Boolean(msg.state.voiceRoom.allowStudentsAll ?? true);
+              prevVoicePeerIdsRef.current = new Set(vPeers.map((p) => p.participantId));
               setVoicePeers(vPeers);
               setVoiceAllowStudentsAll(vAllow);
               voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
@@ -413,7 +426,9 @@ export default function RoomPage() {
                 {
                   kind: 'info',
                   title: `${newCallers[0].displayName} started Voice Call`,
-                  body: 'Click Voice in the top bar to join the live audio room.',
+                  body: 'Live audio room is active.',
+                  actionType: 'join_voice',
+                  actionLabel: 'Click to join Voice →',
                 },
                 'voice_call_ring'
               );
@@ -501,6 +516,9 @@ export default function RoomPage() {
                   kind: 'info',
                   title: `${msg.actorName || 'Member'} added ${newDoc.title}`,
                   body: 'Available now in Class Materials.',
+                  actionDocId: newDoc.id,
+                  actionPage: 1,
+                  actionLabel: `Click to open ${newDoc.title} →`,
                 },
                 'file_added'
               );
@@ -845,6 +863,7 @@ export default function RoomPage() {
                     title: 'New Room Poll',
                     body: msg.polls[0].question,
                     actionTab: 'qa',
+                    actionLabel: 'Click to view & vote in Poll →',
                   },
                   'poll_launch'
                 );
@@ -2644,7 +2663,14 @@ export default function RoomPage() {
             isDarkUi ? 'border-zinc-800 bg-[#18181D]' : 'border-[#E2DFD7] bg-[#F8F7F4]'
           }`}
         >
-          <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+          <div
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
+            className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
+          >
             {store.documents.map((doc, idx) => {
               const isLive = !openPrivateFile && activeDoc.id === doc.id;
               return (
@@ -4195,17 +4221,39 @@ export default function RoomPage() {
         )}
       </div>
 
-      {/* Live Q&A / Reply / Lobby Toast Notifications */}
+      {/* Live Q&A / Reply / Lobby / File Toast Notifications */}
       <NotificationToasts
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
         onSelect={(toast) => {
           setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+          if (toast.actionDocId) {
+            const targetDoc = useRoomStore
+              .getState()
+              .documents.find((d) => d.id === toast.actionDocId);
+            if (targetDoc) {
+              handleClosePrivateFile();
+              handleChangePanelDoc(
+                useRoomStore.getState().panels[0]?.panelId ?? 'p1',
+                targetDoc.id,
+                toast.actionPage ?? 1
+              );
+            }
+          }
+          if (toast.actionType === 'join_voice') {
+            void joinQuietVoice();
+          }
           if (toast.actionTab) {
             setDrawerTab(toast.actionTab);
             if (toast.actionTab === 'qa') {
               setUnreadQaCount(0);
-              if (toast.kind === 'reply_mine') setQaFilter('mine');
+              if (toast.actionFilter) {
+                setQaFilter(toast.actionFilter);
+              } else if (toast.kind === 'reply_mine') {
+                setQaFilter('mine');
+              } else {
+                setQaFilter('unanswered');
+              }
             }
           }
         }}

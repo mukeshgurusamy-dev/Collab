@@ -252,6 +252,26 @@ function PanelGrid({
   const [pdfPageCounts, setPdfPageCounts] = useState<Record<string, number>>({});
   const [localZooms, setLocalZooms] = useState<Record<string, number>>({});
   const [openMenuPanelId, setOpenMenuPanelId] = useState<string | null>(null);
+
+  // Close panel options popover cleanly on Escape or clicking outside
+  useEffect(() => {
+    if (!openMenuPanelId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuPanelId(null);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && !target.closest('[data-panel-options-menu="true"]')) {
+        setOpenMenuPanelId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [openMenuPanelId]);
   const [ocrProgressMap, setOcrProgressMap] = useState<Record<string, number>>({});
   const [ocrResults, setOcrResults] = useState<Record<string, string>>({});
   const [, setImageOcrTick] = useState(0);
@@ -582,6 +602,7 @@ function PanelGrid({
 
                   {openMenuPanelId === panel.panelId && (
                     <div
+                      data-panel-options-menu="true"
                       className={`absolute right-0 top-8 z-30 w-60 space-y-2.5 rounded-xl border p-3 text-xs shadow-xl ${
                         isDark
                           ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'

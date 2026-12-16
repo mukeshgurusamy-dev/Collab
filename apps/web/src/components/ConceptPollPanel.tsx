@@ -78,7 +78,7 @@ export default function ConceptPollPanel({
                 {poll.closed ? 'Closed Poll' : 'Live Poll'}
               </span>
               <span className="text-[10px] text-[#71717A] dark:text-zinc-400">
-                Select one · Tap again to undo
+                {poll.closed ? 'Voting ended' : 'Select one · Tap again to undo'}
               </span>
             </div>
             <p className="mt-1 text-[13px] font-semibold leading-snug text-[#18181B] dark:text-zinc-100">
@@ -229,6 +229,12 @@ export default function ConceptPollPanel({
       {creating && (
         <form
           onSubmit={handleSubmit}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setCreating(false);
+            }
+          }}
           className="space-y-1.5 rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-2.5 text-xs dark:border-zinc-800 dark:bg-[#1B1B20]"
         >
           <div className="flex items-center justify-between">
@@ -243,6 +249,7 @@ export default function ConceptPollPanel({
           </div>
           <input
             required
+            autoFocus
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder="Ask a question..."
@@ -251,6 +258,7 @@ export default function ConceptPollPanel({
           {options.map((opt, idx) => (
             <input
               key={idx}
+              required={idx < 2}
               value={opt}
               onChange={(e) =>
                 setOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
@@ -271,7 +279,8 @@ export default function ConceptPollPanel({
             )}
             <button
               type="submit"
-              className="ml-auto cursor-pointer rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+              disabled={!question.trim() || options.filter((o) => o.trim().length > 0).length < 2}
+              className="ml-auto cursor-pointer rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
             >
               Launch Poll
             </button>

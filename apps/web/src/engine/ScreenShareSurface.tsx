@@ -132,8 +132,9 @@ export default function ScreenShareSurface({
       if (chunksRef.current.length === 0) return;
       const clamped = Math.max(0, Math.min(Math.max(0, dvrDurationSec - 1), targetSec));
 
-      // If user scrubs within 1.5s of live edge, jump straight back to zero-latency LIVE
-      if (dvrDurationSec > 2 && targetSec >= dvrDurationSec - 1.5) {
+      // If user scrubs within 1.5s of live edge while playing, jump straight back to zero-latency LIVE
+      // (Never snap back to live when user explicitly clicked Pause!)
+      if (autoPlay && dvrDurationSec > 2 && targetSec >= dvrDurationSec - 1.5) {
         setIsLive(true);
         setIsPlaying(true);
         liveVideoRef.current?.play().catch(() => {});

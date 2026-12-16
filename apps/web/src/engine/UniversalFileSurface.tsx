@@ -1756,7 +1756,12 @@ export default function UniversalFileSurface({
           className="min-h-[480px] w-full flex-1 border-0 bg-white"
         />
       ) : kind === 'mermaid' && !remoteIsEditing ? (
-        <div ref={scrollRef} className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-white p-6">
+        <div
+          ref={scrollRef}
+          className={`relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto p-6 ${
+            darkMode ? 'bg-[#141417] text-zinc-200' : 'bg-white text-[#18181B]'
+          }`}
+        >
           <div className="relative flex min-h-full min-w-full flex-col items-center justify-center">
           {mermaidError ? (
             <div className="max-w-md rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
@@ -1768,7 +1773,9 @@ export default function UniversalFileSurface({
               dangerouslySetInnerHTML={{ __html: mermaidSvg }}
             />
           ) : (
-            <p className="text-xs text-[#52525B]">Rendering Mermaid diagram…</p>
+            <p className={`text-xs ${darkMode ? 'text-zinc-400' : 'text-[#52525B]'}`}>
+              Rendering Mermaid diagram…
+            </p>
           )}
           {annotationOverlay && showInkOverlay && (
             <div

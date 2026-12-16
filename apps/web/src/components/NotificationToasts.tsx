@@ -9,6 +9,11 @@ export interface RoomToast {
   title: string;
   body: string;
   actionTab?: 'qa' | 'participants';
+  actionFilter?: 'unanswered' | 'supported' | 'mine';
+  actionDocId?: string;
+  actionPage?: number;
+  actionType?: 'join_voice';
+  actionLabel?: string;
   createdAt: number;
 }
 
@@ -59,6 +64,17 @@ export default function NotificationToasts({
             ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
             : 'bg-[#F8F7F4] text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300';
 
+        const isActionable = Boolean(t.actionTab || t.actionDocId || t.actionType);
+        const ctaText =
+          t.actionLabel ??
+          (t.actionDocId
+            ? 'Click to open file →'
+            : t.actionType === 'join_voice'
+            ? 'Click to join Voice →'
+            : t.actionTab
+            ? `Click to open ${t.actionTab === 'qa' ? 'Comments' : 'Participants'} →`
+            : null);
+
         return (
           <div
             key={t.id}
@@ -66,8 +82,11 @@ export default function NotificationToasts({
             className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border p-3 shadow-lg transition ${accent}`}
           >
             <button
+              type="button"
               onClick={() => onSelect(t)}
-              className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+              className={`flex min-w-0 flex-1 items-start gap-2.5 text-left ${
+                isActionable ? 'cursor-pointer' : 'cursor-default'
+              }`}
             >
               <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${iconWrap}`}>
                 {t.kind === 'reply_mine' ? (
@@ -85,17 +104,18 @@ export default function NotificationToasts({
                 <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#52525B] dark:text-zinc-300">
                   {t.body}
                 </p>
-                {t.actionTab && (
+                {ctaText && (
                   <span className="mt-1 inline-block text-[10px] font-semibold text-[#2563EB] dark:text-blue-400">
-                    Click to open {t.actionTab === 'qa' ? 'Comments' : 'Participants'} →
+                    {ctaText}
                   </span>
                 )}
               </div>
             </button>
             <button
+              type="button"
               onClick={() => onDismiss(t.id)}
               title="Dismiss notification"
-              className="rounded p-1 text-[#71717A] hover:bg-[#F1EFEA] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              className="cursor-pointer rounded p-1 text-[#71717A] hover:bg-[#F1EFEA] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <X className="h-3.5 w-3.5" />
             </button>

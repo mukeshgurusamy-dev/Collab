@@ -50,21 +50,26 @@ export default function ExportPage() {
   const [showFilePicker, setShowFilePicker] = useState(false);
 
   useEffect(() => {
-    api.api.rooms[':roomId'].export.$get({ param: { roomId } }).then(async (res: Response) => {
-      if (!res.ok) {
-        setError('You do not have access to this session export.');
-        return;
-      }
-      const data = (await res.json()) as ExportSnapshot;
-      setSnapshot(data);
-      setSelectedDocIds(data.documents.map((d) => d.id));
-      const allRecKeys: string[] = [
-        ...data.recordingChunks.map((c) => c.r2_key),
-        ...data.documents.filter((d) => d.kind === 'video' && d.r2_key).map((d) => d.r2_key!),
-        ...(data.audioClips ?? []).map((a) => a.r2_key),
-      ];
-      setSelectedRecordingKeys(allRecKeys);
-    });
+    api.api.rooms[':roomId'].export
+      .$get({ param: { roomId } })
+      .then(async (res: Response) => {
+        if (!res.ok) {
+          setError('You do not have access to this session export.');
+          return;
+        }
+        const data = (await res.json()) as ExportSnapshot;
+        setSnapshot(data);
+        setSelectedDocIds(data.documents.map((d) => d.id));
+        const allRecKeys: string[] = [
+          ...data.recordingChunks.map((c) => c.r2_key),
+          ...data.documents.filter((d) => d.kind === 'video' && d.r2_key).map((d) => d.r2_key!),
+          ...(data.audioClips ?? []).map((a) => a.r2_key),
+        ];
+        setSelectedRecordingKeys(allRecKeys);
+      })
+      .catch(() => {
+        setError('Could not load session export. Check your connection and try again.');
+      });
     void getPrivateNotesForRoom(roomId).then((notes) =>
       setPrivateNotes(notes.filter((n) => n.text.trim().length > 0))
     );
@@ -225,7 +230,7 @@ export default function ExportPage() {
               Download Study Pack
             </p>
             <h1 className="mt-1 font-display text-2xl font-bold text-[#18181B]">
-              {snapshot?.roomTitle ?? 'Loading session...'}
+              {snapshot?.roomTitle ?? (error ? 'Session unavailable' : 'Loading session...')}
             </h1>
             <p className="mt-1 text-xs text-[#71717A]">
               Opens natively on any phone or laptop — real PDFs, PNGs, and runnable code. Auto-expires

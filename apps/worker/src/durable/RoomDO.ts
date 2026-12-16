@@ -160,7 +160,7 @@ export class RoomDO extends DurableObject<Env> {
     }
     this.voicePeers.clear();
     for (const peer of savedVoicePeers) {
-      if (connectedIds.size === 0 || connectedIds.has(peer.participantId)) {
+      if (connectedIds.has(peer.participantId)) {
         this.voicePeers.set(peer.participantId, peer);
       }
     }

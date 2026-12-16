@@ -353,6 +353,14 @@ export default function RoomPage() {
               prevVoicePeerIdsRef.current = new Set(vPeers.map((p) => p.participantId));
               setVoicePeers(vPeers);
               setVoiceAllowStudentsAll(vAllow);
+              if (
+                !voiceEngineRef.current &&
+                msg.state.me?.id &&
+                vPeers.some((p) => p.participantId === msg.state.me.id)
+              ) {
+                // Purge stale zombie voice entry left behind by a rapid page refresh/reconnect
+                ws.send(JSON.stringify({ type: 'VOICE_LEAVE' }));
+              }
               voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
             }
             if (msg.state.me?.role === 'viewer') {

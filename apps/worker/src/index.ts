@@ -24,6 +24,7 @@ import {
   type CreatorJwtPayload,
   type ParticipantJwtPayload,
 } from './lib/crypto.js';
+import { createLiveKitAccessToken } from './lib/livekit.js';
 
 export { RoomDO };
 
@@ -827,6 +828,41 @@ const routes = app
     }
     await stub.registerVoiceAudioClip({ r2Key, startedAt, durationMs });
     return c.json({ ok: true, r2Key });
+  })
+
+  // --- LiveKit SFU Voice Token (Zero-Card Free Tier, Edge-signed HS256 JWT) ---
+  .post('/api/rooms/:roomId/voice-token', async (c) => {
+    const roomId = c.req.param('roomId');
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    if (!auth.ok) return auth.res;
+
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    const statusRow = await stub.getParticipantStatus(auth.participant.sub);
+    if (!statusRow || statusRow.status !== 'admitted') {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+
+    const lkUrl = c.env.LIVEKIT_URL?.trim();
+    const lkKey = c.env.LIVEKIT_API_KEY?.trim();
+    const lkSecret = c.env.LIVEKIT_API_SECRET?.trim();
+    if (!lkUrl || !lkKey || !lkSecret) {
+      return c.json({ mode: 'p2p' as const });
+    }
+
+    const token = await createLiveKitAccessToken({
+      apiKey: lkKey,
+      apiSecret: lkSecret,
+      roomName: `collab-${roomId}`,
+      identity: auth.participant.sub,
+      name: statusRow.display_name || auth.participant.displayName,
+      metadata: JSON.stringify({ role: statusRow.role }),
+    });
+
+    return c.json({
+      mode: 'livekit' as const,
+      url: lkUrl,
+      token,
+    });
   })
 
   // --- WebSocket Upgrade ---

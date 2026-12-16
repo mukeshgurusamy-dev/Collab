@@ -63,6 +63,7 @@ import PanelGrid from '../components/PanelGrid';
 import RichMathText from '../components/RichMathText';
 import VoiceControlBar from '../components/VoiceControlBar';
 import { SelectiveVoiceEngine, type VoicePeerSnapshot } from '../engine/voice-engine';
+import type { VoiceEngineHandle } from '../engine/livekit-voice-engine';
 import { focusAudio, type FocusNoiseKind } from '../lib/focus-audio';
 import type { RemoteCursorState } from '../engine/CursorOverlay';
 import {
@@ -250,7 +251,7 @@ export default function RoomPage() {
   const [voiceDucking, setVoiceDucking] = useState(true);
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const voiceEngineRef = useRef<SelectiveVoiceEngine | null>(null);
+  const voiceEngineRef = useRef<VoiceEngineHandle | null>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
   const screenCleanupRef = useRef<(() => void) | null>(null);
   const lastSeenSeqRef = useRef<number>(0);
@@ -1566,8 +1567,8 @@ export default function RoomPage() {
         : voiceTargetMode || defaultTarget;
 
     try {
-      const engine = new SelectiveVoiceEngine(store.me.id, store.me.role, {
-        onSignal: (targetParticipantId, signalType, payload) => {
+      const callbacks = {
+        onSignal: (targetParticipantId: string, signalType: 'offer' | 'answer' | 'ice', payload: unknown) => {
           sendWs({
             type: 'VOICE_SIGNAL',
             targetParticipantId,
@@ -1575,13 +1576,45 @@ export default function RoomPage() {
             payload,
           });
         },
-        onSpeakingChange: (speaking) => {
+        onSpeakingChange: (speaking: boolean) => {
           setVoiceSpeaking(speaking);
           sendWs({ type: 'VOICE_STATE_UPDATE', isSpeaking: speaking });
         },
-        onMicLevel: (level) => setVoiceMicLevel(level),
-        onError: (msg) => setVoiceError(msg),
-      });
+        onMicLevel: (level: number) => setVoiceMicLevel(level),
+        onError: (msg: string) => setVoiceError(msg),
+      };
+
+      // Fetch LiveKit SFU token from Cloudflare Worker (uses LiveKit SFU when configured, P2P fallback otherwise)
+      let engine: VoiceEngineHandle | null = null;
+      let usingLiveKit = false;
+      try {
+        const tokenRes = await fetch(`/api/rooms/${roomId}/voice-token`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+        if (tokenRes.ok) {
+          const tokenData = (await tokenRes.json()) as
+            | { mode: 'livekit'; url: string; token: string }
+            | { mode: 'p2p' };
+          if (tokenData.mode === 'livekit' && tokenData.url && tokenData.token) {
+            const { LiveKitVoiceEngine } = await import('../engine/livekit-voice-engine');
+            engine = new LiveKitVoiceEngine(
+              tokenData.url,
+              tokenData.token,
+              store.me.id,
+              store.me.role,
+              callbacks
+            );
+            usingLiveKit = true;
+          }
+        }
+      } catch {
+        // Fallback to direct P2P WebRTC if token endpoint unreachable
+      }
+
+      if (!engine) {
+        engine = new SelectiveVoiceEngine(store.me.id, store.me.role, callbacks);
+      }
       await engine.start();
       engine.setAudioPreferences({
         spatialEnabled: voiceSpatial,
@@ -1606,8 +1639,8 @@ export default function RoomPage() {
       }
       store.setBannerNotice(
         store.me.role === 'creator'
-          ? 'Joined Studio Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).'
-          : 'Joined Studio Voice (Hold SPACE to talk or switch to Open Mic).'
+          ? `Joined ${usingLiveKit ? 'LiveKit SFU' : 'Studio'} Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).`
+          : `Joined ${usingLiveKit ? 'LiveKit SFU' : 'Studio'} Voice (Hold SPACE to talk or switch to Open Mic).`
       );
     } catch (err) {
       const msg =

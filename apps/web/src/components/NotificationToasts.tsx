@@ -1,4 +1,7 @@
 import { CheckCircle2, HelpCircle, MessageSquare, Users, X } from 'lucide-react';
+import { playSoundEffect, type SoundEffectKind } from '../lib/sound-fx';
+
+export { playSoundEffect, type SoundEffectKind };
 
 export interface RoomToast {
   id: string;
@@ -9,100 +12,13 @@ export interface RoomToast {
   createdAt: number;
 }
 
-let sharedAudioCtx: AudioContext | null = null;
-let audioUnlockWired = false;
-
-function ensureAudioContext(): AudioContext | null {
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return null;
-  if (!sharedAudioCtx) {
-    sharedAudioCtx = new AudioCtx();
-  }
-  return sharedAudioCtx;
-}
-
-// Unlock Web Audio on the user's very first tap/click/keypress so incoming WebSocket
-// notifications always play cleanly instead of being silently blocked by browser autoplay policy.
-if (typeof window !== 'undefined' && !audioUnlockWired) {
-  audioUnlockWired = true;
-  const unlock = () => {
-    try {
-      const ctx = ensureAudioContext();
-      if (ctx && ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
-    } catch {
-      // ignore
-    }
-  };
-  window.addEventListener('pointerdown', unlock, { passive: true });
-  window.addEventListener('keydown', unlock, { passive: true });
-}
-
-function scheduleBellNote(
-  ctx: AudioContext,
-  freq: number,
-  startAt: number,
-  duration: number,
-  peakGain: number
-) {
-  // Fundamental sine + gentle 2x harmonic triangle = warm Apple/Slack-style glass bell
-  const oscMain = ctx.createOscillator();
-  const oscHarm = ctx.createOscillator();
-  const gain = ctx.createGain();
-
-  oscMain.type = 'sine';
-  oscMain.frequency.setValueAtTime(freq, startAt);
-
-  oscHarm.type = 'triangle';
-  oscHarm.frequency.setValueAtTime(freq * 2, startAt);
-
-  const harmGain = ctx.createGain();
-  harmGain.gain.setValueAtTime(0.18, startAt);
-
-  gain.gain.setValueAtTime(0.0001, startAt);
-  gain.gain.exponentialRampToValueAtTime(peakGain, startAt + 0.014);
-  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
-
-  oscMain.connect(gain);
-  oscHarm.connect(harmGain);
-  harmGain.connect(gain);
-  gain.connect(ctx.destination);
-
-  oscMain.start(startAt);
-  oscHarm.start(startAt);
-  oscMain.stop(startAt + duration + 0.02);
-  oscHarm.stop(startAt + duration + 0.02);
-}
-
-export function playNotificationChime(priority: 'normal' | 'high' = 'normal') {
-  try {
-    const ctx = ensureAudioContext();
-    if (!ctx) return;
-
-    const trigger = () => {
-      const now = ctx.currentTime + 0.01;
-      if (priority === 'high') {
-        // High priority (@mention, reply to you, student waiting): crisp rising E5 -> G#5 -> B5 glass chime
-        scheduleBellNote(ctx, 659.25, now, 0.22, 0.24);
-        scheduleBellNote(ctx, 830.61, now + 0.075, 0.24, 0.24);
-        scheduleBellNote(ctx, 987.77, now + 0.15, 0.34, 0.26);
-      } else {
-        // Normal (new comment, file added, poll): clean warm C5 -> G5 two-tone bell
-        scheduleBellNote(ctx, 523.25, now, 0.22, 0.22);
-        scheduleBellNote(ctx, 783.99, now + 0.08, 0.3, 0.22);
-      }
-    };
-
-    if (ctx.state === 'suspended') {
-      void ctx.resume().then(trigger).catch(() => {});
-    } else {
-      trigger();
-    }
-  } catch {
-    // Ignore autoplay-blocked audio
+export function playNotificationChime(priority: 'normal' | 'high' | SoundEffectKind = 'normal') {
+  if (priority === 'normal') {
+    playSoundEffect('comment_new');
+  } else if (priority === 'high') {
+    playSoundEffect('mention_direct');
+  } else {
+    playSoundEffect(priority);
   }
 }
 

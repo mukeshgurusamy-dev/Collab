@@ -56,7 +56,11 @@ import ConceptPollPanel, { type ConceptPollItem } from '../components/ConceptPol
 import CreatorInviteCard from '../components/CreatorInviteCard';
 import type { VoiceTargetMode } from '@studytogether/shared';
 import FocusPomodoroBar, { formatTimerClock, type SyncedTimerState } from '../components/FocusPomodoroBar';
-import NotificationToasts, { playNotificationChime, type RoomToast } from '../components/NotificationToasts';
+import NotificationToasts, {
+  playNotificationChime,
+  type RoomToast,
+  type SoundEffectKind,
+} from '../components/NotificationToasts';
 import PanelGrid from '../components/PanelGrid';
 import RichMathText from '../components/RichMathText';
 import VoiceControlBar from '../components/VoiceControlBar';
@@ -115,16 +119,18 @@ export default function RoomPage() {
   const notifMutedRef = useRef(notifMuted);
   notifMutedRef.current = notifMuted;
   const myQuestionTempIdsRef = useRef<Set<string>>(new Set());
+  const prevVoicePeerIdsRef = useRef<Set<string>>(new Set());
+  const prevSlowDownCountRef = useRef(0);
 
   const pushToast = useCallback(
     (
       toast: Omit<RoomToast, 'id' | 'createdAt'>,
-      chimePriority: 'normal' | 'high' = 'normal'
+      chime: 'normal' | 'high' | SoundEffectKind = 'normal'
     ) => {
       const id = crypto.randomUUID();
       setToasts((prev) => [{ ...toast, id, createdAt: Date.now() }, ...prev].slice(0, 3));
       if (!notifMutedRef.current) {
-        playNotificationChime(chimePriority);
+        playNotificationChime(chime);
       }
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -354,7 +360,7 @@ export default function RoomPage() {
                 body: 'Waiting in the lobby for admission.',
                 actionTab: 'participants',
               },
-              'normal'
+              'waiting_knock'
             );
             break;
           case 'PARTICIPANTS_UPDATED':
@@ -374,10 +380,18 @@ export default function RoomPage() {
             break;
           case 'PERMISSION_CHANGED':
             s.updatePermission(msg.participantId, msg.canEdit);
+            if (msg.participantId === s.me?.id && !notifMutedRef.current) {
+              playNotificationChime('turn_change');
+            }
             break;
           case 'VOICE_ROOM_STATE': {
             const vPeers: VoicePeerSnapshot[] = msg.voiceRoom?.peers ?? [];
             const vAllow = Boolean(msg.voiceRoom?.allowStudentsAll ?? true);
+            const prevIds = prevVoicePeerIdsRef.current;
+            const newCallers = vPeers.filter(
+              (p) => p.participantId !== s.me?.id && !prevIds.has(p.participantId)
+            );
+            prevVoicePeerIdsRef.current = new Set(vPeers.map((p) => p.participantId));
             setVoicePeers(vPeers);
             setVoiceAllowStudentsAll(vAllow);
             voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
@@ -385,6 +399,16 @@ export default function RoomPage() {
             if (myVoice) {
               setVoiceTargetMode(myVoice.targetMode);
               setVoiceTargetIds(myVoice.targetIds);
+            } else if (newCallers.length > 0 && prevIds.size === 0) {
+              // Someone just started a Voice Call while you're not in it yet -> play cinematic call ringtone!
+              pushToast(
+                {
+                  kind: 'info',
+                  title: `${newCallers[0].displayName} started Voice Call`,
+                  body: 'Click Voice in the top bar to join the live audio room.',
+                },
+                'voice_call_ring'
+              );
             }
             break;
           }
@@ -470,7 +494,7 @@ export default function RoomPage() {
                   title: `${msg.actorName || 'Member'} added ${newDoc.title}`,
                   body: 'Available now in Class Materials.',
                 },
-                'normal'
+                'file_added'
               );
             }
             break;
@@ -485,7 +509,7 @@ export default function RoomPage() {
                   title: `${msg.actorName || 'Member'} dropped ${msg.docTitle || 'a file'}`,
                   body: 'Removed from Class Materials.',
                 },
-                'normal'
+                'file_removed'
               );
             }
             break;
@@ -496,7 +520,15 @@ export default function RoomPage() {
             break;
           }
           case 'DOC_COLLAB_UPDATED': {
+            const prevCollab = s.docCollab[msg.docId];
             s.setDocCollab(msg.docId, msg.collab);
+            if (
+              msg.collab?.holderId &&
+              msg.collab.holderId !== prevCollab?.holderId &&
+              !notifMutedRef.current
+            ) {
+              playNotificationChime('turn_change');
+            }
             break;
           }
           case 'LINE_FOCUS_BROADCAST': {
@@ -719,10 +751,17 @@ export default function RoomPage() {
             });
             break;
           case 'SLOW_DOWN_COUNT':
+            if (msg.count > prevSlowDownCountRef.current && !notifMutedRef.current) {
+              playNotificationChime('need_more_time');
+            }
+            prevSlowDownCountRef.current = msg.count;
             setSlowDownCount(msg.count);
             break;
           case 'EDIT_REQUESTED':
             setEditRequest({ participantId: msg.participantId, displayName: msg.displayName });
+            if (!notifMutedRef.current) {
+              playNotificationChime('waiting_knock');
+            }
             break;
           case 'SPEAKING_QUEUE_UPDATED':
             setSpeakingQueue(msg.queue);
@@ -753,11 +792,11 @@ export default function RoomPage() {
                 pushToast(
                   {
                     kind: 'question',
-                    title: 'New Concept Check Poll',
+                    title: 'New Room Poll',
                     body: msg.polls[0].question,
                     actionTab: 'qa',
                   },
-                  'normal'
+                  'poll_launch'
                 );
               }
             }
@@ -861,7 +900,7 @@ export default function RoomPage() {
       setDisplayRemainingSec(rem);
       if (rem === 0 && !timerDoneChimeRef.current) {
         timerDoneChimeRef.current = true;
-        if (!notifMutedRef.current) playNotificationChime('high');
+        if (!notifMutedRef.current) playNotificationChime('timer_complete');
       }
     }, 500);
     return () => window.clearInterval(id);

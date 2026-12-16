@@ -580,6 +580,41 @@ export class RoomDO extends DurableObject<Env> {
       return { ok: false as const, error: 'Editing permission required' };
     }
 
+    // Enforce room total cap (50 files) & per-category cap cleanly server-side
+    const totalActive = this.sql
+      .exec<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM documents WHERE is_active = 1 AND kind != 'whiteboard'"
+      )
+      .one().cnt;
+    const isReplacingExistingSlot =
+      this.sql
+        .exec<{ cnt: number }>(
+          'SELECT COUNT(*) AS cnt FROM documents WHERE is_active = 1 AND kind = ? AND slot_index = ?',
+          params.kind,
+          params.slotIndex
+        )
+        .one().cnt > 0;
+    if (!isReplacingExistingSlot && totalActive >= ROOM_LIMITS.MAX_TOTAL_FILES) {
+      return {
+        ok: false as const,
+        error: `Room limit reached (${ROOM_LIMITS.MAX_TOTAL_FILES} files max). Delete a file first.`,
+      };
+    }
+    const maxKindSlots =
+      params.kind === 'pdf'
+        ? ROOM_LIMITS.MAX_PDF_SLOTS
+        : params.kind === 'image'
+        ? ROOM_LIMITS.MAX_IMAGE_SLOTS
+        : params.kind === 'video'
+        ? ROOM_LIMITS.MAX_VIDEO_SLOTS
+        : ROOM_LIMITS.MAX_OTHER_SLOTS;
+    if (params.slotIndex < 1 || params.slotIndex > maxKindSlots) {
+      return {
+        ok: false as const,
+        error: `Maximum ${maxKindSlots} ${params.kind.toUpperCase()} files allowed per room.`,
+      };
+    }
+
     const prev = this.sql
       .exec<{ version: number }>(
         'SELECT MAX(version) as version FROM documents WHERE kind = ? AND slot_index = ?',
@@ -2529,6 +2564,127 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     return { size: bytes.byteLength };
+  }
+
+  async putMediaPart(
+    r2Key: string,
+    partOffsetBytes: number,
+    data: ArrayBuffer
+  ): Promise<{ written: number }> {
+    this.ensureMediaTables();
+    const bytes = new Uint8Array(data);
+    const CHUNK_SIZE = 512 * 1024;
+    if (partOffsetBytes === 0) {
+      this.sql.exec('DELETE FROM media_chunks WHERE r2_key = ?', r2Key);
+    }
+    const baseChunkIdx = Math.floor(partOffsetBytes / CHUNK_SIZE);
+    const subChunks = Math.max(1, Math.ceil(bytes.byteLength / CHUNK_SIZE));
+    for (let i = 0; i < subChunks; i++) {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(bytes.byteLength, start + CHUNK_SIZE);
+      const slice = bytes.slice(start, end);
+      this.sql.exec(
+        'INSERT OR REPLACE INTO media_chunks (r2_key, chunk_index, data) VALUES (?, ?, ?)',
+        r2Key,
+        baseChunkIdx + i,
+        slice
+      );
+    }
+    return { written: bytes.byteLength };
+  }
+
+  async finalizeMedia(
+    r2Key: string,
+    contentType: string,
+    totalSize: number
+  ): Promise<{ size: number }> {
+    this.ensureMediaTables();
+    const CHUNK_SIZE = 512 * 1024;
+    const chunkCount = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
+    this.sql.exec(
+      `INSERT OR REPLACE INTO media_meta (r2_key, content_type, size, chunk_count, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      r2Key,
+      contentType || 'application/octet-stream',
+      totalSize,
+      chunkCount,
+      Date.now()
+    );
+    return { size: totalSize };
+  }
+
+  async getMediaMeta(
+    r2Key: string
+  ): Promise<{ contentType: string; size: number; chunkCount: number } | null> {
+    this.ensureMediaTables();
+    const meta = this.sql
+      .exec(
+        'SELECT content_type, size, chunk_count FROM media_meta WHERE r2_key = ?',
+        r2Key
+      )
+      .toArray()[0] as { content_type: string; size: number; chunk_count: number } | undefined;
+    if (!meta) return null;
+    return {
+      contentType: meta.content_type,
+      size: meta.size,
+      chunkCount: meta.chunk_count,
+    };
+  }
+
+  async getMediaChunkSlice(r2Key: string, chunkIndex: number): Promise<ArrayBuffer | null> {
+    this.ensureMediaTables();
+    const row = this.sql
+      .exec(
+        'SELECT data FROM media_chunks WHERE r2_key = ? AND chunk_index = ?',
+        r2Key,
+        chunkIndex
+      )
+      .toArray()[0] as { data: ArrayBuffer | Uint8Array } | undefined;
+    if (!row) return null;
+    if (row.data instanceof Uint8Array) {
+      return row.data.slice().buffer;
+    }
+    return row.data;
+  }
+
+  async getMediaRange(
+    r2Key: string,
+    startByte: number,
+    endByteInclusive: number
+  ): Promise<ArrayBuffer | null> {
+    this.ensureMediaTables();
+    const CHUNK_SIZE = 512 * 1024;
+    const firstChunk = Math.floor(startByte / CHUNK_SIZE);
+    const lastChunk = Math.floor(endByteInclusive / CHUNK_SIZE);
+    const length = endByteInclusive - startByte + 1;
+    if (length <= 0) return new ArrayBuffer(0);
+
+    const rows = this.sql
+      .exec(
+        'SELECT chunk_index, data FROM media_chunks WHERE r2_key = ? AND chunk_index >= ? AND chunk_index <= ? ORDER BY chunk_index ASC',
+        r2Key,
+        firstChunk,
+        lastChunk
+      )
+      .toArray() as Array<{ chunk_index: number; data: ArrayBuffer | Uint8Array }>;
+
+    if (rows.length === 0) return null;
+    const out = new Uint8Array(length);
+    for (const row of rows) {
+      const chunkBytes =
+        row.data instanceof Uint8Array ? row.data : new Uint8Array(row.data);
+      const chunkStart = row.chunk_index * CHUNK_SIZE;
+      const chunkEnd = chunkStart + chunkBytes.byteLength - 1;
+      const copyStart = Math.max(startByte, chunkStart);
+      const copyEnd = Math.min(endByteInclusive, chunkEnd);
+      if (copyEnd >= copyStart) {
+        const srcOffset = copyStart - chunkStart;
+        const dstOffset = copyStart - startByte;
+        const copyLen = copyEnd - copyStart + 1;
+        out.set(chunkBytes.subarray(srcOffset, srcOffset + copyLen), dstOffset);
+      }
+    }
+    return out.buffer;
   }
 
   async getMedia(

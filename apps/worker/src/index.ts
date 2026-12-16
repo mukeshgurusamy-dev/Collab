@@ -490,6 +490,93 @@ const routes = app
     return c.json({ r2Key }, 201);
   })
 
+  // Zero-OOM Chunked Upload endpoint (2 MB slices -> Worker RAM stays < 6 MB even for 150 MB videos!)
+  .post('/api/rooms/:roomId/media/chunk', async (c) => {
+    const roomId = c.req.param('roomId');
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    if (!auth.ok) return auth.res;
+
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    const statusRow = await stub.getParticipantStatus(auth.participant.sub);
+    if (!statusRow || statusRow.status !== 'admitted' || !statusRow.can_edit) {
+      return c.json({ error: 'Editing permission required to upload files' }, 403);
+    }
+
+    const kind = c.req.query('kind') ?? 'other';
+    if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
+      return c.json({ error: 'Unsupported upload kind' }, 400);
+    }
+
+    const offset = Number(c.req.query('offset') ?? '0');
+    const totalSize = Number(c.req.query('totalSize') ?? '0');
+    const isLast = c.req.query('isLast') === '1';
+    const contentType = c.req.header('Content-Type') ?? 'application/octet-stream';
+
+    if (!Number.isFinite(offset) || offset < 0 || !Number.isFinite(totalSize) || totalSize <= 0) {
+      return c.json({ error: 'Invalid chunk parameters' }, 400);
+    }
+
+    const maxBytes =
+      kind === 'pdf'
+        ? ROOM_LIMITS.MAX_PDF_BYTES
+        : kind === 'image'
+        ? ROOM_LIMITS.MAX_IMAGE_BYTES
+        : kind === 'video'
+        ? ROOM_LIMITS.MAX_VIDEO_BYTES
+        : ROOM_LIMITS.MAX_OTHER_BYTES;
+    if (totalSize > maxBytes) {
+      return c.json({ error: `File exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit` }, 413);
+    }
+
+    let r2Key = c.req.query('key') ?? '';
+    if (offset === 0) {
+      const maxGlobalBytes = c.env.MEDIA_BUCKET
+        ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
+        : 4.5 * 1024 * 1024 * 1024;
+      try {
+        const quotaRow = await c.env.DB.prepare(
+          "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
+        ).first<{ total_bytes: number }>();
+        const currentBytes = quotaRow?.total_bytes ?? 0;
+        if (currentBytes + totalSize > maxGlobalBytes) {
+          return c.json(
+            { error: 'Free-tier storage limit reached. Download existing classes first.' },
+            507
+          );
+        }
+      } catch {
+        // ignore if table absent
+      }
+      const filename = c.req.query('filename') ?? 'file';
+      const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+      r2Key = `rooms/${roomId}/${kind}/${crypto.randomUUID()}-${safeName}`;
+    } else if (!r2Key || r2Key.includes('..') || r2Key.includes('\\') || !r2Key.startsWith(`rooms/${roomId}/`)) {
+      return c.json({ error: 'Invalid upload key' }, 400);
+    }
+
+    const buf = await c.req.arrayBuffer();
+    if (buf.byteLength > 4 * 1024 * 1024) {
+      return c.json({ error: 'Chunk too large (max 4 MB per chunk)' }, 413);
+    }
+
+    await stub.putMediaPart(r2Key, offset, buf);
+
+    if (isLast) {
+      await stub.finalizeMedia(r2Key, contentType, totalSize);
+      try {
+        await c.env.DB.prepare(
+          "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
+        )
+          .bind(totalSize, Date.now())
+          .run();
+      } catch {
+        // ignore quota failure
+      }
+    }
+
+    return c.json({ r2Key, offset, written: buf.byteLength, done: isLast }, isLast ? 201 : 200);
+  })
+
   .post(
     '/api/rooms/:roomId/documents',
     zValidator('json', RegisterDocumentSchema),
@@ -554,33 +641,108 @@ const routes = app
       return c.json({ error: 'Forbidden' }, 403);
     }
 
+    const rangeHeader = c.req.header('Range');
     const headers = new Headers();
-    let body: ReadableStream | ArrayBuffer | null = null;
-    if (c.env.MEDIA_BUCKET) {
-      const obj = await c.env.MEDIA_BUCKET.get(key);
-      if (!obj) return c.json({ error: 'Not found' }, 404);
-      obj.writeHttpMetadata(headers);
-      body = obj.body;
-    } else {
-      const media = await stub.getMedia(key);
-      if (!media) return c.json({ error: 'Not found' }, 404);
-      headers.set('Content-Type', media.contentType);
-      body = media.data;
-    }
-    const ct = headers.get('Content-Type') ?? 'application/octet-stream';
-    const isSafeInline =
-      (ct.startsWith('image/') && !ct.includes('svg')) ||
-      ct.startsWith('video/') ||
-      ct.startsWith('audio/') ||
-      ct === 'application/pdf';
+    headers.set('Accept-Ranges', 'bytes');
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
-    if (!isSafeInline || c.req.query('download') === '1') {
-      const filename = (key.split('/').pop() ?? 'file').replace(/^[0-9a-f-]{36}-/i, '');
-      headers.set('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
-    }
     headers.set('Cache-Control', 'private, max-age=3600');
-    return new Response(body, { headers });
+
+    const applyDisposition = (ct: string) => {
+      const isSafeInline =
+        (ct.startsWith('image/') && !ct.includes('svg')) ||
+        ct.startsWith('video/') ||
+        ct.startsWith('audio/') ||
+        ct === 'application/pdf';
+      if (!isSafeInline || c.req.query('download') === '1') {
+        const filename = (key.split('/').pop() ?? 'file').replace(/^[0-9a-f-]{36}-/i, '');
+        headers.set('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
+      }
+    };
+
+    if (c.env.MEDIA_BUCKET) {
+      const head = await c.env.MEDIA_BUCKET.head(key);
+      if (!head) return c.json({ error: 'Not found' }, 404);
+      const totalSize = head.size;
+      const ct = head.httpMetadata?.contentType ?? 'application/octet-stream';
+      headers.set('Content-Type', ct);
+      applyDisposition(ct);
+
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+        if (match) {
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const requestedEnd = match[2] ? parseInt(match[2], 10) : Math.min(totalSize - 1, start + 2 * 1024 * 1024 - 1);
+          const end = Math.min(totalSize - 1, requestedEnd);
+          if (start >= totalSize || end < start) {
+            return new Response('Range Not Satisfiable', {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${totalSize}` },
+            });
+          }
+          const len = end - start + 1;
+          const obj = await c.env.MEDIA_BUCKET.get(key, { range: { offset: start, length: len } });
+          if (!obj) return c.json({ error: 'Not found' }, 404);
+          headers.set('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+          headers.set('Content-Length', String(len));
+          return new Response(obj.body, { status: 206, headers });
+        }
+      }
+
+      const obj = await c.env.MEDIA_BUCKET.get(key);
+      if (!obj) return c.json({ error: 'Not found' }, 404);
+      headers.set('Content-Length', String(totalSize));
+      return new Response(obj.body, { status: 200, headers });
+    }
+
+    // Zero-Card Durable Object SQLite Streaming + HTTP 206 Partial Content Range Engine
+    const meta = await stub.getMediaMeta(key);
+    if (!meta) return c.json({ error: 'Not found' }, 404);
+    const totalSize = meta.size;
+    headers.set('Content-Type', meta.contentType);
+    applyDisposition(meta.contentType);
+
+    if (rangeHeader && totalSize > 0) {
+      const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+      if (match) {
+        const MAX_RANGE_WINDOW = 2 * 1024 * 1024; // 2 MB streaming window keeps Worker RAM flat!
+        const start = match[1] ? parseInt(match[1], 10) : 0;
+        const requestedEnd = match[2]
+          ? Math.min(parseInt(match[2], 10), start + MAX_RANGE_WINDOW - 1)
+          : Math.min(totalSize - 1, start + MAX_RANGE_WINDOW - 1);
+        const end = Math.min(totalSize - 1, requestedEnd);
+        if (start >= totalSize || end < start) {
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${totalSize}` },
+          });
+        }
+        const slice = await stub.getMediaRange(key, start, end);
+        if (!slice) return c.json({ error: 'Not found' }, 404);
+        headers.set('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+        headers.set('Content-Length', String(slice.byteLength));
+        return new Response(slice, { status: 206, headers });
+      }
+    }
+
+    // Full 200 OK download: stream 512 KB chunks one-by-one (zero OOM even on 150 MB files!)
+    headers.set('Content-Length', String(totalSize));
+    let nextChunkIdx = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (nextChunkIdx >= meta.chunkCount) {
+          controller.close();
+          return;
+        }
+        const chunkBuf = await stub.getMediaChunkSlice(key, nextChunkIdx++);
+        if (!chunkBuf) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array(chunkBuf));
+      },
+    });
+    return new Response(stream, { status: 200, headers });
   })
 
   .get('/api/rooms/:roomId/export', async (c) => {

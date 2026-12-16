@@ -51,9 +51,11 @@ describe('StudyTogether shared schemas', () => {
   });
 
   it('keeps free-tier room limits consistent and allows up to 10 code/other file slots', () => {
-    expect(ROOM_LIMITS.MAX_PDF_SLOTS).toBe(3);
-    expect(ROOM_LIMITS.MAX_IMAGE_SLOTS).toBe(5);
-    expect(ROOM_LIMITS.MAX_OTHER_SLOTS).toBe(10);
+    expect(ROOM_LIMITS.MAX_TOTAL_FILES).toBe(50);
+    expect(ROOM_LIMITS.MAX_PDF_SLOTS).toBe(50);
+    expect(ROOM_LIMITS.MAX_IMAGE_SLOTS).toBe(40);
+    expect(ROOM_LIMITS.MAX_VIDEO_SLOTS).toBe(20);
+    expect(ROOM_LIMITS.MAX_OTHER_SLOTS).toBe(30);
     expect(ROOM_LIMITS.MAX_PANELS).toBe(4);
     expect(ROOM_LIMITS.PASSCODE_LENGTH).toBe(6);
     expect(

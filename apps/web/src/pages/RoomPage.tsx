@@ -1139,6 +1139,14 @@ export default function RoomPage() {
       return;
     }
 
+    const totalUploadedFiles = store.documents.filter((d) => d.kind !== 'whiteboard').length;
+    if (totalUploadedFiles >= ROOM_LIMITS.MAX_TOTAL_FILES) {
+      store.setBannerNotice(
+        `Room file limit reached (${ROOM_LIMITS.MAX_TOTAL_FILES} files max). Delete an existing file first.`
+      );
+      return;
+    }
+
     const maxSlots =
       kind === 'pdf'
         ? ROOM_LIMITS.MAX_PDF_SLOTS
@@ -1165,21 +1173,60 @@ export default function RoomPage() {
       return;
     }
 
-    const uploadRes = await fetch(
-      `/api/rooms/${roomId}/media?kind=${kind}&filename=${encodeURIComponent(file.name)}`,
-      {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
+    const CHUNK_SIZE = ROOM_LIMITS.UPLOAD_CHUNK_BYTES; // 2 MB slices keep Cloudflare Worker RAM flat!
+    let r2Key = '';
+
+    if (file.size <= CHUNK_SIZE) {
+      const uploadRes = await fetch(
+        `/api/rooms/${roomId}/media?kind=${kind}&filename=${encodeURIComponent(file.name)}`,
+        {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        }
+      );
+      if (!uploadRes.ok) {
+        const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
+        store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
+        return;
       }
-    );
-    if (!uploadRes.ok) {
-      const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
-      store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
-      return;
+      const data = (await uploadRes.json()) as { r2Key: string };
+      r2Key = data.r2Key;
+    } else {
+      const totalSize = file.size;
+      let offset = 0;
+      while (offset < totalSize) {
+        const end = Math.min(totalSize, offset + CHUNK_SIZE);
+        const isLast = end >= totalSize;
+        const pct = Math.min(99, Math.round((offset / totalSize) * 100));
+        store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
+
+        const qs = new URLSearchParams({
+          kind,
+          filename: file.name,
+          offset: String(offset),
+          totalSize: String(totalSize),
+          isLast: isLast ? '1' : '0',
+          ...(r2Key ? { key: r2Key } : {}),
+        });
+        const chunkRes = await fetch(`/api/rooms/${roomId}/media/chunk?${qs.toString()}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file.slice(offset, end),
+        });
+        if (!chunkRes.ok) {
+          const errData = (await chunkRes.json().catch(() => ({}))) as { error?: string };
+          store.setBannerNotice(errData.error ?? 'Chunked upload failed. Please retry.');
+          return;
+        }
+        const chunkData = (await chunkRes.json()) as { r2Key: string };
+        r2Key = chunkData.r2Key;
+        offset = end;
+      }
+      store.setBannerNotice(`Uploaded ${file.name} (100%)`);
     }
-    const { r2Key } = await uploadRes.json();
 
     const regRes = await fetch(`/api/rooms/${roomId}/documents`, {
       method: 'POST',

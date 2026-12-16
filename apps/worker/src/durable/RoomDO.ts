@@ -1868,6 +1868,7 @@ export class RoomDO extends DurableObject<Env> {
             docId: msg.docId,
             isPlaying: msg.isPlaying,
             currentTime: msg.currentTime,
+            playbackRate: msg.playbackRate ?? 1,
           },
           sender.id
         );

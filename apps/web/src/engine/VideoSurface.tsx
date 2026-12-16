@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { HelpCircle, Volume2 } from 'lucide-react';
 
+export interface VideoSyncState {
+  isPlaying: boolean;
+  currentTime: number;
+  playbackRate?: number;
+  updatedAt?: number;
+}
+
 interface VideoSurfaceProps {
   url: string;
   isCreator: boolean;
   followPresenter?: boolean;
-  syncState?: { isPlaying: boolean; currentTime: number };
-  onSyncChange: (isPlaying: boolean, currentTime: number) => void;
+  syncState?: VideoSyncState;
+  onSyncChange: (isPlaying: boolean, currentTime: number, playbackRate: number) => void;
   onAskAtTimestamp: (seconds: number) => void;
 }
 
@@ -22,16 +29,35 @@ export default function VideoSurface({
   const [needsInteraction, setNeedsInteraction] = useState(false);
 
   // In Free View (unfollow mode), editors & students have full independent video controls.
-  // In Follow Live mode, non-creators sync to the presenter's playback.
+  // In Follow Live mode, non-creators sync playback state, timestamp & playback speed (0.25x - 4x).
   const canControlLocally = isCreator || !followPresenter;
   const shouldFollowSync = !isCreator && followPresenter;
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !shouldFollowSync || !syncState) return;
-    if (Math.abs(el.currentTime - syncState.currentTime) > 0.75) {
-      el.currentTime = syncState.currentTime;
+
+    const targetRate =
+      typeof syncState.playbackRate === 'number' && syncState.playbackRate >= 0.25 && syncState.playbackRate <= 4
+        ? syncState.playbackRate
+        : 1;
+
+    if (Math.abs(el.playbackRate - targetRate) > 0.01) {
+      el.playbackRate = targetRate;
     }
+
+    // Account for elapsed time since last sync event when playing at 1.5x / 2x etc.
+    const elapsedSec =
+      syncState.isPlaying && syncState.updatedAt
+        ? Math.max(0, (Date.now() - syncState.updatedAt) / 1000)
+        : 0;
+    const expectedTime = syncState.currentTime + elapsedSec * targetRate;
+
+    if (Math.abs(el.currentTime - expectedTime) > 0.75) {
+      const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : expectedTime;
+      el.currentTime = Math.min(expectedTime, maxDur);
+    }
+
     if (syncState.isPlaying && el.paused) {
       el.play()
         .then(() => setNeedsInteraction(false))
@@ -47,6 +73,8 @@ export default function VideoSurface({
     if (canControlLocally) setNeedsInteraction(false);
   }, [canControlLocally]);
 
+  const syncedSpeed = syncState?.playbackRate ?? 1;
+
   return (
     <div className="relative flex h-full flex-col justify-between bg-[#18181B] p-3 text-white">
       <div className="relative flex min-h-0 flex-1 items-center justify-center">
@@ -55,10 +83,29 @@ export default function VideoSurface({
           src={url}
           controls={canControlLocally}
           playsInline
-          onPlay={(e) => isCreator && onSyncChange(true, e.currentTarget.currentTime)}
-          onPause={(e) => isCreator && onSyncChange(false, e.currentTarget.currentTime)}
+          onPlay={(e) =>
+            isCreator &&
+            onSyncChange(true, e.currentTarget.currentTime, e.currentTarget.playbackRate || 1)
+          }
+          onPause={(e) =>
+            isCreator &&
+            onSyncChange(false, e.currentTarget.currentTime, e.currentTarget.playbackRate || 1)
+          }
           onSeeked={(e) =>
-            isCreator && onSyncChange(!e.currentTarget.paused, e.currentTarget.currentTime)
+            isCreator &&
+            onSyncChange(
+              !e.currentTarget.paused,
+              e.currentTarget.currentTime,
+              e.currentTarget.playbackRate || 1
+            )
+          }
+          onRateChange={(e) =>
+            isCreator &&
+            onSyncChange(
+              !e.currentTarget.paused,
+              e.currentTarget.currentTime,
+              e.currentTarget.playbackRate || 1
+            )
           }
           className="max-h-full w-full rounded bg-black object-contain"
         />
@@ -69,7 +116,14 @@ export default function VideoSurface({
             onClick={() => {
               const el = videoRef.current;
               if (!el) return;
-              if (syncState) el.currentTime = syncState.currentTime;
+              if (syncState) {
+                const rate = syncState.playbackRate ?? 1;
+                el.playbackRate = rate;
+                const elapsed = syncState.updatedAt
+                  ? Math.max(0, (Date.now() - syncState.updatedAt) / 1000)
+                  : 0;
+                el.currentTime = syncState.currentTime + (syncState.isPlaying ? elapsed * rate : 0);
+              }
               void el
                 .play()
                 .then(() => setNeedsInteraction(false))
@@ -84,12 +138,19 @@ export default function VideoSurface({
       </div>
 
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="text-zinc-400">
-          {isCreator
-            ? 'You control playback for followers'
-            : followPresenter
-            ? 'Following live playback · Switch to Free View to play independently'
-            : 'Free View · Full independent playback controls'}
+        <span className="flex items-center gap-2 text-zinc-400">
+          <span>
+            {isCreator
+              ? 'You control playback & speed for followers'
+              : followPresenter
+              ? 'Following live playback · Switch to Free View to play independently'
+              : 'Free View · Full independent playback controls'}
+          </span>
+          {shouldFollowSync && Math.abs(syncedSpeed - 1) > 0.01 && (
+            <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+              {syncedSpeed}x
+            </span>
+          )}
         </span>
         <button
           type="button"

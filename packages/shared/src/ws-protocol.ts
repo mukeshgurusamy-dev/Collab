@@ -95,6 +95,7 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     docId: z.string().min(1),
     isPlaying: z.boolean(),
     currentTime: z.number().min(0),
+    playbackRate: z.number().min(0.25).max(4).optional(),
   }),
   z.object({
     type: z.literal('SCREEN_SHARE_STATE'),

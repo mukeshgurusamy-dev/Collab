@@ -219,7 +219,9 @@ export default function RoomPage() {
     /iphone|ipad|ipod/i.test(window.navigator.userAgent) &&
     !window.matchMedia('(display-mode: standalone)').matches;
   const [pendingVideoTs, setPendingVideoTs] = useState<number | null>(null);
-  const [videoSyncMap, setVideoSyncMap] = useState<Record<string, { isPlaying: boolean; currentTime: number }>>({});
+  const [videoSyncMap, setVideoSyncMap] = useState<
+    Record<string, { isPlaying: boolean; currentTime: number; playbackRate?: number; updatedAt?: number }>
+  >({});
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   screenStreamRef.current = screenStream;
@@ -664,7 +666,12 @@ export default function RoomPage() {
           case 'VIDEO_SYNCED':
             setVideoSyncMap((prev) => ({
               ...prev,
-              [msg.docId]: { isPlaying: msg.isPlaying, currentTime: msg.currentTime },
+              [msg.docId]: {
+                isPlaying: msg.isPlaying,
+                currentTime: msg.currentTime,
+                playbackRate: typeof msg.playbackRate === 'number' ? msg.playbackRate : 1,
+                updatedAt: Date.now(),
+              },
             }));
             break;
           case 'SCREEN_SHARE_UPDATED':
@@ -3459,8 +3466,14 @@ export default function RoomPage() {
                       isCreator={isCreator}
                       followPresenter={store.followPresenter}
                       syncState={videoSyncMap[doc.id]}
-                      onSyncChange={(isPlaying, currentTime) =>
-                        sendWs({ type: 'VIDEO_SYNC', docId: doc.id, isPlaying, currentTime })
+                      onSyncChange={(isPlaying, currentTime, playbackRate) =>
+                        sendWs({
+                          type: 'VIDEO_SYNC',
+                          docId: doc.id,
+                          isPlaying,
+                          currentTime,
+                          playbackRate,
+                        })
                       }
                       onAskAtTimestamp={(seconds) => {
                         store.setActiveView(doc.id, 1);

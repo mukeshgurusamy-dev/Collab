@@ -10,38 +10,97 @@ export interface RoomToast {
 }
 
 let sharedAudioCtx: AudioContext | null = null;
+let audioUnlockWired = false;
+
+function ensureAudioContext(): AudioContext | null {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new AudioCtx();
+  }
+  return sharedAudioCtx;
+}
+
+// Unlock Web Audio on the user's very first tap/click/keypress so incoming WebSocket
+// notifications always play cleanly instead of being silently blocked by browser autoplay policy.
+if (typeof window !== 'undefined' && !audioUnlockWired) {
+  audioUnlockWired = true;
+  const unlock = () => {
+    try {
+      const ctx = ensureAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('keydown', unlock, { passive: true });
+}
+
+function scheduleBellNote(
+  ctx: AudioContext,
+  freq: number,
+  startAt: number,
+  duration: number,
+  peakGain: number
+) {
+  // Fundamental sine + gentle 2x harmonic triangle = warm Apple/Slack-style glass bell
+  const oscMain = ctx.createOscillator();
+  const oscHarm = ctx.createOscillator();
+  const gain = ctx.createGain();
+
+  oscMain.type = 'sine';
+  oscMain.frequency.setValueAtTime(freq, startAt);
+
+  oscHarm.type = 'triangle';
+  oscHarm.frequency.setValueAtTime(freq * 2, startAt);
+
+  const harmGain = ctx.createGain();
+  harmGain.gain.setValueAtTime(0.18, startAt);
+
+  gain.gain.setValueAtTime(0.0001, startAt);
+  gain.gain.exponentialRampToValueAtTime(peakGain, startAt + 0.014);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+
+  oscMain.connect(gain);
+  oscHarm.connect(harmGain);
+  harmGain.connect(gain);
+  gain.connect(ctx.destination);
+
+  oscMain.start(startAt);
+  oscHarm.start(startAt);
+  oscMain.stop(startAt + duration + 0.02);
+  oscHarm.stop(startAt + duration + 0.02);
+}
 
 export function playNotificationChime(priority: 'normal' | 'high' = 'normal') {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!sharedAudioCtx) {
-      sharedAudioCtx = new AudioCtx();
-    }
-    if (sharedAudioCtx.state === 'suspended') {
-      void sharedAudioCtx.resume().catch(() => {});
-    }
-    const now = sharedAudioCtx.currentTime;
-    const osc = sharedAudioCtx.createOscillator();
-    const gain = sharedAudioCtx.createGain();
+    const ctx = ensureAudioContext();
+    if (!ctx) return;
 
-    osc.type = 'sine';
-    if (priority === 'high') {
-      osc.frequency.setValueAtTime(587.33, now); // D5
-      osc.frequency.setValueAtTime(880, now + 0.08); // A5
+    const trigger = () => {
+      const now = ctx.currentTime + 0.01;
+      if (priority === 'high') {
+        // High priority (@mention, reply to you, student waiting): crisp rising E5 -> G#5 -> B5 glass chime
+        scheduleBellNote(ctx, 659.25, now, 0.22, 0.24);
+        scheduleBellNote(ctx, 830.61, now + 0.075, 0.24, 0.24);
+        scheduleBellNote(ctx, 987.77, now + 0.15, 0.34, 0.26);
+      } else {
+        // Normal (new comment, file added, poll): clean warm C5 -> G5 two-tone bell
+        scheduleBellNote(ctx, 523.25, now, 0.22, 0.22);
+        scheduleBellNote(ctx, 783.99, now + 0.08, 0.3, 0.22);
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(trigger).catch(() => {});
     } else {
-      osc.frequency.setValueAtTime(523.25, now); // C5
-      osc.frequency.setValueAtTime(659.25, now + 0.07); // E5
+      trigger();
     }
-
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.045, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
-
-    osc.connect(gain);
-    gain.connect(sharedAudioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.24);
   } catch {
     // Ignore autoplay-blocked audio
   }

@@ -1,5 +1,4 @@
 import type { VoiceTargetMode } from '@studytogether/shared';
-import { createAncWorkletNode } from './anc-worklet';
 
 export interface VoicePeerSnapshot {
   participantId: string;
@@ -63,7 +62,7 @@ export function optimizeOpusSdp(sdp: string): string {
   const desiredParams: Record<string, string> = {
     useinbandfec: '1',
     usedtx: '1',
-    maxaveragebitrate: '32000',
+    maxaveragebitrate: '40000',
     stereo: '0',
     'sprop-stereo': '0',
   };
@@ -158,9 +157,6 @@ export class SelectiveVoiceEngine {
   private audioCtx: AudioContext | null = null;
   private rawStream: MediaStream | null = null;
   private rawTrack: MediaStreamTrack | null = null;
-  private ancDest: MediaStreamAudioDestinationNode | null = null;
-  private ancTrack: MediaStreamTrack | null = null;
-  private ancWorkletNode: AudioWorkletNode | null = null;
   private analyser: AnalyserNode | null = null;
   private broadcastMixDest: MediaStreamAudioDestinationNode | null = null;
   private localRecordGain: GainNode | null = null;
@@ -168,6 +164,7 @@ export class SelectiveVoiceEngine {
   private audioRecChunks: Blob[] = [];
   private audioRecStartedAt = 0;
   private meterTimer: number | null = null;
+  private gestureUnlockCleanup: (() => void) | null = null;
 
   private links = new Map<string, RemotePeerLink>();
   private peers: VoicePeerSnapshot[] = [];
@@ -178,7 +175,7 @@ export class SelectiveVoiceEngine {
   private targetMode: VoiceTargetMode = 'all';
   private targetIds: string[] = [];
 
-  // Studio Active Noise Cancellation (85Hz HPF + 50/100/60Hz Hum Notches + 7.5kHz LPF + Adaptive AudioWorklet Gate)
+  // Native Hardware Active Noise Cancellation (OS Voice Isolation + WebRTC C++ AEC3 + Neural NS + AGC2)
   private ancEnabled = true;
   // Default to pure native <audio> playback (100% hardware AEC3, zero resampling buzz);
   // user can toggle Spatial Whispers (StereoPannerNode) anytime in the Voice popover.
@@ -198,22 +195,41 @@ export class SelectiveVoiceEngine {
   }
 
   /**
-   * Acquires clean hardware-processed microphone (native AEC3 + NS + AGC) at OS native sample rate.
-   * Feeds the RAW mic track directly to WebRTC (preserving full hardware echo cancellation — zero radio buzz!).
-   * Web Audio AudioContext is used strictly read-only for the live mic meter & optional public recording mix.
+   * Acquires clean hardware-processed microphone (native C++ AEC3 + Neural NS + AGC2 + OS Voice Isolation).
+   * Feeds the RAW mic track directly to WebRTC (preserving 100% hardware acoustic echo cancellation —
+   * zero high-pitched feedback loop, zero Web Audio gate clipping, zero dual-clock radio buzz!).
+   * Web Audio AudioContext is used strictly read-only for the visual mic meter & optional recording mix.
    */
   async start(): Promise<void> {
     if (this.rawStream) return;
 
-    this.rawStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1,
-      },
-      video: false,
-    });
+    const audioConstraints: MediaTrackConstraints & { voiceIsolation?: boolean } = {
+      echoCancellation: { ideal: true },
+      noiseSuppression: { ideal: this.ancEnabled },
+      autoGainControl: { ideal: this.ancEnabled },
+      channelCount: { ideal: 1 },
+      sampleRate: { ideal: 48000 },
+      voiceIsolation: this.ancEnabled,
+    };
+
+    try {
+      this.rawStream = await navigator.mediaDevices.getUserMedia({
+        audio: audioConstraints,
+        video: false,
+      });
+    } catch {
+      // Fallback for older browsers that reject unknown constraints like voiceIsolation
+      this.rawStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: this.ancEnabled,
+          autoGainControl: this.ancEnabled,
+          channelCount: 1,
+        },
+        video: false,
+      });
+    }
+
     this.rawTrack = this.rawStream.getAudioTracks()[0] ?? null;
     if (this.rawTrack) {
       this.rawTrack.enabled = true;
@@ -223,7 +239,7 @@ export class SelectiveVoiceEngine {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (AudioCtx) {
-      // Let OS match hardware sample rate natively (eliminates 44.1kHz/48kHz resampling buzz!)
+      // Let OS match hardware sample rate natively (zero 44.1kHz/48kHz resampling buzz)
       this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
       if (this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume().catch(() => {});
@@ -231,69 +247,43 @@ export class SelectiveVoiceEngine {
 
       const micSource = this.audioCtx.createMediaStreamSource(this.rawStream);
 
-      // Studio ANC Stage 2: Precision IIR Hum & Rumble Killer
-      // Kills AC/fan rumble (<85Hz), 50Hz/100Hz/60Hz electrical adapter buzz ("brrrr"), and high-freq hiss (>7.5kHz)
-      const hpf = this.audioCtx.createBiquadFilter();
-      hpf.type = 'highpass';
-      hpf.frequency.value = 85;
-      hpf.Q.value = 0.707;
-
-      const notch50 = this.audioCtx.createBiquadFilter();
-      notch50.type = 'notch';
-      notch50.frequency.value = 50;
-      notch50.Q.value = 12;
-
-      const notch100 = this.audioCtx.createBiquadFilter();
-      notch100.type = 'notch';
-      notch100.frequency.value = 100;
-      notch100.Q.value = 12;
-
-      const notch60 = this.audioCtx.createBiquadFilter();
-      notch60.type = 'notch';
-      notch60.frequency.value = 60;
-      notch60.Q.value = 12;
-
-      const lpf = this.audioCtx.createBiquadFilter();
-      lpf.type = 'lowpass';
-      lpf.frequency.value = 7500;
-      lpf.Q.value = 0.707;
-
-      micSource.connect(hpf);
-      hpf.connect(notch50);
-      notch50.connect(notch100);
-      notch100.connect(notch60);
-      notch60.connect(lpf);
-
-      // Studio ANC Stage 3: Real-Time Adaptive Noise-Floor Gate AudioWorklet
-      this.ancWorkletNode = await createAncWorkletNode(this.audioCtx);
-      const cleanTail: AudioNode = this.ancWorkletNode ?? lpf;
-      if (this.ancWorkletNode) {
-        lpf.connect(this.ancWorkletNode);
-        this.ancWorkletNode.port.postMessage({ enabled: this.ancEnabled });
-      }
-
-      // Dedicated cleaned outbound WebRTC track (never connected to local speakers!)
-      this.ancDest = this.audioCtx.createMediaStreamDestination();
-      cleanTail.connect(this.ancDest);
-      this.ancTrack = this.ancDest.stream.getAudioTracks()[0] ?? null;
-
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.65;
-      // Read-only tap on cleaned speech signal: NEVER connected to audioCtx.destination!
-      cleanTail.connect(this.analyser);
+      // Read-only tap for visual mic level meter: NEVER connected to audioCtx.destination or RTCPeerConnection!
+      micSource.connect(this.analyser);
 
       // Isolated public-only recording bus (never connected to speakers)
       this.broadcastMixDest = this.audioCtx.createMediaStreamDestination();
       this.localRecordGain = this.audioCtx.createGain();
       this.localRecordGain.gain.value = 0;
-      cleanTail.connect(this.localRecordGain);
+      micSource.connect(this.localRecordGain);
       this.localRecordGain.connect(this.broadcastMixDest);
 
       this.startMeterLoop();
     }
 
+    // Autoplay-policy unlock: retry playing any paused remote <audio> on the next user tap/key
+    const onGesture = () => this.resumeAllRemoteAudio();
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
+    this.gestureUnlockCleanup = () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+
     this.applyOutboundRouting();
+  }
+
+  private resumeAllRemoteAudio() {
+    if (this.audioCtx?.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+    for (const link of this.links.values()) {
+      if (link.audioEl && link.audioEl.paused && link.remoteStream) {
+        void link.audioEl.play().catch(() => {});
+      }
+    }
   }
 
   private startMeterLoop() {
@@ -353,7 +343,23 @@ export class SelectiveVoiceEngine {
     }
     if (prefs.ancEnabled !== undefined) {
       this.ancEnabled = prefs.ancEnabled;
-      this.ancWorkletNode?.port.postMessage({ enabled: this.ancEnabled });
+      if (this.rawTrack && typeof this.rawTrack.applyConstraints === 'function') {
+        const nextConstraints: MediaTrackConstraints & { voiceIsolation?: boolean } = {
+          echoCancellation: true,
+          noiseSuppression: this.ancEnabled,
+          autoGainControl: this.ancEnabled,
+          voiceIsolation: this.ancEnabled,
+        };
+        void this.rawTrack.applyConstraints(nextConstraints).catch(() => {
+          void this.rawTrack
+            ?.applyConstraints({
+              echoCancellation: true,
+              noiseSuppression: this.ancEnabled,
+              autoGainControl: this.ancEnabled,
+            })
+            .catch(() => {});
+        });
+      }
     }
     if (ancChanged) {
       this.applyOutboundRouting();
@@ -371,9 +377,7 @@ export class SelectiveVoiceEngine {
 
   setMuted(muted: boolean) {
     this.isMuted = muted;
-    if (!muted && this.audioCtx?.state === 'suspended') {
-      void this.audioCtx.resume().catch(() => {});
-    }
+    this.resumeAllRemoteAudio();
     if (muted && this.isSpeaking) {
       this.isSpeaking = false;
       this.callbacks.onSpeakingChange(false);
@@ -384,6 +388,7 @@ export class SelectiveVoiceEngine {
   setTarget(targetMode: VoiceTargetMode, targetIds: string[]) {
     this.targetMode = targetMode;
     this.targetIds = targetIds;
+    this.resumeAllRemoteAudio();
     this.applyOutboundRouting();
   }
 
@@ -426,7 +431,9 @@ export class SelectiveVoiceEngine {
       this.allowStudentsAll
     );
 
-    const activeOutboundTrack = this.ancEnabled && this.ancTrack ? this.ancTrack : this.rawTrack;
+    // Always transmit the raw hardware-processed mic track directly to WebRTC so Chrome/Safari/Firefox
+    // C++ AEC3 (Acoustic Echo Cancellation) + Neural Noise Suppression stay 100% active (zero feedback screech!).
+    const activeOutboundTrack = this.rawTrack;
 
     for (const [pid, link] of this.links.entries()) {
       if (!link.sender) continue;
@@ -811,6 +818,8 @@ export class SelectiveVoiceEngine {
   }
 
   destroy() {
+    this.gestureUnlockCleanup?.();
+    this.gestureUnlockCleanup = null;
     if (this.audioRecorder) {
       try {
         this.audioRecorder.stop();

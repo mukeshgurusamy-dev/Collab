@@ -461,14 +461,11 @@ export class SelectiveVoiceEngine {
     });
 
     const isPolite = this.myId < remoteId;
-    // Create a clean sendrecv audio transceiver with no active track until unmuted & targeted
-    const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
-    const sender = transceiver.sender;
 
     const link: RemotePeerLink = {
       participantId: remoteId,
       pc,
-      sender,
+      sender: null,
       pendingIce: [],
       makingOffer: false,
       ignoreOffer: false,
@@ -485,14 +482,7 @@ export class SelectiveVoiceEngine {
     this.nextPanSign = -this.nextPanSign;
     this.links.set(remoteId, link);
 
-    pc.onicecandidate = (ev) => {
-      if (ev.candidate) {
-        this.callbacks.onSignal(remoteId, 'ice', ev.candidate.toJSON());
-      }
-    };
-
-    pc.onnegotiationneeded = async () => {
-      if (isPolite) return;
+    const sendOffer = async () => {
       if (link.makingOffer || pc.signalingState !== 'stable') return;
       try {
         link.makingOffer = true;
@@ -514,6 +504,18 @@ export class SelectiveVoiceEngine {
       }
     };
 
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        this.callbacks.onSignal(remoteId, 'ice', ev.candidate.toJSON());
+      }
+    };
+
+    // Attach onnegotiationneeded BEFORE addTransceiver so no browser ever misses the initial negotiation event
+    pc.onnegotiationneeded = () => {
+      if (isPolite) return;
+      void sendOffer();
+    };
+
     pc.ontrack = (ev) => {
       const remoteStream = ev.streams[0] ?? new MediaStream([ev.track]);
       link.remoteStream = remoteStream;
@@ -525,6 +527,23 @@ export class SelectiveVoiceEngine {
         pc.restartIce();
       }
     };
+
+    // Create a clean sendrecv audio transceiver with no active track until unmuted & targeted
+    const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+    link.sender = transceiver.sender;
+
+    // Watchdog: if no offer/answer has completed after 2.2s (e.g. peer joined asynchronously or missed event),
+    // proactively send an offer (Perfect Negotiation safely handles any glare/collision).
+    window.setTimeout(() => {
+      if (
+        this.links.get(remoteId) === link &&
+        pc.signalingState === 'stable' &&
+        !pc.remoteDescription &&
+        !link.makingOffer
+      ) {
+        void sendOffer();
+      }
+    }, isPolite ? 2400 : 1200);
 
     return link;
   }

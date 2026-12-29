@@ -47,31 +47,40 @@ export default function HubPage() {
     if (authSubmitting) return;
     setAuthError(null);
     setAuthSubmitting(true);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
     try {
-      if (authMode === 'register') {
-        const res = await api.api.auth.register.$post({
-          json: { email: email.trim(), displayName: displayName.trim(), password },
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          setAuthError((data as any).error ?? `Registration failed (${res.status})`);
-          return;
-        }
-        setCreator((data as any).creator);
-      } else {
-        const res = await api.api.auth.login.$post({
-          json: { email: email.trim(), password },
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          setAuthError((data as any).error ?? `Login failed (${res.status})`);
-          return;
-        }
-        setCreator((data as any).creator);
+      const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+      const body =
+        authMode === 'register'
+          ? { email: email.trim(), displayName: displayName.trim(), password }
+          : { email: email.trim(), password };
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthError(
+          (data as any).error ??
+            (authMode === 'register'
+              ? `Registration failed (${res.status})`
+              : `Login failed (${res.status})`)
+        );
+        return;
       }
-    } catch {
-      setAuthError('Network error. Please check your connection and try again.');
+      setCreator((data as any).creator);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setAuthError('Server timed out. Please try again in a moment.');
+      } else {
+        setAuthError('Network error. Please check your connection and try again.');
+      }
     } finally {
+      window.clearTimeout(timer);
       setAuthSubmitting(false);
     }
   };
@@ -88,9 +97,19 @@ export default function HubPage() {
     if (creatingRoom) return;
     setCreateError(null);
     setCreatingRoom(true);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
     try {
-      const res = await api.api.rooms.$post({
-        json: { title: roomTitle.trim(), defaultCanEdit, startSurface: 'whiteboard' },
+      const res = await fetch('/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          title: roomTitle.trim(),
+          defaultCanEdit,
+          startSurface: 'whiteboard',
+        }),
+        signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
@@ -99,9 +118,14 @@ export default function HubPage() {
         if (res.status === 401) setCreator(null);
         setCreateError((data as any).error ?? 'Could not create room. Please sign in again.');
       }
-    } catch {
-      setCreateError('Network error while creating room. Is the server running?');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setCreateError('Server timed out while creating room. Please try again.');
+      } else {
+        setCreateError('Network error while creating room. Is the server running?');
+      }
     } finally {
+      window.clearTimeout(timer);
       setCreatingRoom(false);
     }
   };

@@ -3,68 +3,74 @@ import { ROOM_LIMITS } from '@studytogether/shared';
 const SEGMENT_MS = 30_000;
 
 function pickSupportedMimeType(): string {
+  // Prefer hardware-friendly VP8/H.264 before heavy software VP9 so older laptops stay smooth!
   const candidates = [
-    'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=h264,opus',
+    'video/webm;codecs=vp9,opus',
     'video/webm',
     'video/mp4',
   ];
   return candidates.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
 }
 
-export async function createScreenShareWithMixedAudio(): Promise<{
+export async function createScreenShareWithMixedAudio(options?: {
+  skipMic?: boolean;
+}): Promise<{
   combinedStream: MediaStream;
   cleanup: () => void;
 }> {
   const displayStream = await navigator.mediaDevices.getDisplayMedia({
     video: {
-      frameRate: { ideal: 15, max: 15 },
-      width: { max: 1920 },
-      height: { max: 1080 },
+      frameRate: { ideal: 24, max: 30 },
+      width: { ideal: 1280, max: 1920 },
+      height: { ideal: 720, max: 1080 },
     },
     audio: true,
   });
 
   const videoTrack = displayStream.getVideoTracks()[0];
   if (videoTrack && 'contentHint' in videoTrack) {
-    videoTrack.contentHint = 'detail';
+    videoTrack.contentHint = 'motion';
   }
 
   let micStream: MediaStream | null = null;
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
-      video: false,
-    });
-  } catch {
-    // Mic permission declined or unavailable; continue with system audio only
+  if (!options?.skipMic) {
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+    } catch {
+      // Mic permission declined or unavailable; continue with system audio only
+    }
   }
 
-  const audioContext = new AudioContext();
-  const destination = audioContext.createMediaStreamDestination();
-  let hasAudio = false;
-
-  if (displayStream.getAudioTracks().length > 0) {
-    const sysSrc = audioContext.createMediaStreamSource(displayStream);
-    sysSrc.connect(destination);
-    hasAudio = true;
-  }
-  if (micStream && micStream.getAudioTracks().length > 0) {
-    const micSrc = audioContext.createMediaStreamSource(micStream);
-    micSrc.connect(destination);
-    hasAudio = true;
-  }
-
+  const hasDisplayAudio = displayStream.getAudioTracks().length > 0;
+  const hasMicAudio = Boolean(micStream && micStream.getAudioTracks().length > 0);
+  let audioContext: AudioContext | null = null;
   const combinedStream = new MediaStream();
   displayStream.getVideoTracks().forEach((t) => combinedStream.addTrack(t));
-  if (hasAudio) {
+
+  if (hasDisplayAudio && hasMicAudio && micStream) {
+    audioContext = new AudioContext();
+    if (audioContext.state === 'suspended') {
+      await audioContext.resume().catch(() => {});
+    }
+    const destination = audioContext.createMediaStreamDestination();
+    audioContext.createMediaStreamSource(displayStream).connect(destination);
+    audioContext.createMediaStreamSource(micStream).connect(destination);
     destination.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+  } else if (hasDisplayAudio) {
+    displayStream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+  } else if (hasMicAudio && micStream) {
+    micStream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
   }
 
   const cleanup = () => {
     displayStream.getTracks().forEach((t) => t.stop());
     micStream?.getTracks().forEach((t) => t.stop());
-    if (audioContext.state !== 'closed') {
+    if (audioContext && audioContext.state !== 'closed') {
       void audioContext.close();
     }
   };

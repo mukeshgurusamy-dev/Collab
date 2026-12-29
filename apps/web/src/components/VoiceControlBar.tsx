@@ -35,6 +35,8 @@ interface VoiceControlBarProps {
   spatialEnabled: boolean;
   priorityDuckingEnabled: boolean;
   error: string | null;
+  autoplayBlocked?: boolean;
+  onUnlockAudio?: () => void;
   onJoin: () => void;
   onLeave: () => void;
   onToggleMute: () => void;
@@ -84,6 +86,8 @@ export default function VoiceControlBar({
   spatialEnabled,
   priorityDuckingEnabled,
   error,
+  autoplayBlocked = false,
+  onUnlockAudio,
   onJoin,
   onLeave,
   onToggleMute,
@@ -271,28 +275,51 @@ export default function VoiceControlBar({
   return (
     <div ref={wrapRef} className="relative flex items-center gap-1.5">
       {!joined ? (
-        <button
-          type="button"
-          onClick={onJoin}
-          disabled={joining}
-          title="Join studio-quality selective Voice Room"
-          className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:opacity-50 ${
-            peers.length > 0
-              ? 'border-emerald-500/60 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300'
-              : isDark
-              ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
-              : 'border-[#E2DFD7] bg-white text-[#18181B] hover:bg-[#F1EFEA]'
-          }`}
-        >
-          <Headphones className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-          <span className="hidden sm:inline">{joining ? 'Joining...' : 'Voice'}</span>
-          {peers.length > 0 && (
-            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white">
-              {peers.length}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onJoin}
+            disabled={joining}
+            title={error ?? 'Join studio-quality selective Voice Room'}
+            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:opacity-50 ${
+              error
+                ? 'border-red-500/70 bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-300'
+                : peers.length > 0
+                ? 'border-emerald-500/60 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : isDark
+                ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                : 'border-[#E2DFD7] bg-white text-[#18181B] hover:bg-[#F1EFEA]'
+            }`}
+          >
+            <Headphones className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden sm:inline">{joining ? 'Joining...' : 'Voice'}</span>
+            {peers.length > 0 && (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white">
+                {peers.length}
+              </span>
+            )}
+          </button>
+          {error && (
+            <span
+              title={error}
+              className="hidden md:inline-block max-w-[160px] truncate rounded-md bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 dark:bg-red-950/50 dark:text-red-300"
+            >
+              {error}
             </span>
           )}
-        </button>
+        </div>
       ) : (
+        <div className="flex items-center gap-1.5">
+          {autoplayBlocked && onUnlockAudio && (
+            <button
+              type="button"
+              onClick={onUnlockAudio}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white shadow-xs hover:bg-[#1D4ED8] animate-pulse"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              Tap to Hear Call
+            </button>
+          )}
         <div
           className={`flex h-8 items-center overflow-hidden rounded-lg border text-xs shadow-xs ${
             !isMuted
@@ -310,13 +337,24 @@ export default function VoiceControlBar({
               type="button"
               onPointerDown={(e) => {
                 e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
                 onPttStart();
               }}
-              onPointerUp={onPttEnd}
-              onPointerCancel={onPttEnd}
-              onPointerLeave={() => {
-                if (!isMuted) onPttEnd();
+              onPointerUp={(e) => {
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore
+                }
+                onPttEnd();
               }}
+              onPointerCancel={onPttEnd}
               title="Hold button or Hold SPACE to talk"
               className={`inline-flex h-full cursor-pointer select-none items-center gap-1.5 px-2.5 font-semibold transition ${
                 !isMuted
@@ -380,6 +418,7 @@ export default function VoiceControlBar({
             <span className="hidden max-w-[92px] truncate sm:inline">{targetLabel}</span>
             <ChevronDown className="h-3 w-3 opacity-60" />
           </button>
+        </div>
         </div>
       )}
 

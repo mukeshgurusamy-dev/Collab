@@ -251,7 +251,9 @@ export default function RoomPage() {
   const [voiceDucking, setVoiceDucking] = useState(true);
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
   const voiceEngineRef = useRef<VoiceEngineHandle | null>(null);
+  const agoraScreenRef = useRef<{ destroy: () => void } | null>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
   const screenCleanupRef = useRef<(() => void) | null>(null);
   const lastSeenSeqRef = useRef<number>(0);
@@ -1598,25 +1600,52 @@ export default function RoomPage() {
             | { mode: 'p2p' };
           if (tokenData.mode === 'agora' && tokenData.appId && tokenData.channel) {
             const { AgoraVoiceEngine } = await import('../engine/agora-voice-engine');
-            engine = new AgoraVoiceEngine(
+            const agoraEngine = new AgoraVoiceEngine(
               tokenData.appId,
               tokenData.channel,
               tokenData.token,
-              store.me.id,
+              tokenData.uid || store.me.id,
               store.me.role,
-              callbacks
+              callbacks,
+              {
+                onAutoplayBlocked: (blocked) => setVoiceAutoplayBlocked(blocked),
+                onRenewToken: async () => {
+                  const res = await fetch(`/api/rooms/${roomId}/voice-token`, {
+                    method: 'POST',
+                    credentials: 'include',
+                  });
+                  if (!res.ok) return null;
+                  const data = (await res.json()) as { token?: string | null };
+                  return data.token ?? null;
+                },
+              }
             );
-            usingAgora = true;
+            try {
+              await agoraEngine.start();
+              engine = agoraEngine;
+              usingAgora = true;
+            } catch (agoraErr) {
+              agoraEngine.destroy();
+              const msg = agoraErr instanceof Error ? agoraErr.message : String(agoraErr);
+              // Re-throw genuine mic permission errors immediately; fall back to P2P for network/token errors
+              if (/permission|notallowed|notfound|microphone|device/i.test(msg)) {
+                throw agoraErr;
+              }
+            }
           }
         }
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/permission|notallowed|notfound|microphone|device/i.test(msg)) {
+          throw err;
+        }
         // Fallback to direct P2P WebRTC if token endpoint unreachable
       }
 
       if (!engine) {
         engine = new SelectiveVoiceEngine(store.me.id, store.me.role, callbacks);
+        await engine.start();
       }
-      await engine.start();
       engine.setAudioPreferences({
         spatialEnabled: voiceSpatial,
         priorityDuckingEnabled: voiceDucking,
@@ -1645,9 +1674,11 @@ export default function RoomPage() {
       );
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Microphone access declined or unavailable.';
+        err instanceof Error && err.message
+          ? err.message
+          : 'Microphone access declined or unavailable.';
       setVoiceError(msg);
-      store.setBannerNotice('Microphone access declined or unavailable.');
+      store.setBannerNotice(msg);
     } finally {
       setVoiceJoining(false);
     }
@@ -1902,16 +1933,102 @@ export default function RoomPage() {
     };
   }, [isScreenShareActive, screenStream, isCreator, store.participants, sendWs]);
 
+  // Viewer: auto-subscribe to Agora SFU Screen Share (single low-CPU edge stream, zero P2P mesh lag!)
+  useEffect(() => {
+    if (!isScreenShareActive || isCreator || !store.me) {
+      agoraScreenRef.current?.destroy();
+      agoraScreenRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/rooms/${roomId}/voice-token?scope=screen`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as
+          | { mode: 'agora'; appId: string; channel: string; uid: string; token: string | null }
+          | { mode: 'p2p' };
+        if (cancelled || data.mode !== 'agora' || !data.appId || !data.channel) return;
+        const { AgoraScreenShareEngine } = await import('../engine/agora-screen-share');
+        if (cancelled) return;
+        const engine = new AgoraScreenShareEngine();
+        agoraScreenRef.current = engine;
+        await engine.startViewer({
+          appId: data.appId,
+          channel: data.channel,
+          token: data.token,
+          uid: data.uid || store.me!.id,
+          onStream: (s) => {
+            if (!cancelled) setScreenStream(s);
+          },
+        });
+      } catch {
+        // Fallback P2P requestOffer effect handles delivery if Agora screen share is unavailable
+      }
+    })();
+    return () => {
+      cancelled = true;
+      agoraScreenRef.current?.destroy();
+      agoraScreenRef.current = null;
+    };
+  }, [isScreenShareActive, isCreator, roomId, store.me?.id]);
+
   const startScreenShare = async () => {
     try {
-      const { combinedStream: stream, cleanup } = await createScreenShareWithMixedAudio();
-      screenCleanupRef.current = cleanup;
+      let stream: MediaStream | null = null;
+      let usingAgoraScreen = false;
+
+      try {
+        const tokenRes = await fetch(`/api/rooms/${roomId}/voice-token?scope=screen`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+        if (tokenRes.ok) {
+          const tokenData = (await tokenRes.json()) as
+            | { mode: 'agora'; appId: string; channel: string; uid: string; token: string | null }
+            | { mode: 'p2p' };
+          if (tokenData.mode === 'agora' && tokenData.appId && tokenData.channel && store.me) {
+            const { AgoraScreenShareEngine } = await import('../engine/agora-screen-share');
+            const engine = new AgoraScreenShareEngine();
+            stream = await engine.startPresenter({
+              appId: tokenData.appId,
+              channel: tokenData.channel,
+              token: tokenData.token,
+              uid: tokenData.uid || store.me.id,
+              onEnded: () => stopScreenShare(),
+            });
+            agoraScreenRef.current = engine;
+            usingAgoraScreen = true;
+          }
+        }
+      } catch (agoraErr) {
+        agoraScreenRef.current?.destroy();
+        agoraScreenRef.current = null;
+        const msg = agoraErr instanceof Error ? agoraErr.message : String(agoraErr);
+        // If user explicitly cancelled the screen picker, abort immediately instead of opening a 2nd picker
+        if (/cancel|permission|notallowed|denied|abort/i.test(msg)) {
+          throw agoraErr;
+        }
+      }
+
+      if (!stream) {
+        const { combinedStream, cleanup } = await createScreenShareWithMixedAudio({
+          skipMic: voiceJoined,
+        });
+        screenCleanupRef.current = cleanup;
+        stream = combinedStream;
+        stream.getVideoTracks()[0].onended = () => stopScreenShare();
+      }
+
       screenStreamRef.current = stream;
       setScreenStream(stream);
       setIsScreenShareActive(true);
       sendWs({ type: 'SCREEN_SHARE_STATE', active: true });
 
-      // Automatically record screen share + mixed audio so students can download it
+      // Automatically record this exact screen share stream (hardware VP8) for Step-by-Step Replay & Download Pack!
       if (!recorderRef.current) {
         recorderRef.current = new SessionRecorder(
           roomId,
@@ -1921,10 +2038,10 @@ export default function RoomPage() {
       }
       recorderRef.current.startWithStream(stream);
 
-      const viewers = admittedParticipants.filter((p) => p.id !== store.me?.id);
-      await Promise.allSettled(viewers.map((viewer) => sendOfferToViewer(viewer.id, stream)));
-
-      stream.getVideoTracks()[0].onended = () => stopScreenShare();
+      if (!usingAgoraScreen) {
+        const viewers = admittedParticipants.filter((p) => p.id !== store.me?.id);
+        await Promise.allSettled(viewers.map((viewer) => sendOfferToViewer(viewer.id, stream!)));
+      }
     } catch {
       store.setBannerNotice('Screen sharing was cancelled or is unsupported on this browser.');
     }
@@ -1932,9 +2049,12 @@ export default function RoomPage() {
 
   const stopScreenShare = () => {
     recorderRef.current?.stop();
+    agoraScreenRef.current?.destroy();
+    agoraScreenRef.current = null;
     screenCleanupRef.current?.();
     screenCleanupRef.current = null;
-    screenStream?.getTracks().forEach((t) => t.stop());
+    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    screenStreamRef.current = null;
     setScreenStream(null);
     setIsScreenShareActive(false);
     peersRef.current.forEach((pc) => pc.close());
@@ -1988,21 +2108,6 @@ export default function RoomPage() {
     speechRef.current = rec;
     rec.start();
     setCaptionsEnabled(true);
-  };
-
-  const toggleRecording = () => {
-    if (!recorderRef.current) {
-      recorderRef.current = new SessionRecorder(
-        roomId,
-        (active) => setIsRecording(active),
-        (msg) => store.setBannerNotice(msg)
-      );
-    }
-    if (isRecording) {
-      recorderRef.current.stop();
-    } else {
-      void recorderRef.current.start();
-    }
   };
 
   useEffect(() => {
@@ -2314,6 +2419,8 @@ export default function RoomPage() {
                 spatialEnabled={voiceSpatial}
                 priorityDuckingEnabled={voiceDucking}
                 error={voiceError}
+                autoplayBlocked={voiceAutoplayBlocked}
+                onUnlockAudio={() => voiceEngineRef.current?.resumePlayback?.()}
                 onJoin={() => void joinQuietVoice()}
                 onLeave={leaveQuietVoice}
                 onToggleMute={toggleVoiceMute}
@@ -2557,18 +2664,6 @@ export default function RoomPage() {
                         <span>Live Captions (CC)</span>
                         <span className="font-semibold text-[#2563EB]">{captionsEnabled ? 'ON' : 'OFF'}</span>
                       </button>
-                      <button
-                        onClick={() => {
-                          toggleRecording();
-                          setShowHostMenu(false);
-                        }}
-                        className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 ${
-                          isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
-                        }`}
-                      >
-                        <span>Record Session</span>
-                        <span className="font-semibold text-[#B91C1C]">{isRecording ? 'STOP' : 'START'}</span>
-                      </button>
                       {supportsScreenShare && (
                         <button
                           onClick={() => {
@@ -2582,9 +2677,11 @@ export default function RoomPage() {
                         >
                           <span className="inline-flex items-center gap-2">
                             <Monitor className="h-3.5 w-3.5" />
-                            Share Screen
+                            Share Screen (Auto-Saved)
                           </span>
-                          <span className="font-semibold">{isScreenShareActive ? 'Stop' : 'Start'}</span>
+                          <span className={`font-semibold ${isScreenShareActive ? 'text-[#B91C1C]' : ''}`}>
+                            {isScreenShareActive ? 'Stop' : 'Start'}
+                          </span>
                         </button>
                       )}
                       <button
@@ -3370,6 +3467,7 @@ export default function RoomPage() {
                 <ScreenShareSurface
                   stream={screenStream}
                   isCreator={isCreator}
+                  isRecording={isRecording}
                   onStopShare={isCreator ? stopScreenShare : undefined}
                 />
               )

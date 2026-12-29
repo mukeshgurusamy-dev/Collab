@@ -917,7 +917,7 @@ const routes = app
     return c.json({ ok: true, r2Key });
   })
 
-  // --- Voice SFU Token (Agora Zero-Card 10,000 mins/mo or LiveKit SFU, with P2P fallback) ---
+  // --- Voice & Screen Share SFU Token (Agora Zero-Card 10,000 mins/mo or LiveKit SFU, with P2P fallback) ---
   .post('/api/rooms/:roomId/voice-token', async (c) => {
     const roomId = c.req.param('roomId');
     const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
@@ -929,23 +929,32 @@ const routes = app
       return c.json({ error: 'Forbidden' }, 403);
     }
 
+    const scope = c.req.query('scope') === 'screen' ? 'screen' : 'voice';
     const agoraAppId = c.env.AGORA_APP_ID?.trim();
     if (agoraAppId) {
-      const channel = `collab-${roomId}`;
+      const channel = scope === 'screen' ? `collab-${roomId}-screen` : `collab-${roomId}`;
       const agoraCert = c.env.AGORA_APP_CERTIFICATE?.trim();
       let token: string | null = null;
       if (agoraCert) {
         const ttlSec = 6 * 3600;
         const { RtcTokenBuilder, RtcRole } = agoraToken;
-        token = RtcTokenBuilder.buildTokenWithUserAccount(
+        const role =
+          scope === 'screen' && statusRow.role !== 'creator'
+            ? RtcRole.SUBSCRIBER
+            : RtcRole.PUBLISHER;
+        const built = RtcTokenBuilder.buildTokenWithUserAccount(
           agoraAppId,
           agoraCert,
           channel,
           auth.participant.sub,
-          RtcRole.PUBLISHER,
+          role,
           ttlSec,
           ttlSec
         );
+        if (!built) {
+          return c.json({ mode: 'p2p' as const });
+        }
+        token = built;
       }
       return c.json({
         mode: 'agora' as const,

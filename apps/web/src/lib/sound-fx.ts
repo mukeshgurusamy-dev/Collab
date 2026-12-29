@@ -102,7 +102,7 @@ function playTone(ctx: AudioContext, dest: AudioNode, opts: ToneOptions) {
   }
 }
 
-/** Creates a warm studio shimmer bus (master low-pass + subtle slapback echo) */
+/** Creates a warm studio shimmer bus (master low-pass + subtle slapback echo) with automatic node cleanup */
 function createShimmerBus(ctx: AudioContext, echoMix = 0.22, echoTime = 0.14): AudioNode {
   const input = ctx.createGain();
   const warmth = ctx.createBiquadFilter();
@@ -112,15 +112,29 @@ function createShimmerBus(ctx: AudioContext, echoMix = 0.22, echoTime = 0.14): A
   input.connect(warmth);
   warmth.connect(ctx.destination);
 
+  let delay: DelayNode | null = null;
+  let wet: GainNode | null = null;
   if (echoMix > 0) {
-    const delay = ctx.createDelay(0.6);
+    delay = ctx.createDelay(0.6);
     delay.delayTime.value = echoTime;
-    const wet = ctx.createGain();
+    wet = ctx.createGain();
     wet.gain.value = echoMix;
     warmth.connect(delay);
     delay.connect(wet);
     wet.connect(ctx.destination);
   }
+
+  // Prevent audio graph node accumulation over long classes
+  window.setTimeout(() => {
+    try {
+      input.disconnect();
+      warmth.disconnect();
+      delay?.disconnect();
+      wet?.disconnect();
+    } catch {
+      // ignore
+    }
+  }, 2400);
 
   return input;
 }

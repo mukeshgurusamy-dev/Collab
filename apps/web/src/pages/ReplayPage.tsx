@@ -127,7 +127,7 @@ export default function ReplayPage() {
   const [error, setError] = useState<string | null>(null);
   const [isDark, setIsDark] = useState(false);
 
-  const [skipPauses, setSkipPauses] = useState(true);
+  const [skipPauses, setSkipPauses] = useState(false);
   const [filterDocId, setFilterDocId] = useState<string>('all');
   const [speed, setSpeed] = useState<number>(1);
   const [playing, setPlaying] = useState(false);
@@ -355,17 +355,41 @@ export default function ReplayPage() {
     }
   }, [playing, speed, activeDoc, frame?.videoState]);
 
-  // Sync Screen Share Recording player with Replay Play / Pause / Speed
+  // Sync Screen Share Recording player (Play / Pause / Speed / Exact Scrub Seek across multi-part chunks!)
   useEffect(() => {
     const vid = screenVideoRef.current;
     if (!vid || !showScreenRecording || !activeScreenChunk) return;
     vid.playbackRate = Math.min(4, Math.max(0.5, speed));
+
+    const recElapsedMs = Math.max(0, currentMs - (frame?.screenShareStartVirtualMs ?? 0));
+    let accMs = 0;
+    let targetIdx = 0;
+    let localSec = 0;
+    for (let i = 0; i < recordingChunks.length; i++) {
+      const dur = Math.max(1000, recordingChunks[i].duration_ms || 30000);
+      if (recElapsedMs < accMs + dur || i === recordingChunks.length - 1) {
+        targetIdx = i;
+        localSec = Math.max(0, (recElapsedMs - accMs) / 1000);
+        break;
+      }
+      accMs += dur;
+    }
+    if (targetIdx !== screenChunkIdx) {
+      setScreenChunkIdx(targetIdx);
+      return;
+    }
+    if (Number.isFinite(vid.duration) && vid.duration > 0) {
+      const clamped = Math.min(localSec, Math.max(0, vid.duration - 0.1));
+      if (Math.abs(vid.currentTime - clamped) > 1.1) {
+        vid.currentTime = clamped;
+      }
+    }
     if (playing && vid.paused) {
       void vid.play().catch(() => {});
     } else if (!playing && !vid.paused) {
       vid.pause();
     }
-  }, [playing, speed, showScreenRecording, activeScreenChunk]);
+  }, [playing, speed, showScreenRecording, activeScreenChunk, currentMs, frame?.screenShareStartVirtualMs, recordingChunks, screenChunkIdx]);
 
   // Smoothly mirror recorded presenter scroll position on long Code/CSV/DOCX stages
   useEffect(() => {
@@ -451,7 +475,14 @@ export default function ReplayPage() {
     (frame?.codeState?.tableRows && frame.codeState.tableRows.length > 0
       ? frame.codeState.tableRows
       : undefined) ?? (activeDoc ? baseFileCache[activeDoc.id]?.rows : undefined);
-  const displayedDocxHtml = activeDoc ? baseFileCache[activeDoc.id]?.html : undefined;
+  const rawDocxHtml = activeDoc ? baseFileCache[activeDoc.id]?.html : undefined;
+  const displayedDocxHtml = useMemo(() => {
+    if (!rawDocxHtml) return undefined;
+    return rawDocxHtml
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript:/gi, '');
+  }, [rawDocxHtml]);
   const hasReplayableContent = Boolean(
     timeline &&
       (timeline.events.length > 0 || Boolean(primaryAudioClip) || recordingChunks.length > 0)

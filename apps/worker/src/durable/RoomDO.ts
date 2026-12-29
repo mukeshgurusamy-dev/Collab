@@ -930,7 +930,7 @@ export class RoomDO extends DurableObject<Env> {
 
     const rawQuestions = this.sql
       .exec(
-        'SELECT id, seq, author_display, is_anonymous, doc_id, page, body, created_at FROM questions WHERE seq <= ? ORDER BY seq ASC',
+        'SELECT id, seq, author_display, is_anonymous, doc_id, page, video_timestamp, body, created_at FROM questions WHERE seq <= ? ORDER BY seq ASC',
         maxSeq
       )
       .toArray();
@@ -1227,8 +1227,14 @@ export class RoomDO extends DurableObject<Env> {
           this.sql
             .exec<{ idx: number | null }>('SELECT MAX(chunk_index) as idx FROM recording_chunks')
             .one().idx ?? -1;
+        // Never grant 'removed' export/replay access to a waiting (never-admitted) participant!
         this.sql.exec(
-          "UPDATE participants SET status = 'removed', can_edit = 0, removed_reason = ?, left_seq = ?, left_chunk_index = ? WHERE id = ? AND role != 'creator'",
+          "UPDATE participants SET status = 'declined', can_edit = 0, removed_reason = ? WHERE id = ? AND status = 'waiting' AND role != 'creator'",
+          msg.reason,
+          msg.participantId
+        );
+        this.sql.exec(
+          "UPDATE participants SET status = 'removed', can_edit = 0, removed_reason = ?, left_seq = ?, left_chunk_index = ? WHERE id = ? AND status != 'waiting' AND role != 'creator'",
           msg.reason,
           seq,
           maxChunk,
@@ -1270,10 +1276,11 @@ export class RoomDO extends DurableObject<Env> {
           );
           return;
         }
-        // Starting a new edit clears this author's redo branch
+        // Starting a new edit clears this author's redo branch for THIS document only (never wipes other files!)
         this.sql.exec(
-          'DELETE FROM operations WHERE author_id = ? AND undone = 1',
-          sender.id
+          'DELETE FROM operations WHERE author_id = ? AND doc_id = ? AND undone = 1',
+          sender.id,
+          msg.docId
         );
         const now = Date.now();
         const res = this.sql.exec(

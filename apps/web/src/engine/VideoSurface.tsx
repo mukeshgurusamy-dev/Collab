@@ -13,6 +13,7 @@ interface VideoSurfaceProps {
   isCreator: boolean;
   followPresenter?: boolean;
   syncState?: VideoSyncState;
+  seekRequest?: { time: number; nonce: number } | null;
   onSyncChange: (isPlaying: boolean, currentTime: number, playbackRate: number) => void;
   onAskAtTimestamp: (seconds: number) => void;
 }
@@ -22,6 +23,7 @@ export default function VideoSurface({
   isCreator,
   followPresenter = true,
   syncState,
+  seekRequest,
   onSyncChange,
   onAskAtTimestamp,
 }: VideoSurfaceProps) {
@@ -67,6 +69,21 @@ export default function VideoSurface({
       setNeedsInteraction(false);
     }
   }, [syncState, shouldFollowSync]);
+
+  // Explicit seek from clicking a comment video timestamp (works for Creator, Editors & Free View!)
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !seekRequest) return;
+    const target = Math.max(0, seekRequest.time);
+    try {
+      el.currentTime = target;
+    } catch {
+      // ignore if metadata not loaded yet
+    }
+    if (isCreator) {
+      onSyncChange(!el.paused, target, el.playbackRate || 1);
+    }
+  }, [seekRequest?.nonce]);
 
   // Clear any autoplay overlay immediately if the user switches to Free View
   useEffect(() => {

@@ -989,15 +989,26 @@ export default function UniversalFileSurface({
           </div>
         </div>
         <div className="flex-1 min-h-0 overflow-auto">
-          <PdfSurface
-            url={url}
-            pageNumber={pdfPage}
-            darkMode={darkMode}
-            onPageCount={(count) => {
-              setPdfTotalPages(Math.max(1, count));
-              setPdfPage((p) => Math.min(Math.max(1, p), Math.max(1, count)));
-            }}
-          />
+          <div className="relative mx-auto">
+            <PdfSurface
+              url={url}
+              pageNumber={pdfPage}
+              darkMode={darkMode}
+              onPageCount={(count) => {
+                setPdfTotalPages(Math.max(1, count));
+                setPdfPage((p) => Math.min(Math.max(1, p), Math.max(1, count)));
+              }}
+            />
+            {annotationOverlay && showInkOverlay && (
+              <div
+                className={`absolute inset-0 z-20 ${
+                  drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+                }`}
+              >
+                {annotationOverlay}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -1010,11 +1021,22 @@ export default function UniversalFileSurface({
           darkMode ? 'bg-[#141417] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
         }`}
       >
-        <img
-          src={url}
-          alt={filename}
-          className="max-h-[70vh] max-w-full rounded-lg border border-[#E2DFD7] bg-white object-contain shadow-xs"
-        />
+        <div className="relative inline-block max-w-full">
+          <img
+            src={url}
+            alt={filename}
+            className="block max-h-[70vh] max-w-full rounded-lg border border-[#E2DFD7] bg-white object-contain shadow-xs"
+          />
+          {annotationOverlay && showInkOverlay && (
+            <div
+              className={`absolute inset-0 z-20 ${
+                drawLayerActive ? 'pointer-events-auto' : 'pointer-events-none'
+              }`}
+            >
+              {annotationOverlay}
+            </div>
+          )}
+        </div>
         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
           <button
             onClick={() => void handleScanImageOcr()}

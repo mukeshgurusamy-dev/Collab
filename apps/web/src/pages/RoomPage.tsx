@@ -78,6 +78,7 @@ import {
 } from '../engine/live-presence';
 import { createScreenShareWithMixedAudio, SessionRecorder } from '../engine/recorder';
 import ScreenShareSurface from '../engine/ScreenShareSurface';
+import AnnotationCanvas from '../engine/AnnotationCanvas';
 import UniversalFileSurface from '../engine/UniversalFileSurface';
 import VideoSurface from '../engine/VideoSurface';
 import { useSmoothScrollSync } from '../hooks/useSmoothScrollSync';
@@ -227,6 +228,11 @@ export default function RoomPage() {
   const [videoSyncMap, setVideoSyncMap] = useState<
     Record<string, { isPlaying: boolean; currentTime: number; playbackRate?: number; updatedAt?: number }>
   >({});
+  const [videoSeekRequest, setVideoSeekRequest] = useState<{
+    docId: string;
+    time: number;
+    nonce: number;
+  } | null>(null);
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   screenStreamRef.current = screenStream;
@@ -2611,43 +2617,6 @@ export default function RoomPage() {
                     </span>
                   </button>
 
-                  {!voiceJoined ? (
-                    <button
-                      onClick={() => {
-                        setShowHostMenu(false);
-                        void joinQuietVoice();
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 ${
-                        isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <Headphones className="h-3.5 w-3.5 text-[#2563EB]" />
-                        Join Quiet Voice
-                      </span>
-                      <span className="text-[10px] opacity-60">Off</span>
-                    </button>
-                  ) : (
-                    <div className="flex items-center justify-between gap-1 rounded-lg bg-[#EFF6FF] px-2.5 py-1.5 text-[#18181B]">
-                      <button
-                        onClick={toggleVoiceMute}
-                        className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[#2563EB]"
-                      >
-                        {micMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-                        {micMuted ? 'Mic Muted' : 'Mic Live'}
-                      </button>
-                      <button
-                        onClick={() => {
-                          leaveQuietVoice();
-                          setShowHostMenu(false);
-                        }}
-                        className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-red-600 hover:bg-red-100"
-                      >
-                        Leave
-                      </button>
-                    </div>
-                  )}
-
                   <button
                     onClick={() => setNotifMuted((m) => !m)}
                     className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 ${
@@ -2706,18 +2675,6 @@ export default function RoomPage() {
                           ))}
                         </div>
                       </div>
-                      <button
-                        onClick={() => {
-                          togglePresenterCaptions();
-                          setShowHostMenu(false);
-                        }}
-                        className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 ${
-                          isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
-                        }`}
-                      >
-                        <span>Live Captions (CC)</span>
-                        <span className="font-semibold text-[#2563EB]">{captionsEnabled ? 'ON' : 'OFF'}</span>
-                      </button>
                       {supportsScreenShare && (
                         <button
                           onClick={() => {
@@ -3127,7 +3084,7 @@ export default function RoomPage() {
           }`}
         >
           {/* Adaptive Studio Toolbar: Top Floating Bar on Tablet/Desktop (>=768px), Thumb-Zone Bottom Dock on Mobile (<768px) */}
-          {canEdit && !openPrivateFile && (
+          {(canEdit || Boolean(openPrivateFile)) && (
             <div className="relative z-20 order-last mx-auto mt-1.5 flex w-full max-w-full shrink-0 items-center justify-center safe-bottom lg:order-first lg:mb-2 lg:mt-0 lg:w-auto lg:pb-0">
               <div
                 className={`no-scrollbar flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto rounded-xl border px-1.5 py-1 shadow-xs lg:flex-wrap lg:justify-center lg:overflow-visible ${
@@ -3561,6 +3518,13 @@ export default function RoomPage() {
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
+                    <a
+                      href={openPrivateFile.objectUrl}
+                      download={openPrivateFile.file.name}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Download className="h-3 w-3" /> Download
+                    </a>
                     <label className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20">
                       <Plus className="h-3 w-3" /> Add private
                       <input type="file" className="hidden" onChange={handleAddPrivateFile} />
@@ -3577,7 +3541,49 @@ export default function RoomPage() {
                   <UniversalFileSurface
                     url={openPrivateFile.objectUrl}
                     filename={openPrivateFile.file.name}
+                    docId={`private:${openPrivateFile.file.id}`}
                     darkMode={store.boardTheme === 'dark'}
+                    canLiveEdit={true}
+                    hasEditRole={true}
+                    canAnnotate={true}
+                    syncedEdit={
+                      openPrivateFile.file.editedText !== undefined ||
+                      openPrivateFile.file.editedTableRows !== undefined
+                        ? {
+                            textContent: openPrivateFile.file.editedText,
+                            tableRows: openPrivateFile.file.editedTableRows,
+                            isTable: Boolean(openPrivateFile.file.editedTableRows?.length),
+                          }
+                        : undefined
+                    }
+                    onSyncEdit={(edit) => {
+                      const updated = {
+                        ...openPrivateFile.file,
+                        ...(edit.textContent !== undefined ? { editedText: edit.textContent } : {}),
+                        ...(edit.tableRows !== undefined ? { editedTableRows: edit.tableRows } : {}),
+                        updatedAt: Date.now(),
+                      };
+                      setOpenPrivateFile((prev) =>
+                        prev && prev.file.id === updated.id ? { ...prev, file: updated } : prev
+                      );
+                      setPrivateFiles((prev) =>
+                        prev.map((f) => (f.id === updated.id ? updated : f))
+                      );
+                      void savePrivateFile(updated);
+                    }}
+                    annotationOverlay={
+                      <AnnotationCanvas
+                        docId={`private:${openPrivateFile.file.id}`}
+                        docVersion={1}
+                        page={1}
+                        canEdit={true}
+                        onCommitOp={() => {
+                          // 100% private local annotations — never broadcast to room WebSocket!
+                        }}
+                        onCursorMove={() => {}}
+                        onAskPin={() => {}}
+                      />
+                    }
                   />
                 </div>
               </div>
@@ -3703,6 +3709,11 @@ export default function RoomPage() {
                       isCreator={isCreator}
                       followPresenter={store.followPresenter}
                       syncState={videoSyncMap[doc.id]}
+                      seekRequest={
+                        videoSeekRequest && videoSeekRequest.docId === doc.id
+                          ? { time: videoSeekRequest.time, nonce: videoSeekRequest.nonce }
+                          : null
+                      }
                       onSyncChange={(isPlaying, currentTime, playbackRate) =>
                         sendWs({
                           type: 'VIDEO_SYNC',
@@ -3723,18 +3734,6 @@ export default function RoomPage() {
               />
             )}
           </div>
-
-          {liveCaption && showCaptions && (
-            <div className="absolute bottom-4 left-1/2 z-20 flex max-w-xl -translate-x-1/2 items-center gap-3 rounded-lg bg-[#18181B]/90 px-4 py-2 text-xs text-white shadow-lg">
-              <span>{liveCaption}</span>
-              <button
-                onClick={() => setShowCaptions(false)}
-                className="text-[10px] text-zinc-400 hover:text-white"
-              >
-                Hide
-              </button>
-            </div>
-          )}
 
           {/* On-Demand Quick Actions Trigger (clears mobile bottom drawing dock cleanly) */}
           <div
@@ -3944,6 +3943,11 @@ export default function RoomPage() {
                   onMuteAuthor={(qId) =>
                     sendWs({ type: 'MUTE_QUESTION_AUTHOR', questionId: qId })
                   }
+                  onJumpToVideoTimestamp={(docId, seconds) => {
+                    handleClosePrivateFile();
+                    handleChangePanelDoc(store.panels[0]?.panelId ?? 'p1', docId, 1);
+                    setVideoSeekRequest({ docId, time: seconds, nonce: Date.now() });
+                  }}
                   onPostReply={({ questionId, parentReplyId, body, attachmentR2Key }) =>
                     sendWs({
                       type: 'QUESTION_REPLY',

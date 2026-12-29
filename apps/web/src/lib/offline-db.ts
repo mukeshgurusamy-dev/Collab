@@ -38,6 +38,9 @@ export interface PrivateFileRecord {
   mimeType: string;
   size: number;
   blob: Blob;
+  editedText?: string;
+  editedTableRows?: string[][];
+  updatedAt?: number;
   createdAt: number;
 }
 

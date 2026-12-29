@@ -470,7 +470,14 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
     set((state) => {
       const updated = state.participants.map((p) =>
         p.id === participantId
-          ? { ...p, can_edit: canEdit ? 1 : 0, role: (canEdit ? 'editor' : 'viewer') as 'editor' | 'viewer' }
+          ? {
+              ...p,
+              can_edit: p.role === 'creator' ? 1 : canEdit ? 1 : 0,
+              role:
+                p.role === 'creator'
+                  ? ('creator' as const)
+                  : ((canEdit ? 'editor' : 'viewer') as 'editor' | 'viewer'),
+            }
           : p
       );
       const isMe = state.me?.id === participantId;

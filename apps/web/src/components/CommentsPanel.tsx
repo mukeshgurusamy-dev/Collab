@@ -28,6 +28,7 @@ interface CommentsPanelProps {
   onResolve: (questionId: string) => void;
   onFlag: (questionId: string) => void;
   onMuteAuthor: (questionId: string) => void;
+  onJumpToVideoTimestamp?: (docId: string, seconds: number) => void;
   onPostReply: (payload: {
     questionId: string;
     parentReplyId: string | null;
@@ -144,6 +145,7 @@ export default function CommentsPanel({
   onResolve,
   onFlag,
   onMuteAuthor,
+  onJumpToVideoTimestamp,
   onPostReply,
   replyAttachmentKey,
   onUploadReplyAttachment,
@@ -475,8 +477,26 @@ export default function CommentsPanel({
                   </span>
                   <div className="min-w-0">
                     <span className="block truncate font-semibold">{authorName}</span>
-                    <span className="block truncate text-[10px] opacity-60">
-                      {docLabel} · p.{q.page}
+                    <span className="flex flex-wrap items-center gap-1.5 text-[10px] opacity-75">
+                      <span className="truncate">
+                        {docLabel}
+                        {q.video_timestamp === null || q.video_timestamp === undefined
+                          ? ` · p.${q.page}`
+                          : ''}
+                      </span>
+                      {q.video_timestamp !== null && q.video_timestamp !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToVideoTimestamp?.(q.doc_id, q.video_timestamp!)}
+                          title={`Jump to ${Math.floor(q.video_timestamp / 60)}:${String(
+                            Math.floor(q.video_timestamp % 60)
+                          ).padStart(2, '0')} in video`}
+                          className="inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-[#2563EB]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#2563EB] hover:bg-[#2563EB] hover:text-white dark:bg-blue-500/20 dark:text-blue-300"
+                        >
+                          ▶ {Math.floor(q.video_timestamp / 60)}:
+                          {String(Math.floor(q.video_timestamp % 60)).padStart(2, '0')}
+                        </button>
+                      )}
                     </span>
                   </div>
                 </div>

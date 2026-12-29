@@ -196,7 +196,7 @@ export function compileReplayTimeline(
   bookmarks: BookmarkRecord[] = [],
   options: { skipPauses?: boolean; filterDocId?: string | null } = {}
 ): CompiledReplayTimeline {
-  const { skipPauses = true, filterDocId = null } = options;
+  const { skipPauses = false, filterDocId = null } = options;
   const docMap = new Map(snapshot.documents.map((d) => [d.id, d]));
 
   interface RawItem {
@@ -228,9 +228,9 @@ export function compileReplayTimeline(
     }
     const durationMs =
       o.kind === 'stroke' || o.kind === 'highlighter'
-        ? 260
+        ? 650
         : o.kind === 'shape' || o.kind === 'text'
-        ? 140
+        ? 450
         : 0;
     raw.push({
       id: `op:${o.op_id}`,
@@ -407,7 +407,7 @@ export function compileReplayTimeline(
         page: 1,
         seq: firstChunk.recorded_up_to_seq || 0,
         rawCreatedAt: firstChunk.created_at || Date.now(),
-        durationMs: Math.min(totalRecMs, 15000),
+        durationMs: Math.max(3000, totalRecMs),
         screenShare: { active: true },
       });
     }
@@ -415,26 +415,35 @@ export function compileReplayTimeline(
 
   raw.sort((a, b) => a.rawCreatedAt - b.rawCreatedAt || a.seq - b.seq);
 
-  // asciinema-style Idle-Time Compression: clamp long silent pauses so revision feels crisp
-  const MAX_IDLE_GAP_MS = skipPauses ? 1800 : 10000;
-  const COMPRESSED_GAP_MS = skipPauses ? 620 : 10000;
-  const MIN_STEP_GAP_MS = 180;
+  // Natural Class Pace by default (stays locked 1:1 with real voice audio & screen recordings);
+  // optional Skip Pauses compresses long dead-air gaps smoothly without strobe-speed racing.
+  const MAX_IDLE_GAP_MS = skipPauses ? 3500 : 45000;
+  const COMPRESSED_GAP_MS = skipPauses ? 1400 : 45000;
+  const MIN_STEP_GAP_MS = skipPauses ? 420 : 500;
 
   const events: TimelineEvent[] = [];
   const chapters: ReplayChapter[] = [];
-  let virtualMs = 250;
+  let virtualMs = 300;
   let lastDocKey = '';
+  let inScreenShare = false;
 
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i];
     if (i > 0) {
       const prev = raw[i - 1];
       const delta = Math.max(0, item.rawCreatedAt - prev.rawCreatedAt);
-      const clampedDelta =
-        delta > MAX_IDLE_GAP_MS
-          ? COMPRESSED_GAP_MS
-          : Math.max(MIN_STEP_GAP_MS, delta);
+      const minGap = Math.max(MIN_STEP_GAP_MS, prev.durationMs);
+      const clampedDelta = inScreenShare
+        ? Math.max(minGap, delta)
+        : delta > MAX_IDLE_GAP_MS
+        ? Math.max(COMPRESSED_GAP_MS, prev.durationMs)
+        : Math.max(minGap, delta);
       virtualMs += clampedDelta;
+    }
+    if (item.type === 'screen_share' && item.screenShare) {
+      inScreenShare = item.screenShare.active;
+    } else if (item.docId !== '__screen_share__' && item.type === 'navigate') {
+      inScreenShare = false;
     }
 
     const ev: TimelineEvent = {
@@ -534,7 +543,7 @@ export function compileReplayTimeline(
   const totalDurationMs = Math.max(
     eventsDurationMs,
     totalAudioDurationMs,
-    filterDocId === '__screen_share__' ? totalRecordingDurationMs : 0
+    totalRecordingDurationMs
   );
   const fallbackDoc =
     (filterDocId ? docMap.get(filterDocId) : undefined) ?? snapshot.documents[0];
@@ -792,10 +801,14 @@ export function renderReplayInkToCanvas(
         const shownText =
           progress < 1 ? t.text.slice(0, Math.max(1, Math.ceil(t.text.length * progress))) : t.text;
         const fs = Math.max(9, (Number(t.fontSize) || 18) * stageScale);
+        const lineH = fs * 1.28;
         ctx.save();
         ctx.fillStyle = adaptColor(t.color);
         ctx.font = `600 ${fs}px Inter, system-ui, -apple-system, sans-serif`;
-        ctx.fillText(shownText, t.x * width, t.y * height);
+        const lines = shownText.split('\n');
+        for (let li = 0; li < lines.length; li++) {
+          ctx.fillText(lines[li], t.x * width, t.y * height + li * lineH);
+        }
         ctx.restore();
       }
     } catch {

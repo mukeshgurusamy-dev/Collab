@@ -395,6 +395,7 @@ const routes = app
 
   .get('/api/rooms/:roomId', async (c) => {
     const roomId = c.req.param('roomId');
+    await ensureD1Schema(c.env.DB);
     const db = drizzle(c.env.DB);
     const rows = await db.select().from(rooms).where(eq(rooms.id, roomId));
     if (rows.length === 0) return c.json({ error: 'Room not found' }, 404);
@@ -416,6 +417,7 @@ const routes = app
       return c.json({ error: 'Too many failed passcode attempts. Wait 1 minute.' }, 429);
     }
 
+    await ensureD1Schema(c.env.DB);
     const db = drizzle(c.env.DB);
     const rows = await db.select().from(rooms).where(eq(rooms.id, roomId));
     if (rows.length === 0) return c.json({ error: 'Room not found' }, 404);
@@ -428,8 +430,29 @@ const routes = app
       return c.json({ error: 'Incorrect 6-character password' }, 401);
     }
 
-    const participantId = crypto.randomUUID();
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+
+    // Reuse existing participant identity if user already has a valid room cookie (preserves role & skips waiting room!)
+    const existingCookie = getCookie(c, `st_room_${roomId}`);
+    if (existingCookie) {
+      try {
+        const prev = await verifyJwt<ParticipantJwtPayload>(
+          existingCookie,
+          getJwtSecret(c.env, c.req.url),
+          'participant'
+        );
+        if (prev.roomId === roomId) {
+          const rejoined = await stub.rejoinParticipant(prev.sub);
+          if (rejoined.ok) {
+            return c.json({ participantId: prev.sub, status: rejoined.status });
+          }
+        }
+      } catch {
+        // Invalid/expired cookie — proceed with normal join
+      }
+    }
+
+    const participantId = crypto.randomUUID();
     const result = await stub.requestJoin({ participantId, displayName });
     if (!result.ok) {
       return c.json({ error: result.error }, 403);
@@ -454,6 +477,84 @@ const routes = app
     });
 
     return c.json({ participantId, status: result.status });
+  })
+
+  // --- Seamless Re-Entry (Creator, Editors & Students can return without password or waiting room!) ---
+  .post('/api/rooms/:roomId/rejoin', async (c) => {
+    const roomId = c.req.param('roomId');
+    await ensureD1Schema(c.env.DB);
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+
+    // 1. Check existing participant cookie for this room
+    const roomCookie = getCookie(c, `st_room_${roomId}`);
+    if (roomCookie) {
+      try {
+        const prev = await verifyJwt<ParticipantJwtPayload>(
+          roomCookie,
+          getJwtSecret(c.env, c.req.url),
+          'participant'
+        );
+        if (prev.roomId === roomId) {
+          const res = await stub.rejoinParticipant(prev.sub);
+          if (res.ok) {
+            return c.json({
+              ok: true,
+              participantId: prev.sub,
+              status: res.status,
+              role: res.role,
+            });
+          }
+        }
+      } catch {
+        // Fall through to creator cookie check
+      }
+    }
+
+    // 2. Check Creator session cookie (allows Creator to return even on another tab/cleared room cookie)
+    const creatorCookie = getCookie(c, 'st_creator');
+    if (creatorCookie) {
+      try {
+        const creator = await verifyJwt<CreatorJwtPayload>(
+          creatorCookie,
+          getJwtSecret(c.env, c.req.url),
+          'creator'
+        );
+        const db = drizzle(c.env.DB);
+        const roomRows = await db.select().from(rooms).where(eq(rooms.id, roomId));
+        if (roomRows.length > 0 && roomRows[0].creatorId === creator.sub) {
+          const res = await stub.rejoinParticipant(creator.sub);
+          if (res.ok) {
+            const participantToken = await signJwt(
+              {
+                sub: creator.sub,
+                roomId,
+                displayName: creator.displayName,
+                role: 'creator',
+                kind: 'participant',
+              },
+              getJwtSecret(c.env, c.req.url)
+            );
+            setCookie(c, `st_room_${roomId}`, participantToken, {
+              httpOnly: true,
+              sameSite: 'Lax',
+              secure: isHttps(c.req.url),
+              path: '/',
+              maxAge: 60 * 60 * 24 * 7,
+            });
+            return c.json({
+              ok: true,
+              participantId: creator.sub,
+              status: res.status,
+              role: 'creator',
+            });
+          }
+        }
+      } catch {
+        // ignore invalid creator cookie
+      }
+    }
+
+    return c.json({ ok: false }, 401);
   })
 
   .get('/api/rooms/:roomId/status', async (c) => {

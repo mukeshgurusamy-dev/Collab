@@ -65,6 +65,7 @@ import VoiceControlBar from '../components/VoiceControlBar';
 import { SelectiveVoiceEngine, type VoicePeerSnapshot } from '../engine/voice-engine';
 import type { VoiceEngineHandle } from '../engine/agora-voice-engine';
 import { focusAudio, type FocusNoiseKind } from '../lib/focus-audio';
+import { saveRecentRoom } from '../lib/recent-rooms';
 import type { RemoteCursorState } from '../engine/CursorOverlay';
 import {
   clearEphemeralLiveDraw,
@@ -252,6 +253,19 @@ export default function RoomPage() {
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
+  const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
+  const leavingIntentionallyRef = useRef(false);
+  const [fileActivity, setFileActivity] = useState<
+    Array<{
+      participantId: string;
+      displayName: string;
+      role: 'creator' | 'editor' | 'viewer';
+      docId: string;
+      page: number;
+      isEditing: boolean;
+      updatedAt: number;
+    }>
+  >([]);
   const voiceEngineRef = useRef<VoiceEngineHandle | null>(null);
   const agoraScreenRef = useRef<{ destroy: () => void } | null>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
@@ -365,6 +379,18 @@ export default function RoomPage() {
                 ws.send(JSON.stringify({ type: 'VOICE_LEAVE' }));
               }
               voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
+            }
+            if (Array.isArray(msg.state.fileActivity)) {
+              setFileActivity(msg.state.fileActivity);
+            }
+            if (msg.state.roomId) {
+              saveRecentRoom({
+                roomId: msg.state.roomId,
+                title: msg.state.title || `Room ${msg.state.roomId}`,
+                ...(msg.state.passcode ? { passcode: msg.state.passcode } : {}),
+                displayName: msg.state.me?.display_name,
+                role: msg.state.me?.role,
+              });
             }
             if (msg.state.me?.role === 'viewer') {
               setVoiceTargetMode((prev) => (prev === 'all' ? 'staff' : prev));
@@ -887,6 +913,11 @@ export default function RoomPage() {
             navigate(`/export/${roomId}`);
             break;
           case 'LEFT_SNAPSHOT_READY':
+          case 'FILE_ACTIVITY_UPDATED':
+            if (Array.isArray(msg.fileActivity)) {
+              setFileActivity(msg.fileActivity);
+            }
+            break;
           case 'ROOM_ENDED':
             closedByUser = true;
             navigate(`/export/${roomId}`);
@@ -912,7 +943,7 @@ export default function RoomPage() {
                   navigate(`/join/${roomId}`, { replace: true });
                   return;
                 }
-                if (info.status === 'left' || info.status === 'removed') {
+                if (info.status === 'removed') {
                   closedByUser = true;
                   navigate(`/export/${roomId}`, { replace: true });
                   return;
@@ -2117,6 +2148,29 @@ export default function RoomPage() {
     });
   }, [lowDataMode, screenStream, isCreator]);
 
+  // Strong accidental-leave browser warning while inside an active classroom
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (leavingIntentionallyRef.current) return;
+      e.preventDefault();
+      e.returnValue = 'You are about to leave the classroom. Are you sure?';
+      return e.returnValue;
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  // Broadcast live file activity so Creator & peers immediately see who is working on which background file
+  useEffect(() => {
+    if (!activeDoc?.id || !store.me) return;
+    sendWs({
+      type: 'FILE_ACTIVITY',
+      docId: activeDoc.id,
+      page: store.activePage || 1,
+      isEditing: Boolean(canEdit),
+    });
+  }, [activeDoc?.id, store.activePage, canEdit, store.me?.id, sendWs]);
+
   const handleSetPanelCount = (count: number) => {
     const existing = store.panels;
     const nextPanels: PanelConfig[] = Array.from({ length: count }, (_, idx) => {
@@ -2685,10 +2739,9 @@ export default function RoomPage() {
                         </button>
                       )}
                       <button
-                        onClick={async () => {
+                        onClick={() => {
                           setShowHostMenu(false);
-                          await flushVoiceRecordingBeforeExit();
-                          sendWs({ type: 'END_ROOM' });
+                          setConfirmLeaveKind('end');
                         }}
                         className="mt-1 w-full cursor-pointer rounded-lg bg-[#FEF2F2] px-2.5 py-2 text-left font-semibold text-[#B91C1C] hover:bg-red-100"
                       >
@@ -2697,10 +2750,9 @@ export default function RoomPage() {
                     </>
                   )}
                   <button
-                    onClick={async () => {
+                    onClick={() => {
                       setShowHostMenu(false);
-                      await flushVoiceRecordingBeforeExit();
-                      sendWs({ type: 'LEAVE_EARLY' });
+                      setConfirmLeaveKind('leave');
                     }}
                     className={`mt-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 font-medium sm:hidden ${
                       isDarkUi ? 'bg-zinc-800 text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
@@ -2733,10 +2785,7 @@ export default function RoomPage() {
 
             {/* Leave */}
             <button
-              onClick={async () => {
-                await flushVoiceRecordingBeforeExit();
-                sendWs({ type: 'LEAVE_EARLY' });
-              }}
+              onClick={() => setConfirmLeaveKind('leave')}
               className={`hidden sm:inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
                 isDarkUi
                   ? 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
@@ -2766,6 +2815,13 @@ export default function RoomPage() {
           >
             {store.documents.map((doc, idx) => {
               const isLive = !openPrivateFile && activeDoc.id === doc.id;
+              const othersOnDoc = fileActivity.filter(
+                (fa) => fa.docId === doc.id && fa.participantId !== store.me?.id
+              );
+              const activityTooltip =
+                othersOnDoc.length > 0
+                  ? `${doc.title} · Working here: ${othersOnDoc.map((o) => o.displayName).join(', ')}`
+                  : doc.title;
               return (
                 <div
                   key={doc.id}
@@ -2774,6 +2830,10 @@ export default function RoomPage() {
                       ? isDarkUi
                         ? 'bg-zinc-100 text-[#18181B]'
                         : 'bg-[#18181B] text-white'
+                      : othersOnDoc.length > 0
+                      ? isDarkUi
+                        ? 'border border-amber-500/60 bg-amber-950/30 text-amber-200 hover:text-white'
+                        : 'border border-amber-400/80 bg-amber-50/70 text-[#18181B]'
                       : isDarkUi
                       ? 'border border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white'
                       : 'border border-[#E2DFD7] bg-white text-[#52525B] hover:text-[#18181B]'
@@ -2784,13 +2844,23 @@ export default function RoomPage() {
                       handleClosePrivateFile();
                       handleChangePanelDoc(store.panels[0]?.panelId ?? 'p1', doc.id, 1);
                     }}
-                    title={doc.title}
+                    title={activityTooltip}
                     className="inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1"
                   >
                     <span className="max-w-[120px] truncate sm:max-w-[180px]">
                       {idx + 1}. {doc.kind === 'whiteboard' ? 'Whiteboard' : doc.title}
                     </span>
                     {isLive && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+                    {othersOnDoc.length > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+                        <span className="max-w-[68px] truncate">
+                          {othersOnDoc.length === 1
+                            ? othersOnDoc[0].displayName
+                            : `${othersOnDoc[0].displayName} +${othersOnDoc.length - 1}`}
+                        </span>
+                      </span>
+                    )}
                   </button>
                   {canEdit && doc.kind !== 'whiteboard' && (
                     <button
@@ -4275,6 +4345,59 @@ export default function RoomPage() {
           }
         }}
       />
+      {/* Strong Leave / End Class Confirmation Dialog */}
+      {confirmLeaveKind && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setConfirmLeaveKind(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl border p-5 shadow-2xl ${
+              isDarkUi
+                ? 'border-zinc-700 bg-[#1B1B20] text-zinc-100'
+                : 'border-[#E2DFD7] bg-white text-[#18181B]'
+            }`}
+          >
+            <h3 className="font-display text-base font-bold">
+              {confirmLeaveKind === 'end'
+                ? 'End classroom for everyone?'
+                : 'You are about to leave the classroom'}
+            </h3>
+            <p className="mt-1.5 text-xs leading-relaxed opacity-80">
+              {confirmLeaveKind === 'end'
+                ? 'This will close the live session for all participants and open the Download Pack.'
+                : 'Are you sure you want to leave? Your role and access are saved — you can come right back anytime without re-entering the password.'}
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmLeaveKind(null)}
+                className={`cursor-pointer rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                  isDarkUi
+                    ? 'border-zinc-700 bg-zinc-900 hover:bg-zinc-800'
+                    : 'border-[#E2DFD7] bg-[#F8F7F4] hover:bg-[#F1EFEA]'
+                }`}
+              >
+                Stay in Class
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const kind = confirmLeaveKind;
+                  leavingIntentionallyRef.current = true;
+                  setConfirmLeaveKind(null);
+                  await flushVoiceRecordingBeforeExit();
+                  sendWs({ type: kind === 'end' ? 'END_ROOM' : 'LEAVE_EARLY' });
+                }}
+                className="cursor-pointer rounded-lg bg-[#DC2626] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+              >
+                {confirmLeaveKind === 'end' ? 'Yes, End Class' : 'Yes, Leave Classroom'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

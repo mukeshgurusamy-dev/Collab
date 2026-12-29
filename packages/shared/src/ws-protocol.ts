@@ -296,6 +296,12 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     targetParticipantId: z.string().min(1).optional(),
     enabled: z.boolean().optional(),
   }),
+  z.object({
+    type: z.literal('FILE_ACTIVITY'),
+    docId: z.string().min(1).max(80),
+    page: z.number().int().min(1).default(1),
+    isEditing: z.boolean().default(false),
+  }),
 ]);
 
 export type ClientWsMessage = z.infer<typeof ClientWsMessageSchema>;

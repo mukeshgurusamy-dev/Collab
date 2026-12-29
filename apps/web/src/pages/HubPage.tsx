@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Copy, Check, LogIn, Plus, UserPlus } from 'lucide-react';
 import { api } from '../lib/api';
 import { BrandLogo } from '../components/BrandLogo';
+import { getRecentRooms, saveRecentRoom, type RecentRoomEntry } from '../lib/recent-rooms';
 
 interface CreatorInfo {
   id: string;
@@ -32,14 +33,18 @@ export default function HubPage() {
   const [copiedField, setCopiedField] = useState<'link' | 'pass' | null>(null);
 
   const [joinRoomId, setJoinRoomId] = useState('');
+  const [recentRooms, setRecentRooms] = useState<RecentRoomEntry[]>(() => getRecentRooms());
 
   useEffect(() => {
-    api.api.auth.me.$get().then(async (res: Response) => {
-      if (res.ok) {
-        const data = await res.json();
-        setCreator(data.creator);
-      }
-    });
+    api.api.auth.me
+      .$get()
+      .then(async (res: Response) => {
+        if (res.ok) {
+          const data = await res.json();
+          setCreator(data.creator);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -114,6 +119,14 @@ export default function HubPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setCreatedRoom({ roomId: data.roomId, title: data.title, passcode: data.passcode });
+        saveRecentRoom({
+          roomId: data.roomId,
+          title: data.title,
+          passcode: data.passcode,
+          displayName: creator?.displayName,
+          role: 'creator',
+        });
+        setRecentRooms(getRecentRooms());
       } else {
         if (res.status === 401) setCreator(null);
         setCreateError((data as any).error ?? 'Could not create room. Please sign in again.');
@@ -382,6 +395,55 @@ export default function HubPage() {
               Continue to password &amp; waiting room
             </button>
           </form>
+
+          {recentRooms.length > 0 && (
+            <div className="mt-6 border-t border-[#E2DFD7] pt-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#71717A]">
+                Recent Classrooms (One-Click Rejoin)
+              </p>
+              <div className="mt-2.5 space-y-2">
+                {recentRooms.slice(0, 5).map((rm) => (
+                  <div
+                    key={rm.roomId}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-[#18181B]">{rm.title}</p>
+                      <p className="mt-0.5 font-mono text-[11px] text-[#71717A]">
+                        {rm.roomId}
+                        {rm.passcode ? ` · Pass: ${rm.passcode}` : ''}
+                        {rm.role ? ` · ${rm.role === 'viewer' ? 'Student' : rm.role}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const r = await fetch(`/api/rooms/${rm.roomId}/rejoin`, {
+                            method: 'POST',
+                            credentials: 'include',
+                          });
+                          if (r.ok) {
+                            const d = (await r.json()) as { status?: string };
+                            if (d.status === 'admitted') {
+                              navigate(`/room/${rm.roomId}`);
+                              return;
+                            }
+                          }
+                        } catch {
+                          // fall through to /join/:id with autofill
+                        }
+                        navigate(`/join/${rm.roomId}`);
+                      }}
+                      className="shrink-0 cursor-pointer rounded-md bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+                    >
+                      Rejoin
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       </main>
     </div>

@@ -34,6 +34,18 @@ export class RoomDO extends DurableObject<Env> {
   private bookmarkHeat = new Map<string, Set<string>>();
   private presenterDocCache: { docId: string; page: number } | null = null;
   private voiceAllowStudentsAll = true;
+  private fileActivityMap = new Map<
+    string,
+    {
+      participantId: string;
+      displayName: string;
+      role: 'creator' | 'editor' | 'viewer';
+      docId: string;
+      page: number;
+      isEditing: boolean;
+      updatedAt: number;
+    }
+  >();
   private voicePeers = new Map<
     string,
     {
@@ -272,6 +284,12 @@ export class RoomDO extends DurableObject<Env> {
 
   private cleanupDepartedParticipant(participantId: string, closeSockets: boolean) {
     this.releaseTurnsHeldBy(participantId);
+    if (this.fileActivityMap.delete(participantId)) {
+      this.broadcastAdmitted({
+        type: 'FILE_ACTIVITY_UPDATED',
+        fileActivity: Array.from(this.fileActivityMap.values()),
+      });
+    }
     if (this.voicePeers.delete(participantId)) {
       this.persistVoiceRoomState();
       this.broadcastAdmitted({
@@ -956,6 +974,46 @@ export class RoomDO extends DurableObject<Env> {
     };
   }
 
+  async rejoinParticipant(participantId: string) {
+    if (this.getMeta('status') === 'ended') {
+      return { ok: false as const, error: 'Classroom has ended' };
+    }
+    const p = await this.getParticipantStatus(participantId);
+    if (!p || p.status === 'declined' || p.status === 'removed') {
+      return { ok: false as const, error: 'Re-entry not permitted' };
+    }
+    if (p.status === 'left') {
+      const restoredCanEdit =
+        p.role === 'creator' || p.role === 'editor' ? 1 : p.can_edit;
+      this.sql.exec(
+        "UPDATE participants SET status = 'admitted', can_edit = ?, left_seq = NULL, left_chunk_index = NULL WHERE id = ?",
+        restoredCanEdit,
+        participantId
+      );
+      this.invalidateParticipantsCache();
+      this.broadcastAdmitted({
+        type: 'PARTICIPANTS_UPDATED',
+        participants: this.sql
+          .exec('SELECT id, display_name, role, status, can_edit FROM participants ORDER BY joined_at ASC')
+          .toArray(),
+      });
+      return {
+        ok: true as const,
+        status: 'admitted' as const,
+        role: p.role,
+        displayName: p.display_name,
+        canEdit: Boolean(restoredCanEdit),
+      };
+    }
+    return {
+      ok: true as const,
+      status: p.status as 'admitted' | 'waiting',
+      role: p.role,
+      displayName: p.display_name,
+      canEdit: Boolean(p.can_edit),
+    };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const participantId = url.searchParams.get('participantId');
@@ -963,7 +1021,11 @@ export class RoomDO extends DurableObject<Env> {
       return new Response('Missing participantId', { status: 400 });
     }
 
-    const participant = await this.getParticipantStatus(participantId);
+    let participant = await this.getParticipantStatus(participantId);
+    if (participant && participant.status === 'left' && this.getMeta('status') !== 'ended') {
+      await this.rejoinParticipant(participantId);
+      participant = await this.getParticipantStatus(participantId);
+    }
     if (
       !participant ||
       participant.status === 'declined' ||
@@ -1036,6 +1098,7 @@ export class RoomDO extends DurableObject<Env> {
         : { mode: 'focus', running: false, remainingSec: 25 * 60, durationSec: 25 * 60, updatedAt: Date.now() },
       polls: this.serializePolls(viewerId),
       voiceRoom: this.serializeVoiceRoom(),
+      fileActivity: Array.from(this.fileActivityMap.values()),
       operations,
       questions: questions.map((q) => ({
         ...q,
@@ -2109,6 +2172,17 @@ export class RoomDO extends DurableObject<Env> {
         });
         break;
       }
+      case 'FILE_ACTIVITY': {
+        this.recordFileActivity(
+          sender.id,
+          attachment.displayName,
+          sender.role as 'creator' | 'editor' | 'viewer',
+          msg.docId,
+          msg.page ?? 1,
+          Boolean(msg.isEditing)
+        );
+        break;
+      }
       case 'LEAVE_EARLY': {
         this.flushUnrecordedDocEditsForDeparture(attachment.displayName);
         const seq = this.getCurrentSeq();
@@ -2116,8 +2190,9 @@ export class RoomDO extends DurableObject<Env> {
           this.sql
             .exec<{ idx: number | null }>('SELECT MAX(chunk_index) as idx FROM recording_chunks')
             .one().idx ?? -1;
+        // Preserve can_edit for Creator & Editors so seamless re-entry keeps their exact role!
         this.sql.exec(
-          "UPDATE participants SET status = 'left', can_edit = 0, left_seq = ?, left_chunk_index = ? WHERE id = ?",
+          "UPDATE participants SET status = 'left', left_seq = ?, left_chunk_index = ? WHERE id = ?",
           seq,
           maxChunk,
           sender.id
@@ -2427,6 +2502,12 @@ export class RoomDO extends DurableObject<Env> {
           this.setMeta('state:presenterScrolls', JSON.stringify(this.presenterScrollsMap));
         }
         this.releaseTurnsHeldBy(closingAtt.participantId);
+        if (this.fileActivityMap.delete(closingAtt.participantId)) {
+          this.broadcastAdmitted({
+            type: 'FILE_ACTIVITY_UPDATED',
+            fileActivity: Array.from(this.fileActivityMap.values()),
+          });
+        }
         if (this.voicePeers.delete(closingAtt.participantId)) {
           this.persistVoiceRoomState();
           this.broadcastAdmitted({
@@ -2444,6 +2525,44 @@ export class RoomDO extends DurableObject<Env> {
         });
       }
     }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    await this.webSocketClose(ws, 1006, 'WebSocket error');
+  }
+
+  private recordFileActivity(
+    participantId: string,
+    displayName: string,
+    role: 'creator' | 'editor' | 'viewer',
+    docId: string,
+    page: number,
+    isEditing: boolean
+  ) {
+    const prev = this.fileActivityMap.get(participantId);
+    const now = Date.now();
+    if (
+      prev &&
+      prev.docId === docId &&
+      prev.page === page &&
+      prev.isEditing === isEditing &&
+      now - prev.updatedAt < 4000
+    ) {
+      return;
+    }
+    this.fileActivityMap.set(participantId, {
+      participantId,
+      displayName,
+      role,
+      docId,
+      page,
+      isEditing,
+      updatedAt: now,
+    });
+    this.broadcastAdmitted({
+      type: 'FILE_ACTIVITY_UPDATED',
+      fileActivity: Array.from(this.fileActivityMap.values()),
+    });
   }
 
   private serializeVoiceRoom() {

@@ -3,6 +3,11 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Clock, Lock, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
 import { BrandLogo } from '../components/BrandLogo';
+import {
+  getRecentRoom,
+  getSavedDisplayName,
+  saveRecentRoom,
+} from '../lib/recent-rooms';
 
 export default function JoinRoomPage() {
   const { roomId = '' } = useParams();
@@ -13,20 +18,50 @@ export default function JoinRoomPage() {
     creatorName: string;
     retentionExpiresAt: number;
   } | null>(null);
-  const [displayName, setDisplayName] = useState('');
-  const [passcode, setPasscode] = useState('');
+  const [displayName, setDisplayName] = useState(() => {
+    const saved = getRecentRoom(roomId);
+    return saved?.displayName || getSavedDisplayName();
+  });
+  const [passcode, setPasscode] = useState(() => getRecentRoom(roomId)?.passcode ?? '');
   const [error, setError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    api.api.rooms[':roomId'].$get({ param: { roomId } }).then(async (res: Response) => {
-      if (res.ok) {
-        setRoomMeta(await res.json());
-      } else {
-        setError('Classroom not found.');
-      }
-    });
-  }, [roomId]);
+    let cancelled = false;
+    // 1. Attempt seamless zero-password re-entry if user was already admitted/creator/left in this room
+    fetch(`/api/rooms/${roomId}/rejoin`, { method: 'POST', credentials: 'include' })
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; status?: string };
+        if (cancelled) return;
+        if (data.ok && data.status === 'admitted') {
+          navigate(`/room/${roomId}`, { replace: true });
+        } else if (data.ok && data.status === 'waiting') {
+          setWaiting(true);
+        }
+      })
+      .catch(() => {});
+
+    // 2. Fetch room title & host info
+    api.api.rooms[':roomId']
+      .$get({ param: { roomId } })
+      .then(async (res: Response) => {
+        if (cancelled) return;
+        if (res.ok) {
+          setRoomMeta(await res.json());
+        } else {
+          setError('Classroom not found.');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError('Could not load classroom info. Please refresh.');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId, navigate]);
 
   useEffect(() => {
     if (!waiting || !roomId) return;
@@ -100,17 +135,27 @@ export default function JoinRoomPage() {
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
+    setSubmitting(true);
     try {
+      const cleanName = displayName.trim();
+      const cleanPass = passcode.trim();
       const res = await api.api.rooms[':roomId'].join.$post({
         param: { roomId },
-        json: { displayName: displayName.trim(), passcode: passcode.trim() },
+        json: { displayName: cleanName, passcode: cleanPass },
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError((data as any).error ?? 'Could not join');
         return;
       }
+      saveRecentRoom({
+        roomId,
+        title: roomMeta?.title ?? `Room ${roomId}`,
+        passcode: cleanPass,
+        displayName: cleanName,
+      });
       if ((data as any).status === 'admitted') {
         navigate(`/room/${roomId}`);
         return;
@@ -119,6 +164,8 @@ export default function JoinRoomPage() {
       setWaiting(true);
     } catch {
       setError('Network error while joining classroom. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
   };
 

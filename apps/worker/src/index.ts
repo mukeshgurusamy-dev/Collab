@@ -1039,16 +1039,13 @@ const routes = app
       if (agoraCert) {
         const ttlSec = 6 * 3600;
         const { RtcTokenBuilder, RtcRole } = agoraToken;
-        const role =
-          scope === 'screen' && statusRow.role !== 'creator'
-            ? RtcRole.SUBSCRIBER
-            : RtcRole.PUBLISHER;
+        // In Agora RTC mode ('rtc'), always use RtcRole.PUBLISHER so subscribe/publish permissions never mismatch
         const built = RtcTokenBuilder.buildTokenWithUserAccount(
           agoraAppId,
           agoraCert,
           channel,
           auth.participant.sub,
-          role,
+          RtcRole.PUBLISHER,
           ttlSec,
           ttlSec
         );

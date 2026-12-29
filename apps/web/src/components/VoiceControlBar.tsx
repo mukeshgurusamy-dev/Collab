@@ -36,7 +36,9 @@ interface VoiceControlBarProps {
   priorityDuckingEnabled: boolean;
   error: string | null;
   autoplayBlocked?: boolean;
+  micAvailable?: boolean;
   onUnlockAudio?: () => void;
+  onRetryMic?: () => void;
   onJoin: () => void;
   onLeave: () => void;
   onToggleMute: () => void;
@@ -87,7 +89,9 @@ export default function VoiceControlBar({
   priorityDuckingEnabled,
   error,
   autoplayBlocked = false,
+  micAvailable = true,
   onUnlockAudio,
+  onRetryMic,
   onJoin,
   onLeave,
   onToggleMute,
@@ -318,6 +322,17 @@ export default function VoiceControlBar({
             >
               <Volume2 className="h-3.5 w-3.5" />
               Tap to Hear Call
+            </button>
+          )}
+          {!micAvailable && onRetryMic && (
+            <button
+              type="button"
+              onClick={onRetryMic}
+              title={error ?? 'Microphone blocked by OS or browser — click to retry'}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-amber-500/70 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300"
+            >
+              <MicOff className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Listen-Only · Retry Mic</span>
             </button>
           )}
         <div

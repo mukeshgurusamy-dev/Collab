@@ -1,7 +1,7 @@
 import AgoraRTC, {
   type IAgoraRTCClient,
   type IAgoraRTCRemoteUser,
-  type IMicrophoneAudioTrack,
+  type ILocalAudioTrack,
   type IRemoteAudioTrack,
 } from 'agora-rtc-sdk-ng';
 import type { VoiceTargetMode } from '@studytogether/shared';
@@ -33,20 +33,37 @@ export interface VoiceEngineHandle {
     durationMs: number;
   } | null>;
   resumePlayback?(): void;
+  retryMicrophone?(): Promise<boolean>;
   destroy(): void;
 }
 
 export interface AgoraVoiceOptions {
   onRenewToken?: () => Promise<string | null>;
   onAutoplayBlocked?: (blocked: boolean) => void;
+  onMicStateChange?: (state: { available: boolean; error: string | null }) => void;
+}
+
+function formatMicError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (/permission denied by system/i.test(raw)) {
+    return 'OS blocked mic (Windows Settings → Privacy → Microphone → Allow browser). Listening still works!';
+  }
+  if (/permission|notallowed|denied/i.test(raw)) {
+    return 'Browser blocked mic (click the lock icon in address bar → Allow Microphone). Listening still works!';
+  }
+  if (/notfound|device|no.*mic/i.test(raw)) {
+    return 'No microphone detected on this device. Joined in Listen-Only mode.';
+  }
+  return raw || 'Microphone unavailable. Joined in Listen-Only mode.';
 }
 
 /**
  * Production Voice Engine powered by Agora Web SDK (`agora-rtc-sdk-ng`).
- * - Global SD-RTN edge network (India PoPs) with automatic 4G/5G/Wi-Fi NAT traversal
- * - Hardware AEC + ANS (Noise Suppression) + AGC + speech_standard Opus preset
- * - Publish-before-mute lifecycle so remote peers always receive `user-published` cleanly
- * - Token renewal, gesture autoplay recovery, string/0 UID volume indicator, and full mixed public class audio recording
+ * - JOIN-FIRST ARCHITECTURE (Google Meet / Discord pattern):
+ *   Joins Agora channel & subscribes to remote speakers FIRST so Listen-Only ALWAYS works even if the OS blocks the mic!
+ * - 2-Stage Mic Acquisition: tries hardware AEC/ANS/AGC speech preset, then plain getUserMedia fallback for older drivers.
+ * - Live `retryMicrophone()` lets users enable their mic without leaving the call.
+ * - Token renewal, gesture autoplay recovery, string/0 UID volume indicator, and mixed public class audio recording.
  */
 export class AgoraVoiceEngine implements VoiceEngineHandle {
   private appId: string;
@@ -58,7 +75,7 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
   private options: AgoraVoiceOptions;
 
   private client: IAgoraRTCClient | null = null;
-  private localTrack: IMicrophoneAudioTrack | null = null;
+  private localTrack: ILocalAudioTrack | null = null;
   private remoteTracks = new Map<string, IRemoteAudioTrack>();
 
   private peers: VoicePeerSnapshot[] = [];
@@ -105,7 +122,7 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
     this.client = client;
 
     try {
-      client.on('user-published', async (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video') => {
+      client.on('user-published', async (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video' | 'datachannel') => {
         if (mediaType !== 'audio') return;
         try {
           await client.subscribe(user, 'audio');
@@ -123,7 +140,7 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
         }
       });
 
-      client.on('user-unpublished', (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video') => {
+      client.on('user-unpublished', (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video' | 'datachannel') => {
         if (mediaType !== 'audio') return;
         this.removeRemoteTrack(String(user.uid));
       });
@@ -146,7 +163,7 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
 
       client.enableAudioVolumeIndicator();
       client.on('volume-indicator', (volumes) => {
-        if (this.isMuted) {
+        if (this.isMuted || !this.localTrack) {
           this.callbacks.onMicLevel?.(0);
           if (this.isSpeaking) {
             this.isSpeaking = false;
@@ -154,7 +171,6 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
           }
           return;
         }
-        // Agora Web SDK v4 reports local user as uid 0 or the string account ID
         const mine = volumes.find(
           (v) => v.uid === 0 || String(v.uid) === '0' || String(v.uid) === this.myId
         );
@@ -167,7 +183,6 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
         }
       });
 
-      // Autoplay recovery: flag blocked state so UI shows "Tap to Enable Audio" & next user gesture unlocks it
       AgoraRTC.onAutoplayFailed = () => {
         this.autoplayBlocked = true;
         this.options.onAutoplayBlocked?.(true);
@@ -184,24 +199,10 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
         window.removeEventListener('keydown', onGesture);
       };
 
-      // Acquire mic track FIRST so if mic permission is denied we never join a ghost Agora channel
-      const localTrack = await AgoraRTC.createMicrophoneAudioTrack({
-        AEC: true,
-        ANS: this.ancEnabled,
-        AGC: this.ancEnabled,
-        encoderConfig: 'speech_standard',
-      });
-      this.localTrack = localTrack;
-
+      // 1. JOIN FIRST so listening works 100% even if the OS blocks the microphone!
       await client.join(this.appId, this.channel, this.token, this.myId);
 
-      // Publish BEFORE muting so remote peers immediately receive `user-published` and subscribe cleanly!
-      await client.publish([localTrack]);
-      if (this.isMuted) {
-        await localTrack.setMuted(true);
-      }
-
-      // Subscribe to any remote users already publishing audio in the channel
+      // 2. Subscribe immediately to everyone already speaking in the room
       for (const remoteUser of client.remoteUsers) {
         if (remoteUser.hasAudio) {
           try {
@@ -219,10 +220,66 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
       }
 
       this.applySelectiveVolumesAndDucking();
+
+      // 3. Acquire & publish microphone gracefully (never aborts the call if OS/browser blocks mic!)
+      await this.tryAcquireAndPublishMic();
     } catch (err) {
       this.destroy();
       throw err;
     }
+  }
+
+  private async tryAcquireAndPublishMic(): Promise<boolean> {
+    if (!this.client) return false;
+    if (this.localTrack) {
+      this.options.onMicStateChange?.({ available: true, error: null });
+      return true;
+    }
+
+    let track: ILocalAudioTrack | null = null;
+    let lastErr: unknown = null;
+
+    // Stage 1: Native Agora hardware-processed speech track
+    try {
+      track = await AgoraRTC.createMicrophoneAudioTrack({
+        AEC: true,
+        ANS: this.ancEnabled,
+        AGC: this.ancEnabled,
+        encoderConfig: 'speech_standard',
+      });
+    } catch (err1) {
+      lastErr = err1;
+      // Stage 2: Plain getUserMedia fallback (handles older Windows/Bluetooth audio drivers that reject speech_standard)
+      try {
+        const rawStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        const rawTrack = rawStream.getAudioTracks()[0];
+        if (rawTrack) {
+          track = AgoraRTC.createCustomAudioTrack({ mediaStreamTrack: rawTrack });
+        }
+      } catch (err2) {
+        lastErr = err2;
+      }
+    }
+
+    if (!track) {
+      const friendly = formatMicError(lastErr);
+      this.options.onMicStateChange?.({ available: false, error: friendly });
+      this.callbacks.onError?.(friendly);
+      return false;
+    }
+
+    this.localTrack = track;
+    // Publish BEFORE muting so remote peers always receive `user-published` cleanly
+    await this.client.publish([track]);
+    if (this.isMuted) {
+      await track.setMuted(true);
+    }
+    this.options.onMicStateChange?.({ available: true, error: null });
+    return true;
+  }
+
+  async retryMicrophone(): Promise<boolean> {
+    return this.tryAcquireAndPublishMic();
   }
 
   private removeRemoteTrack(uid: string) {
@@ -263,6 +320,15 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
     this.isMuted = muted;
     if (this.autoplayBlocked) {
       this.resumePlayback();
+    }
+    if (!muted && !this.localTrack) {
+      // User tried to unmute while in Listen-Only mode -> retry acquiring mic automatically!
+      void this.tryAcquireAndPublishMic().then((ok) => {
+        if (ok && this.localTrack && !this.isMuted) {
+          void this.localTrack.setMuted(false).catch(() => {});
+        }
+      });
+      return;
     }
     if (this.localTrack) {
       void this.localTrack.setMuted(muted).catch((err) => {
@@ -378,7 +444,6 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
-        // Off-screen mix bus (NEVER connected to audioCtx.destination!) so Replay captures Creator + Editors + Students!
         const ctx = new AudioCtx();
         if (ctx.state === 'suspended') {
           void ctx.resume().catch(() => {});

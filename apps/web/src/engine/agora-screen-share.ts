@@ -7,12 +7,16 @@ import AgoraRTC, {
   type IRemoteVideoTrack,
 } from 'agora-rtc-sdk-ng';
 
+export interface AgoraScreenTracks {
+  videoTrack: ILocalVideoTrack | IRemoteVideoTrack | null;
+  audioTrack: ILocalAudioTrack | IRemoteAudioTrack | null;
+}
+
 /**
  * Single-Upload Agora SFU Screen Share Engine.
- * - Presenter encodes ONCE (720p @ 30fps hardware-friendly VP8/H.264, `optimizationMode: 'motion'`)
- *   instead of N separate P2P WebRTC encoders — stays smooth even on older laptops!
- * - Works reliably across 4G/5G/campus firewalls via Agora's global edge network.
- * - Viewers subscribe directly to the edge video + system audio stream with ZERO background MediaRecorder lag.
+ * - Uses official Agora `videoTrack.play(containerEl, { fit: 'contain' })` (eliminates black/blank screen bugs!)
+ * - Presenter encodes ONCE (`720p_2` smooth hardware-friendly VP8, `optimizationMode: 'motion'`)
+ * - Returns a clean `recordingStream` for `SessionRecorder` (auto-saved for Replay & Download Pack)
  */
 export class AgoraScreenShareEngine {
   private client: IAgoraRTCClient | null = null;
@@ -27,7 +31,7 @@ export class AgoraScreenShareEngine {
     token: string | null;
     uid: string;
     onEnded?: () => void;
-  }): Promise<MediaStream> {
+  }): Promise<{ recordingStream: MediaStream; tracks: AgoraScreenTracks }> {
     AgoraRTC.setLogLevel(3);
     const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
     this.client = client;
@@ -60,12 +64,18 @@ export class AgoraScreenShareEngine {
         : [this.localVideoTrack];
       await client.publish(toPublish);
 
-      const combined = new MediaStream();
-      combined.addTrack(this.localVideoTrack.getMediaStreamTrack());
+      const recordingStream = new MediaStream();
+      recordingStream.addTrack(this.localVideoTrack.getMediaStreamTrack());
       if (this.localAudioTrack) {
-        combined.addTrack(this.localAudioTrack.getMediaStreamTrack());
+        recordingStream.addTrack(this.localAudioTrack.getMediaStreamTrack());
       }
-      return combined;
+      return {
+        recordingStream,
+        tracks: {
+          videoTrack: this.localVideoTrack,
+          audioTrack: this.localAudioTrack,
+        },
+      };
     } catch (err) {
       this.destroy();
       throw err;
@@ -77,21 +87,17 @@ export class AgoraScreenShareEngine {
     channel: string;
     token: string | null;
     uid: string;
-    onStream: (stream: MediaStream | null) => void;
+    onTracks: (tracks: AgoraScreenTracks) => void;
   }): Promise<void> {
     AgoraRTC.setLogLevel(3);
     const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
     this.client = client;
 
-    const emitStream = () => {
-      const tracks: MediaStreamTrack[] = [];
-      if (this.remoteVideoTrack) {
-        tracks.push(this.remoteVideoTrack.getMediaStreamTrack());
-      }
-      if (this.remoteAudioTrack) {
-        tracks.push(this.remoteAudioTrack.getMediaStreamTrack());
-      }
-      params.onStream(tracks.length > 0 ? new MediaStream(tracks) : null);
+    const emit = () => {
+      params.onTracks({
+        videoTrack: this.remoteVideoTrack,
+        audioTrack: this.remoteAudioTrack,
+      });
     };
 
     const subscribeUser = async (user: IAgoraRTCRemoteUser, mediaType: 'video' | 'audio') => {
@@ -103,7 +109,7 @@ export class AgoraScreenShareEngine {
         if (mediaType === 'audio' && user.audioTrack) {
           this.remoteAudioTrack = user.audioTrack;
         }
-        emitStream();
+        emit();
       } catch {
         // ignore transient subscribe error
       }
@@ -118,13 +124,13 @@ export class AgoraScreenShareEngine {
     client.on('user-unpublished', (_user, mediaType) => {
       if (mediaType === 'video') this.remoteVideoTrack = null;
       if (mediaType === 'audio') this.remoteAudioTrack = null;
-      emitStream();
+      emit();
     });
 
     client.on('user-left', () => {
       this.remoteVideoTrack = null;
       this.remoteAudioTrack = null;
-      emitStream();
+      emit();
     });
 
     try {
@@ -149,6 +155,12 @@ export class AgoraScreenShareEngine {
     try {
       this.localAudioTrack?.stop();
       this.localAudioTrack?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      this.remoteVideoTrack?.stop();
+      this.remoteAudioTrack?.stop();
     } catch {
       // ignore
     }

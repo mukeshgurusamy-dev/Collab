@@ -8,9 +8,11 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import type { AgoraScreenTracks } from './agora-screen-share';
 
 interface ScreenShareSurfaceProps {
   stream: MediaStream | null;
+  agoraTracks?: AgoraScreenTracks | null;
   isCreator: boolean;
   isRecording?: boolean;
   onStopShare?: () => void;
@@ -18,50 +20,120 @@ interface ScreenShareSurfaceProps {
 
 /**
  * Ultra-smooth, low-CPU Live Screen Share Player (optimized for older laptops & mobile).
- * - Zero background VP9 MediaRecorder re-encoding on viewers (eliminates CPU spikes & RAM leaks)
- * - Hardware-accelerated native <video playsInline autoPlay> decoding
- * - Automatic mobile/desktop autoplay-block detection with a one-tap "Tap to Hear Audio" button
+ * - Renders Agora SFU tracks using official `videoTrack.play(el, { fit: 'contain' })` — ZERO black/blank screens!
+ * - Non-collapsing viewport (`h-[58vh] min-h-[340px] shrink-0`) so it never collapses inside flex layouts.
+ * - Zero background VP9 MediaRecorder re-encoding on viewers.
  */
 export default function ScreenShareSurface({
   stream,
+  agoraTracks = null,
   isCreator,
   isRecording = false,
   onStopShare,
 }: ScreenShareSurfaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const agoraVideoHostRef = useRef<HTMLDivElement>(null);
   const liveVideoRef = useRef<HTMLVideoElement>(null);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [isMuted, setIsMuted] = useState(isCreator);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
-  // Attach live SFU/WebRTC stream
+  const hasAgoraVideo = Boolean(agoraTracks?.videoTrack);
+
+  // 1. Official Agora native track rendering (`videoTrack.play(div, { fit: 'contain' })`) — never black!
   useEffect(() => {
+    const host = agoraVideoHostRef.current;
+    const vTrack = agoraTracks?.videoTrack;
+    if (!host || !vTrack) return;
+    try {
+      vTrack.play(host, { fit: 'contain' });
+      setIsPlaying(true);
+    } catch {
+      // ignore
+    }
+    return () => {
+      try {
+        vTrack.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, [agoraTracks?.videoTrack]);
+
+  // 2. Official Agora remote screen audio playback (for viewers only)
+  useEffect(() => {
+    const aTrack = agoraTracks?.audioTrack;
+    if (!aTrack || isCreator) return;
+    try {
+      if (isMuted) {
+        aTrack.stop();
+      } else {
+        aTrack.play();
+      }
+    } catch {
+      setAutoplayBlocked(true);
+    }
+    return () => {
+      try {
+        aTrack.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, [agoraTracks?.audioTrack, isCreator, isMuted]);
+
+  // 3. Fallback native <video> rendering (when using P2P WebRTC fallback instead of Agora)
+  useEffect(() => {
+    if (hasAgoraVideo) return;
     const vid = liveVideoRef.current;
     if (!vid || !stream) return;
     vid.srcObject = stream;
     vid.muted = isCreator || isMuted;
     setIsPlaying(true);
     setAutoplayBlocked(false);
-    void vid
-      .play()
-      .then(() => setAutoplayBlocked(false))
-      .catch(() => {
-        // Retry muted if browser blocked autoplay with sound, and show Tap to Unmute prompt
-        vid.muted = true;
-        setAutoplayBlocked(!isCreator);
-        void vid.play().catch(() => {});
-      });
-  }, [stream, isCreator]);
 
-  // Keep mute synced cleanly
+    const tryPlay = () => {
+      void vid
+        .play()
+        .then(() => setAutoplayBlocked(false))
+        .catch(() => {
+          vid.muted = true;
+          setAutoplayBlocked(!isCreator);
+          void vid.play().catch(() => {});
+        });
+    };
+
+    if (vid.readyState >= 1) {
+      tryPlay();
+    } else {
+      vid.addEventListener('loadedmetadata', tryPlay, { once: true });
+    }
+    return () => {
+      vid.removeEventListener('loadedmetadata', tryPlay);
+    };
+  }, [stream, isCreator, hasAgoraVideo]);
+
   useEffect(() => {
-    if (liveVideoRef.current) {
+    if (!hasAgoraVideo && liveVideoRef.current) {
       liveVideoRef.current.muted = isCreator || isMuted;
     }
-  }, [isCreator, isMuted]);
+  }, [isCreator, isMuted, hasAgoraVideo]);
 
   const togglePlayPause = () => {
+    if (hasAgoraVideo) {
+      const host = agoraVideoHostRef.current;
+      const vid = host?.querySelector('video');
+      if (!vid) return;
+      if (vid.paused) {
+        void vid.play().catch(() => {});
+        setIsPlaying(true);
+      } else {
+        vid.pause();
+        setIsPlaying(false);
+      }
+      return;
+    }
     const vid = liveVideoRef.current;
     if (!vid) return;
     if (vid.paused) {
@@ -76,6 +148,13 @@ export default function ScreenShareSurface({
   const handleUnlockAudio = () => {
     setIsMuted(false);
     setAutoplayBlocked(false);
+    if (agoraTracks?.audioTrack && !isCreator) {
+      try {
+        agoraTracks.audioTrack.play();
+      } catch {
+        // ignore
+      }
+    }
     const vid = liveVideoRef.current;
     if (vid) {
       vid.muted = false;
@@ -96,10 +175,10 @@ export default function ScreenShareSurface({
   return (
     <div
       ref={containerRef}
-      className="relative flex h-full w-full flex-col overflow-hidden bg-zinc-950 text-white"
+      className="relative flex h-[58vh] min-h-[340px] max-h-[75vh] w-full shrink-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 text-white shadow-md"
     >
       {/* Top Status Bar */}
-      <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/95 px-3 py-2 text-xs">
+      <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/95 px-3 py-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600/20 px-2.5 py-0.5 font-semibold text-red-400">
             <Radio className="h-3 w-3 animate-pulse" />
@@ -136,16 +215,22 @@ export default function ScreenShareSurface({
         </div>
       </div>
 
-      {/* Main Video Viewport */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center bg-black">
-        {stream ? (
+      {/* Main Video Viewport (explicit min-height so Agora player NEVER renders 0x0!) */}
+      <div className="relative flex min-h-[240px] w-full flex-1 items-center justify-center bg-black">
+        {hasAgoraVideo ? (
+          <div
+            ref={agoraVideoHostRef}
+            onClick={togglePlayPause}
+            className="h-full w-full cursor-pointer bg-black"
+          />
+        ) : stream ? (
           <video
             ref={liveVideoRef}
             autoPlay
             playsInline
             muted={isCreator || isMuted}
             onClick={togglePlayPause}
-            className="max-h-full max-w-full cursor-pointer object-contain"
+            className="h-full w-full cursor-pointer object-contain"
           />
         ) : (
           <div className="flex flex-col items-center gap-2 text-center text-xs text-zinc-400">
@@ -159,7 +244,7 @@ export default function ScreenShareSurface({
       </div>
 
       {/* Lightweight Bottom Control Bar */}
-      <div className="flex items-center justify-between border-t border-zinc-800 bg-zinc-900/95 px-3 py-2 text-xs">
+      <div className="flex shrink-0 items-center justify-between border-t border-zinc-800 bg-zinc-900/95 px-3 py-2 text-xs">
         <div className="flex items-center gap-2">
           <button
             type="button"

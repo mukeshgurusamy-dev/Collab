@@ -78,6 +78,7 @@ import {
 } from '../engine/live-presence';
 import { createScreenShareWithMixedAudio, SessionRecorder } from '../engine/recorder';
 import ScreenShareSurface from '../engine/ScreenShareSurface';
+import type { AgoraScreenTracks } from '../engine/agora-screen-share';
 import AnnotationCanvas from '../engine/AnnotationCanvas';
 import UniversalFileSurface from '../engine/UniversalFileSurface';
 import VideoSurface from '../engine/VideoSurface';
@@ -259,6 +260,8 @@ export default function RoomPage() {
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
+  const [voiceMicAvailable, setVoiceMicAvailable] = useState(true);
+  const [agoraScreenTracks, setAgoraScreenTracks] = useState<AgoraScreenTracks | null>(null);
   const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
   const leavingIntentionallyRef = useRef(false);
   const [fileActivity, setFileActivity] = useState<
@@ -1646,6 +1649,13 @@ export default function RoomPage() {
               callbacks,
               {
                 onAutoplayBlocked: (blocked) => setVoiceAutoplayBlocked(blocked),
+                onMicStateChange: ({ available, error }) => {
+                  setVoiceMicAvailable(available);
+                  setVoiceError(error);
+                  if (!available && error) {
+                    store.setBannerNotice(error);
+                  }
+                },
                 onRenewToken: async () => {
                   const res = await fetch(`/api/rooms/${roomId}/voice-token`, {
                     method: 'POST',
@@ -1949,9 +1959,9 @@ export default function RoomPage() {
   );
   sendOfferToViewerRef.current = sendOfferToViewer;
 
-  // Viewer-side resilience: if screen share is active but stream hasn't arrived yet (e.g. 3rd+ viewer or late joiner), request an offer
+  // Viewer-side P2P resilience: ONLY run if Agora Screen Share is NOT active
   useEffect(() => {
-    if (!isScreenShareActive || screenStream || isCreator) return;
+    if (!isScreenShareActive || screenStream || agoraScreenTracks?.videoTrack || isCreator) return;
     const creator = store.participants.find((p) => p.role === 'creator' && p.status === 'admitted');
     if (!creator) return;
     const requestOffer = () => {
@@ -1975,6 +1985,7 @@ export default function RoomPage() {
     if (!isScreenShareActive || isCreator || !store.me) {
       agoraScreenRef.current?.destroy();
       agoraScreenRef.current = null;
+      setAgoraScreenTracks(null);
       return;
     }
     let cancelled = false;
@@ -1998,8 +2009,8 @@ export default function RoomPage() {
           channel: data.channel,
           token: data.token,
           uid: data.uid || store.me!.id,
-          onStream: (s) => {
-            if (!cancelled) setScreenStream(s);
+          onTracks: (tracks) => {
+            if (!cancelled) setAgoraScreenTracks(tracks);
           },
         });
       } catch {
@@ -2010,6 +2021,7 @@ export default function RoomPage() {
       cancelled = true;
       agoraScreenRef.current?.destroy();
       agoraScreenRef.current = null;
+      setAgoraScreenTracks(null);
     };
   }, [isScreenShareActive, isCreator, roomId, store.me?.id]);
 
@@ -2030,13 +2042,15 @@ export default function RoomPage() {
           if (tokenData.mode === 'agora' && tokenData.appId && tokenData.channel && store.me) {
             const { AgoraScreenShareEngine } = await import('../engine/agora-screen-share');
             const engine = new AgoraScreenShareEngine();
-            stream = await engine.startPresenter({
+            const res = await engine.startPresenter({
               appId: tokenData.appId,
               channel: tokenData.channel,
               token: tokenData.token,
               uid: tokenData.uid || store.me.id,
               onEnded: () => stopScreenShare(),
             });
+            stream = res.recordingStream;
+            setAgoraScreenTracks(res.tracks);
             agoraScreenRef.current = engine;
             usingAgoraScreen = true;
           }
@@ -2044,6 +2058,7 @@ export default function RoomPage() {
       } catch (agoraErr) {
         agoraScreenRef.current?.destroy();
         agoraScreenRef.current = null;
+        setAgoraScreenTracks(null);
         const msg = agoraErr instanceof Error ? agoraErr.message : String(agoraErr);
         // If user explicitly cancelled the screen picker, abort immediately instead of opening a 2nd picker
         if (/cancel|permission|notallowed|denied|abort/i.test(msg)) {
@@ -2088,6 +2103,7 @@ export default function RoomPage() {
     recorderRef.current?.stop();
     agoraScreenRef.current?.destroy();
     agoraScreenRef.current = null;
+    setAgoraScreenTracks(null);
     screenCleanupRef.current?.();
     screenCleanupRef.current = null;
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -2480,7 +2496,9 @@ export default function RoomPage() {
                 priorityDuckingEnabled={voiceDucking}
                 error={voiceError}
                 autoplayBlocked={voiceAutoplayBlocked}
+                micAvailable={voiceMicAvailable}
                 onUnlockAudio={() => voiceEngineRef.current?.resumePlayback?.()}
+                onRetryMic={() => void voiceEngineRef.current?.retryMicrophone?.()}
                 onJoin={() => void joinQuietVoice()}
                 onLeave={leaveQuietVoice}
                 onToggleMute={toggleVoiceMute}
@@ -3493,6 +3511,7 @@ export default function RoomPage() {
               ) : (
                 <ScreenShareSurface
                   stream={screenStream}
+                  agoraTracks={agoraScreenTracks}
                   isCreator={isCreator}
                   isRecording={isRecording}
                   onStopShare={isCreator ? stopScreenShare : undefined}

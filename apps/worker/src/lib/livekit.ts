@@ -23,6 +23,9 @@ export async function createLiveKitAccessToken(params: {
   identity: string;
   name: string;
   metadata?: string;
+  canPublish?: boolean;
+  canSubscribe?: boolean;
+  canPublishSources?: string[];
   ttlSeconds?: number;
 }): Promise<string> {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -35,13 +38,14 @@ export async function createLiveKitAccessToken(params: {
     name: params.name,
     nbf: nowSec - 5,
     exp: expSec,
-    jti: params.identity,
+    jti: `${params.identity}-${nowSec}-${crypto.randomUUID().slice(0, 8)}`,
     ...(params.metadata ? { metadata: params.metadata } : {}),
     video: {
       roomJoin: true,
       room: params.roomName,
-      canPublish: true,
-      canSubscribe: true,
+      canPublish: params.canPublish ?? true,
+      canSubscribe: params.canSubscribe ?? true,
+      ...(params.canPublishSources ? { canPublishSources: params.canPublishSources } : {}),
       canPublishData: false,
       canUpdateOwnMetadata: true,
     },

@@ -1,0 +1,30 @@
+# Open-Source Self-Hosted LiveKit SFU Configuration for Collab
+# Repository: https://github.com/livekit/livekit (Apache 2.0)
+
+port: 7880
+log_level: info
+
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50200
+  use_external_ip: true
+  congestion_control:
+    enabled: true
+    allow_pause: true
+
+room:
+  auto_create: true
+  empty_timeout: 300
+  departure_timeout: 20
+  max_participants: 150
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    - mime: video/VP8
+    - mime: video/H264
+
+# Replace with strong generated keys before production deployment:
+# Generate via: docker run --rm livekit/generate --local
+keys:
+  CHANGE_ME_API_KEY: CHANGE_ME_32_CHAR_MINIMUM_API_SECRET_KEY

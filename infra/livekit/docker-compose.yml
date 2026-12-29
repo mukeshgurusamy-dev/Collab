@@ -1,0 +1,25 @@
+services:
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: collab-livekit-sfu
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    command: --config /etc/livekit.yaml
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: collab-livekit-tls
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - LIVEKIT_DOMAIN=${LIVEKIT_DOMAIN:-rtc.example.com}
+    command: caddy reverse-proxy --from https://${LIVEKIT_DOMAIN:-rtc.example.com} --to localhost:7880
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -62,8 +62,11 @@ import NotificationToasts, {
 import PanelGrid from '../components/PanelGrid';
 import RichMathText from '../components/RichMathText';
 import VoiceControlBar from '../components/VoiceControlBar';
-import { SelectiveVoiceEngine, type VoicePeerSnapshot } from '../engine/voice-engine';
-import type { VoiceEngineHandle } from '../engine/agora-voice-engine';
+import {
+  SelectiveVoiceEngine,
+  type VoiceEngineHandle,
+  type VoicePeerSnapshot,
+} from '../engine/voice-engine';
 import { focusAudio, type FocusNoiseKind } from '../lib/focus-audio';
 import { saveRecentRoom } from '../lib/recent-rooms';
 import type { RemoteCursorState } from '../engine/CursorOverlay';
@@ -78,7 +81,7 @@ import {
 } from '../engine/live-presence';
 import { createScreenShareWithMixedAudio, SessionRecorder } from '../engine/recorder';
 import ScreenShareSurface from '../engine/ScreenShareSurface';
-import type { AgoraScreenTracks } from '../engine/agora-screen-share';
+import type { LiveKitScreenTracks } from '../engine/livekit-screen-share';
 import AnnotationCanvas from '../engine/AnnotationCanvas';
 import UniversalFileSurface from '../engine/UniversalFileSurface';
 import VideoSurface from '../engine/VideoSurface';
@@ -261,7 +264,7 @@ export default function RoomPage() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
   const [voiceMicAvailable, setVoiceMicAvailable] = useState(true);
-  const [agoraScreenTracks, setAgoraScreenTracks] = useState<AgoraScreenTracks | null>(null);
+  const [livekitScreenTracks, setLivekitScreenTracks] = useState<LiveKitScreenTracks | null>(null);
   const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
   const leavingIntentionallyRef = useRef(false);
   const [fileActivity, setFileActivity] = useState<
@@ -276,7 +279,7 @@ export default function RoomPage() {
     }>
   >([]);
   const voiceEngineRef = useRef<VoiceEngineHandle | null>(null);
-  const agoraScreenRef = useRef<{ destroy: () => void } | null>(null);
+  const livekitScreenRef = useRef<{ destroy: () => void; unlockPlayback?: () => void } | null>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
   const screenCleanupRef = useRef<(() => void) | null>(null);
   const lastSeenSeqRef = useRef<number>(0);
@@ -1626,9 +1629,20 @@ export default function RoomPage() {
         onError: (msg: string) => setVoiceError(msg),
       };
 
-      // Fetch Voice SFU config from Cloudflare Worker (uses Agora Zero-Card 10k mins/mo when configured, P2P fallback otherwise)
+      const engineOptions = {
+        onAutoplayBlocked: (blocked: boolean) => setVoiceAutoplayBlocked(blocked),
+        onMicStateChange: ({ available, error }: { available: boolean; error: string | null }) => {
+          setVoiceMicAvailable(available);
+          setVoiceError(error);
+          if (!available && error) {
+            store.setBannerNotice(error);
+          }
+        },
+      };
+
+      // Fetch Voice SFU config from Cloudflare Worker (Open-Source LiveKit SFU primary, Listen-Only P2P fallback)
       let engine: VoiceEngineHandle | null = null;
-      let usingAgora = false;
+      let usingLiveKit = false;
       try {
         const tokenRes = await fetch(`/api/rooms/${roomId}/voice-token`, {
           method: 'POST',
@@ -1636,61 +1650,34 @@ export default function RoomPage() {
         });
         if (tokenRes.ok) {
           const tokenData = (await tokenRes.json()) as
-            | { mode: 'agora'; appId: string; channel: string; uid: string; token: string | null }
+            | { mode: 'livekit'; url: string; token: string }
             | { mode: 'p2p' };
-          if (tokenData.mode === 'agora' && tokenData.appId && tokenData.channel) {
-            const { AgoraVoiceEngine } = await import('../engine/agora-voice-engine');
-            const agoraEngine = new AgoraVoiceEngine(
-              tokenData.appId,
-              tokenData.channel,
+          if (tokenData.mode === 'livekit' && tokenData.url && tokenData.token) {
+            const { LiveKitVoiceEngine } = await import('../engine/livekit-voice-engine');
+            const lkEngine = new LiveKitVoiceEngine(
+              tokenData.url,
               tokenData.token,
-              tokenData.uid || store.me.id,
+              store.me.id,
               store.me.role,
               callbacks,
-              {
-                onAutoplayBlocked: (blocked) => setVoiceAutoplayBlocked(blocked),
-                onMicStateChange: ({ available, error }) => {
-                  setVoiceMicAvailable(available);
-                  setVoiceError(error);
-                  if (!available && error) {
-                    store.setBannerNotice(error);
-                  }
-                },
-                onRenewToken: async () => {
-                  const res = await fetch(`/api/rooms/${roomId}/voice-token`, {
-                    method: 'POST',
-                    credentials: 'include',
-                  });
-                  if (!res.ok) return null;
-                  const data = (await res.json()) as { token?: string | null };
-                  return data.token ?? null;
-                },
-              }
+              engineOptions
             );
             try {
-              await agoraEngine.start();
-              engine = agoraEngine;
-              usingAgora = true;
-            } catch (agoraErr) {
-              agoraEngine.destroy();
-              const msg = agoraErr instanceof Error ? agoraErr.message : String(agoraErr);
-              // Re-throw genuine mic permission errors immediately; fall back to P2P for network/token errors
-              if (/permission|notallowed|notfound|microphone|device/i.test(msg)) {
-                throw agoraErr;
-              }
+              await lkEngine.start();
+              engine = lkEngine;
+              usingLiveKit = true;
+            } catch {
+              lkEngine.destroy();
+              // Seamlessly fall back to Join-First P2P WebRTC if self-hosted LiveKit server is offline
             }
           }
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (/permission|notallowed|notfound|microphone|device/i.test(msg)) {
-          throw err;
-        }
-        // Fallback to direct P2P WebRTC if token endpoint unreachable
+      } catch {
+        // Fallback to Join-First P2P WebRTC if token endpoint unreachable
       }
 
       if (!engine) {
-        engine = new SelectiveVoiceEngine(store.me.id, store.me.role, callbacks);
+        engine = new SelectiveVoiceEngine(store.me.id, store.me.role, callbacks, engineOptions);
         await engine.start();
       }
       engine.setAudioPreferences({
@@ -1716,8 +1703,8 @@ export default function RoomPage() {
       }
       store.setBannerNotice(
         store.me.role === 'creator'
-          ? `Joined ${usingAgora ? 'Agora HD' : 'Studio'} Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).`
-          : `Joined ${usingAgora ? 'Agora HD' : 'Studio'} Voice (Hold SPACE to talk or switch to Open Mic).`
+          ? `Joined ${usingLiveKit ? 'LiveKit HD' : 'Studio'} Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).`
+          : `Joined ${usingLiveKit ? 'LiveKit HD' : 'Studio'} Voice (Hold SPACE to talk or switch to Open Mic).`
       );
     } catch (err) {
       const msg =
@@ -1959,9 +1946,9 @@ export default function RoomPage() {
   );
   sendOfferToViewerRef.current = sendOfferToViewer;
 
-  // Viewer-side P2P resilience: ONLY run if Agora Screen Share is NOT active
+  // Viewer-side P2P resilience: ONLY run if LiveKit SFU Screen Share is NOT active
   useEffect(() => {
-    if (!isScreenShareActive || screenStream || agoraScreenTracks?.videoTrack || isCreator) return;
+    if (!isScreenShareActive || screenStream || livekitScreenTracks?.videoTrack || isCreator) return;
     const creator = store.participants.find((p) => p.role === 'creator' && p.status === 'admitted');
     if (!creator) return;
     const requestOffer = () => {
@@ -1978,14 +1965,21 @@ export default function RoomPage() {
       window.clearTimeout(t1);
       window.clearInterval(t2);
     };
-  }, [isScreenShareActive, screenStream, isCreator, store.participants, sendWs]);
+  }, [
+    isScreenShareActive,
+    screenStream,
+    livekitScreenTracks?.videoTrack,
+    isCreator,
+    store.participants,
+    sendWs,
+  ]);
 
-  // Viewer: auto-subscribe to Agora SFU Screen Share (single low-CPU edge stream, zero P2P mesh lag!)
+  // Viewer: auto-subscribe to Open-Source LiveKit SFU Screen Share (AdaptiveStream + VP8 simulcast!)
   useEffect(() => {
     if (!isScreenShareActive || isCreator || !store.me) {
-      agoraScreenRef.current?.destroy();
-      agoraScreenRef.current = null;
-      setAgoraScreenTracks(null);
+      livekitScreenRef.current?.destroy();
+      livekitScreenRef.current = null;
+      setLivekitScreenTracks(null);
       return;
     }
     let cancelled = false;
@@ -1997,38 +1991,36 @@ export default function RoomPage() {
         });
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as
-          | { mode: 'agora'; appId: string; channel: string; uid: string; token: string | null }
+          | { mode: 'livekit'; url: string; token: string }
           | { mode: 'p2p' };
-        if (cancelled || data.mode !== 'agora' || !data.appId || !data.channel) return;
-        const { AgoraScreenShareEngine } = await import('../engine/agora-screen-share');
+        if (cancelled || data.mode !== 'livekit' || !data.url || !data.token) return;
+        const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
         if (cancelled) return;
-        const engine = new AgoraScreenShareEngine();
-        agoraScreenRef.current = engine;
+        const engine = new LiveKitScreenShareEngine();
+        livekitScreenRef.current = engine;
         await engine.startViewer({
-          appId: data.appId,
-          channel: data.channel,
+          url: data.url,
           token: data.token,
-          uid: data.uid || store.me!.id,
           onTracks: (tracks) => {
-            if (!cancelled) setAgoraScreenTracks(tracks);
+            if (!cancelled) setLivekitScreenTracks(tracks);
           },
         });
       } catch {
-        // Fallback P2P requestOffer effect handles delivery if Agora screen share is unavailable
+        // Fallback P2P requestOffer effect handles delivery if LiveKit SFU is unconfigured/offline
       }
     })();
     return () => {
       cancelled = true;
-      agoraScreenRef.current?.destroy();
-      agoraScreenRef.current = null;
-      setAgoraScreenTracks(null);
+      livekitScreenRef.current?.destroy();
+      livekitScreenRef.current = null;
+      setLivekitScreenTracks(null);
     };
   }, [isScreenShareActive, isCreator, roomId, store.me?.id]);
 
   const startScreenShare = async () => {
     try {
       let stream: MediaStream | null = null;
-      let usingAgoraScreen = false;
+      let usingLiveKitScreen = false;
 
       try {
         const tokenRes = await fetch(`/api/rooms/${roomId}/voice-token?scope=screen`, {
@@ -2037,32 +2029,38 @@ export default function RoomPage() {
         });
         if (tokenRes.ok) {
           const tokenData = (await tokenRes.json()) as
-            | { mode: 'agora'; appId: string; channel: string; uid: string; token: string | null }
+            | { mode: 'livekit'; url: string; token: string }
             | { mode: 'p2p' };
-          if (tokenData.mode === 'agora' && tokenData.appId && tokenData.channel && store.me) {
-            const { AgoraScreenShareEngine } = await import('../engine/agora-screen-share');
-            const engine = new AgoraScreenShareEngine();
+          if (tokenData.mode === 'livekit' && tokenData.url && tokenData.token && store.me) {
+            const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
+            const engine = new LiveKitScreenShareEngine();
             const res = await engine.startPresenter({
-              appId: tokenData.appId,
-              channel: tokenData.channel,
+              url: tokenData.url,
               token: tokenData.token,
-              uid: tokenData.uid || store.me.id,
               onEnded: () => stopScreenShare(),
             });
             stream = res.recordingStream;
-            setAgoraScreenTracks(res.tracks);
-            agoraScreenRef.current = engine;
-            usingAgoraScreen = true;
+            setLivekitScreenTracks(res.tracks);
+            livekitScreenRef.current = engine;
+            usingLiveKitScreen = true;
           }
         }
-      } catch (agoraErr) {
-        agoraScreenRef.current?.destroy();
-        agoraScreenRef.current = null;
-        setAgoraScreenTracks(null);
-        const msg = agoraErr instanceof Error ? agoraErr.message : String(agoraErr);
-        // If user explicitly cancelled the screen picker, abort immediately instead of opening a 2nd picker
-        if (/cancel|permission|notallowed|denied|abort/i.test(msg)) {
-          throw agoraErr;
+      } catch (lkErr) {
+        livekitScreenRef.current?.destroy();
+        livekitScreenRef.current = null;
+        setLivekitScreenTracks(null);
+        // Reuse already-selected screen stream for P2P fallback if LiveKit server was offline!
+        const fallback = (lkErr as { fallbackStream?: MediaStream })?.fallbackStream;
+        if (fallback) {
+          stream = fallback;
+          stream.getVideoTracks()[0]?.addEventListener('ended', () => stopScreenShare(), {
+            once: true,
+          });
+        } else {
+          const msg = lkErr instanceof Error ? lkErr.message : String(lkErr);
+          if (/cancel|permission|notallowed|denied|abort/i.test(msg)) {
+            throw lkErr;
+          }
         }
       }
 
@@ -2090,7 +2088,7 @@ export default function RoomPage() {
       }
       recorderRef.current.startWithStream(stream);
 
-      if (!usingAgoraScreen) {
+      if (!usingLiveKitScreen) {
         const viewers = admittedParticipants.filter((p) => p.id !== store.me?.id);
         await Promise.allSettled(viewers.map((viewer) => sendOfferToViewer(viewer.id, stream!)));
       }
@@ -2101,9 +2099,9 @@ export default function RoomPage() {
 
   const stopScreenShare = () => {
     recorderRef.current?.stop();
-    agoraScreenRef.current?.destroy();
-    agoraScreenRef.current = null;
-    setAgoraScreenTracks(null);
+    livekitScreenRef.current?.destroy();
+    livekitScreenRef.current = null;
+    setLivekitScreenTracks(null);
     screenCleanupRef.current?.();
     screenCleanupRef.current = null;
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -3511,7 +3509,8 @@ export default function RoomPage() {
               ) : (
                 <ScreenShareSurface
                   stream={screenStream}
-                  agoraTracks={agoraScreenTracks}
+                  livekitTracks={livekitScreenTracks}
+                  onUnlockLiveKitPlayback={() => livekitScreenRef.current?.unlockPlayback?.()}
                   isCreator={isCreator}
                   isRecording={isRecording}
                   onStopShare={isCreator ? stopScreenShare : undefined}

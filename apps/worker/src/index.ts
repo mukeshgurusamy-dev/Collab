@@ -25,7 +25,6 @@ import {
   type ParticipantJwtPayload,
 } from './lib/crypto.js';
 import { createLiveKitAccessToken } from './lib/livekit.js';
-import agoraToken from 'agora-token';
 
 export { RoomDO };
 
@@ -1018,7 +1017,7 @@ const routes = app
     return c.json({ ok: true, r2Key });
   })
 
-  // --- Voice & Screen Share SFU Token (Agora Zero-Card 10,000 mins/mo or LiveKit SFU, with P2P fallback) ---
+  // --- Voice & Screen Share SFU Token (Open-Source LiveKit SFU primary, with resilient P2P WebRTC fallback) ---
   .post('/api/rooms/:roomId/voice-token', async (c) => {
     const roomId = c.req.param('roomId');
     const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
@@ -1031,38 +1030,6 @@ const routes = app
     }
 
     const scope = c.req.query('scope') === 'screen' ? 'screen' : 'voice';
-    const agoraAppId = c.env.AGORA_APP_ID?.trim();
-    if (agoraAppId) {
-      const channel = scope === 'screen' ? `collab-${roomId}-screen` : `collab-${roomId}`;
-      const agoraCert = c.env.AGORA_APP_CERTIFICATE?.trim();
-      let token: string | null = null;
-      if (agoraCert) {
-        const ttlSec = 6 * 3600;
-        const { RtcTokenBuilder, RtcRole } = agoraToken;
-        // In Agora RTC mode ('rtc'), always use RtcRole.PUBLISHER so subscribe/publish permissions never mismatch
-        const built = RtcTokenBuilder.buildTokenWithUserAccount(
-          agoraAppId,
-          agoraCert,
-          channel,
-          auth.participant.sub,
-          RtcRole.PUBLISHER,
-          ttlSec,
-          ttlSec
-        );
-        if (!built) {
-          return c.json({ mode: 'p2p' as const });
-        }
-        token = built;
-      }
-      return c.json({
-        mode: 'agora' as const,
-        appId: agoraAppId,
-        channel,
-        uid: auth.participant.sub,
-        token,
-      });
-    }
-
     const lkUrl = c.env.LIVEKIT_URL?.trim();
     const lkKey = c.env.LIVEKIT_API_KEY?.trim();
     const lkSecret = c.env.LIVEKIT_API_SECRET?.trim();
@@ -1070,18 +1037,33 @@ const routes = app
       return c.json({ mode: 'p2p' as const });
     }
 
+    // Separate LiveKit rooms for Voice vs Screen Share so one participant joining both
+    // never triggers a DUPLICATE_IDENTITY kick, and only the Creator can publish screen tracks!
+    const roomName = scope === 'screen' ? `collab-${roomId}-screen` : `collab-${roomId}`;
+    const canPublish = scope === 'screen' ? statusRow.role === 'creator' : true;
+    const canPublishSources =
+      scope === 'screen'
+        ? statusRow.role === 'creator'
+          ? ['screen_share', 'screen_share_audio']
+          : []
+        : ['microphone'];
+
     const token = await createLiveKitAccessToken({
       apiKey: lkKey,
       apiSecret: lkSecret,
-      roomName: `collab-${roomId}`,
+      roomName,
       identity: auth.participant.sub,
       name: statusRow.display_name || auth.participant.displayName,
       metadata: JSON.stringify({ role: statusRow.role }),
+      canPublish,
+      canSubscribe: true,
+      canPublishSources,
     });
 
     return c.json({
       mode: 'livekit' as const,
       url: lkUrl,
+      roomName,
       token,
     });
   })

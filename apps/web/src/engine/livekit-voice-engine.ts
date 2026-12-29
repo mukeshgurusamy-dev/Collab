@@ -1,82 +1,48 @@
-import AgoraRTC, {
-  type IAgoraRTCClient,
-  type IAgoraRTCRemoteUser,
-  type ILocalAudioTrack,
-  type IRemoteAudioTrack,
-} from 'agora-rtc-sdk-ng';
+import {
+  AudioPresets,
+  LocalAudioTrack,
+  LogLevel,
+  RemoteAudioTrack,
+  RemoteParticipant,
+  RemoteTrack,
+  RemoteTrackPublication,
+  Room,
+  RoomEvent,
+  Track,
+  createLocalAudioTrack,
+  setLogLevel,
+} from 'livekit-client';
 import type { VoiceTargetMode } from '@studytogether/shared';
 import {
+  formatMicError,
   isPeerTargetingMe,
   type VoiceEngineCallbacks,
+  type VoiceEngineHandle,
+  type VoiceEngineOptions,
   type VoicePeerSnapshot,
 } from './voice-engine';
 
-export interface VoiceEngineHandle {
-  start(): Promise<void>;
-  setMuted(muted: boolean): void;
-  setTarget(targetMode: VoiceTargetMode, targetIds: string[]): void;
-  syncRoomState(peers: VoicePeerSnapshot[], allowStudentsAll: boolean): void;
-  setAudioPreferences(prefs: {
-    spatialEnabled?: boolean;
-    priorityDuckingEnabled?: boolean;
-    ancEnabled?: boolean;
-  }): void;
-  handleSignal(
-    fromParticipantId: string,
-    signalType: 'offer' | 'answer' | 'ice',
-    payload: unknown
-  ): Promise<void>;
-  startClassAudioRecording(): boolean;
-  stopClassAudioRecording(): Promise<{
-    blob: Blob;
-    startedAt: number;
-    durationMs: number;
-  } | null>;
-  resumePlayback?(): void;
-  retryMicrophone?(): Promise<boolean>;
-  destroy(): void;
-}
-
-export interface AgoraVoiceOptions {
-  onRenewToken?: () => Promise<string | null>;
-  onAutoplayBlocked?: (blocked: boolean) => void;
-  onMicStateChange?: (state: { available: boolean; error: string | null }) => void;
-}
-
-function formatMicError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
-  if (/permission denied by system/i.test(raw)) {
-    return 'OS blocked mic (Windows Settings → Privacy → Microphone → Allow browser). Listening still works!';
-  }
-  if (/permission|notallowed|denied/i.test(raw)) {
-    return 'Browser blocked mic (click the lock icon in address bar → Allow Microphone). Listening still works!';
-  }
-  if (/notfound|device|no.*mic/i.test(raw)) {
-    return 'No microphone detected on this device. Joined in Listen-Only mode.';
-  }
-  return raw || 'Microphone unavailable. Joined in Listen-Only mode.';
-}
-
 /**
- * Production Voice Engine powered by Agora Web SDK (`agora-rtc-sdk-ng`).
- * - JOIN-FIRST ARCHITECTURE (Google Meet / Discord pattern):
- *   Joins Agora channel & subscribes to remote speakers FIRST so Listen-Only ALWAYS works even if the OS blocks the mic!
- * - 2-Stage Mic Acquisition: tries hardware AEC/ANS/AGC speech preset, then plain getUserMedia fallback for older drivers.
- * - Live `retryMicrophone()` lets users enable their mic without leaving the call.
- * - Token renewal, gesture autoplay recovery, string/0 UID volume indicator, and mixed public class audio recording.
+ * Production Open-Source LiveKit SFU Voice Engine (`livekit-client`).
+ * - JOIN-FIRST LISTEN-ONLY ARCHITECTURE:
+ *   Connects to LiveKit room & subscribes to all remote speakers FIRST before touching the microphone.
+ *   Even if Windows/OS blocks the mic (`NotAllowedError: Permission denied by system`), listening works 100%!
+ * - Studio Opus RED + DTX + `AudioPresets.speech` + OS `voiceIsolation` + hardware C++ AEC3/NS/AGC.
+ * - ZERO `AudioContext` created during calls -> 0% resampling buzz, keeps Android/iOS in hardware AEC3 mode.
+ * - Selective routing & Teacher Priority Ducking (-12 dB) via native `RemoteAudioTrack.setVolume(0..1)`.
+ * - Isolated off-screen public class audio mix (`MediaStreamAudioDestinationNode`) for Step-by-Step Replay.
  */
-export class AgoraVoiceEngine implements VoiceEngineHandle {
-  private appId: string;
-  private channel: string;
-  private token: string | null;
+export class LiveKitVoiceEngine implements VoiceEngineHandle {
+  private url: string;
+  private token: string;
   private myId: string;
   private myRole: 'creator' | 'editor' | 'viewer';
   private callbacks: VoiceEngineCallbacks;
-  private options: AgoraVoiceOptions;
+  private options: VoiceEngineOptions;
 
-  private client: IAgoraRTCClient | null = null;
-  private localTrack: ILocalAudioTrack | null = null;
-  private remoteTracks = new Map<string, IRemoteAudioTrack>();
+  private room: Room | null = null;
+  private localTrack: LocalAudioTrack | null = null;
+  private remoteTracks = new Map<string, { track: RemoteAudioTrack; el: HTMLMediaElement }>();
 
   private peers: VoicePeerSnapshot[] = [];
   private allowStudentsAll = true;
@@ -84,28 +50,26 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
   private isSpeaking = false;
   private ancEnabled = true;
   private priorityDuckingEnabled = true;
-  private autoplayBlocked = false;
+  private meterTimer: number | null = null;
+  private gestureUnlockCleanup: (() => void) | null = null;
 
-  // Isolated off-screen recording mix (ONLY created when Creator records public class audio — never connected to speakers!)
+  // Off-screen recording mix (ONLY created when Creator records public class audio — never connected to speakers!)
   private recCtx: AudioContext | null = null;
   private recDest: MediaStreamAudioDestinationNode | null = null;
   private recRemoteNodes = new Map<string, { src: MediaStreamAudioSourceNode; gain: GainNode }>();
   private audioRecorder: MediaRecorder | null = null;
   private audioRecChunks: Blob[] = [];
   private audioRecStartedAt = 0;
-  private gestureUnlockCleanup: (() => void) | null = null;
 
   constructor(
-    appId: string,
-    channel: string,
-    token: string | null,
+    url: string,
+    token: string,
     myId: string,
     myRole: 'creator' | 'editor' | 'viewer',
     callbacks: VoiceEngineCallbacks,
-    options: AgoraVoiceOptions = {}
+    options: VoiceEngineOptions = {}
   ) {
-    this.appId = appId;
-    this.channel = channel;
+    this.url = url;
     this.token = token;
     this.myId = myId;
     this.myRole = myRole;
@@ -114,81 +78,67 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
   }
 
   async start(): Promise<void> {
-    if (this.client) return;
+    if (this.room) return;
 
-    AgoraRTC.setLogLevel(3); // Errors only in console
+    setLogLevel(LogLevel.warn);
 
-    const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
-    this.client = client;
+    const room = new Room({
+      adaptiveStream: false,
+      dynacast: true,
+      audioCaptureDefaults: {
+        echoCancellation: true,
+        noiseSuppression: this.ancEnabled,
+        autoGainControl: this.ancEnabled,
+        voiceIsolation: this.ancEnabled,
+        channelCount: 1,
+        sampleRate: 48000,
+      },
+      publishDefaults: {
+        audioPreset: AudioPresets.speech,
+        dtx: true,
+        red: true,
+        stopMicTrackOnMute: false,
+      },
+    });
+    this.room = room;
 
     try {
-      client.on('user-published', async (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video' | 'datachannel') => {
-        if (mediaType !== 'audio') return;
-        try {
-          await client.subscribe(user, 'audio');
-          const remoteTrack = user.audioTrack;
-          if (!remoteTrack) return;
-          const uid = String(user.uid);
-          this.remoteTracks.set(uid, remoteTrack);
-          remoteTrack.play();
-          this.applySelectiveVolumesAndDucking();
-          this.attachRemoteToRecordingMix(uid, remoteTrack);
-        } catch (err) {
-          this.callbacks.onError?.(
-            err instanceof Error ? err.message : 'Failed to subscribe to remote audio'
-          );
-        }
-      });
-
-      client.on('user-unpublished', (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video' | 'datachannel') => {
-        if (mediaType !== 'audio') return;
-        this.removeRemoteTrack(String(user.uid));
-      });
-
-      client.on('user-left', (user: IAgoraRTCRemoteUser) => {
-        this.removeRemoteTrack(String(user.uid));
-      });
-
-      client.on('token-privilege-will-expire', async () => {
-        if (!this.options.onRenewToken || !this.client) return;
-        try {
-          const nextToken = await this.options.onRenewToken();
-          if (nextToken && this.client) {
-            await this.client.renewToken(nextToken);
-          }
-        } catch {
-          // ignore transient renewal errors
-        }
-      });
-
-      client.enableAudioVolumeIndicator();
-      client.on('volume-indicator', (volumes) => {
-        if (this.isMuted || !this.localTrack) {
-          this.callbacks.onMicLevel?.(0);
-          if (this.isSpeaking) {
-            this.isSpeaking = false;
-            this.callbacks.onSpeakingChange(false);
-          }
-          return;
-        }
-        const mine = volumes.find(
-          (v) => v.uid === 0 || String(v.uid) === '0' || String(v.uid) === this.myId
-        );
-        const level = mine ? Math.min(1, mine.level / 55) : 0;
-        this.callbacks.onMicLevel?.(level);
-        const speakingNow = (mine?.level ?? 0) > 5;
-        if (speakingNow !== this.isSpeaking) {
-          this.isSpeaking = speakingNow;
-          this.callbacks.onSpeakingChange(speakingNow);
-        }
-      });
-
-      AgoraRTC.onAutoplayFailed = () => {
-        this.autoplayBlocked = true;
-        this.options.onAutoplayBlocked?.(true);
+      const handleSubscribed = (
+        track: RemoteTrack,
+        _pub: RemoteTrackPublication,
+        participant: RemoteParticipant
+      ) => {
+        if (track.kind !== Track.Kind.Audio || !(track instanceof RemoteAudioTrack)) return;
+        this.attachRemoteAudioTrack(participant.identity, track);
       };
+
+      room.on(RoomEvent.TrackSubscribed, handleSubscribed);
+
+      room.on(RoomEvent.TrackUnsubscribed, (track, _pub, participant) => {
+        if (track.kind !== Track.Kind.Audio) return;
+        this.removeRemoteTrack(participant.identity);
+      });
+
+      room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+        this.removeRemoteTrack(participant.identity);
+      });
+
+      room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        const blocked = !room.canPlaybackAudio;
+        this.options.onAutoplayBlocked?.(blocked);
+      });
+
+      room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+        if (this.isMuted || !this.localTrack) return;
+        const amISpeaking = speakers.some((s) => s.identity === this.myId);
+        if (amISpeaking !== this.isSpeaking) {
+          this.isSpeaking = amISpeaking;
+          this.callbacks.onSpeakingChange(amISpeaking);
+        }
+      });
+
       const onGesture = () => {
-        if (this.autoplayBlocked) {
+        if (this.room && !this.room.canPlaybackAudio) {
           this.resumePlayback();
         }
       };
@@ -199,29 +149,28 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
         window.removeEventListener('keydown', onGesture);
       };
 
-      // 1. JOIN FIRST so listening works 100% even if the OS blocks the microphone!
-      await client.join(this.appId, this.channel, this.token, this.myId);
+      // 1. JOIN FIRST so listening works 100% even if Windows/OS blocks the microphone!
+      await room.connect(this.url, this.token, { autoSubscribe: true });
 
-      // 2. Subscribe immediately to everyone already speaking in the room
-      for (const remoteUser of client.remoteUsers) {
-        if (remoteUser.hasAudio) {
-          try {
-            await client.subscribe(remoteUser, 'audio');
-            if (remoteUser.audioTrack) {
-              const uid = String(remoteUser.uid);
-              this.remoteTracks.set(uid, remoteUser.audioTrack);
-              remoteUser.audioTrack.play();
-              this.attachRemoteToRecordingMix(uid, remoteUser.audioTrack);
-            }
-          } catch {
-            // ignore individual subscribe error
+      void room.startAudio().then(() => {
+        this.options.onAutoplayBlocked?.(!room.canPlaybackAudio);
+      }).catch(() => {
+        this.options.onAutoplayBlocked?.(!room.canPlaybackAudio);
+      });
+
+      // 2. Attach any already-subscribed remote audio tracks in the room
+      for (const participant of room.remoteParticipants.values()) {
+        for (const pub of participant.audioTrackPublications.values()) {
+          if (pub.track && pub.track instanceof RemoteAudioTrack) {
+            this.attachRemoteAudioTrack(participant.identity, pub.track);
           }
         }
       }
 
       this.applySelectiveVolumesAndDucking();
+      this.startMeterLoop();
 
-      // 3. Acquire & publish microphone gracefully (never aborts the call if OS/browser blocks mic!)
+      // 3. Acquire & publish microphone gracefully (never disconnects the call if OS blocks mic!)
       await this.tryAcquireAndPublishMic();
     } catch (err) {
       this.destroy();
@@ -229,64 +178,26 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
     }
   }
 
-  private async tryAcquireAndPublishMic(): Promise<boolean> {
-    if (!this.client) return false;
-    if (this.localTrack) {
-      this.options.onMicStateChange?.({ available: true, error: null });
-      return true;
-    }
-
-    let track: ILocalAudioTrack | null = null;
-    let lastErr: unknown = null;
-
-    // Stage 1: Native Agora hardware-processed speech track
-    try {
-      track = await AgoraRTC.createMicrophoneAudioTrack({
-        AEC: true,
-        ANS: this.ancEnabled,
-        AGC: this.ancEnabled,
-        encoderConfig: 'speech_standard',
-      });
-    } catch (err1) {
-      lastErr = err1;
-      // Stage 2: Plain getUserMedia fallback (handles older Windows/Bluetooth audio drivers that reject speech_standard)
-      try {
-        const rawStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-        const rawTrack = rawStream.getAudioTracks()[0];
-        if (rawTrack) {
-          track = AgoraRTC.createCustomAudioTrack({ mediaStreamTrack: rawTrack });
-        }
-      } catch (err2) {
-        lastErr = err2;
-      }
-    }
-
-    if (!track) {
-      const friendly = formatMicError(lastErr);
-      this.options.onMicStateChange?.({ available: false, error: friendly });
-      this.callbacks.onError?.(friendly);
-      return false;
-    }
-
-    this.localTrack = track;
-    // Publish BEFORE muting so remote peers always receive `user-published` cleanly
-    await this.client.publish([track]);
-    if (this.isMuted) {
-      await track.setMuted(true);
-    }
-    this.options.onMicStateChange?.({ available: true, error: null });
-    return true;
-  }
-
-  async retryMicrophone(): Promise<boolean> {
-    return this.tryAcquireAndPublishMic();
+  private attachRemoteAudioTrack(uid: string, remoteTrack: RemoteAudioTrack) {
+    this.removeRemoteTrack(uid);
+    const el = remoteTrack.attach();
+    el.autoplay = true;
+    el.setAttribute('playsinline', 'true');
+    el.style.display = 'none';
+    document.body.appendChild(el);
+    this.remoteTracks.set(uid, { track: remoteTrack, el });
+    this.applySelectiveVolumesAndDucking();
+    this.attachRemoteToRecordingMix(uid, remoteTrack);
   }
 
   private removeRemoteTrack(uid: string) {
-    const track = this.remoteTracks.get(uid);
-    if (track) {
+    const existing = this.remoteTracks.get(uid);
+    if (existing) {
       try {
-        track.stop();
+        existing.track.detach(existing.el);
+        existing.el.pause();
+        existing.el.srcObject = null;
+        existing.el.remove();
       } catch {
         // ignore
       }
@@ -304,34 +215,129 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
     }
   }
 
-  resumePlayback(): void {
-    this.autoplayBlocked = false;
-    this.options.onAutoplayBlocked?.(false);
-    for (const track of this.remoteTracks.values()) {
+  private startMeterLoop() {
+    if (this.meterTimer !== null) return;
+    let silenceFrames = 0;
+
+    this.meterTimer = window.setInterval(() => {
+      if (!this.room || this.isMuted || !this.localTrack) {
+        this.callbacks.onMicLevel?.(0);
+        if (this.isSpeaking) {
+          this.isSpeaking = false;
+          this.callbacks.onSpeakingChange(false);
+        }
+        return;
+      }
+
+      // LiveKit populates `localParticipant.audioLevel` (0..1) from C++ WebRTC stats with zero AudioContext!
+      const rawLevel = this.room.localParticipant.audioLevel ?? 0;
+      const scaled = Math.min(1, rawLevel * 2.2);
+      this.callbacks.onMicLevel?.(scaled);
+
+      if (rawLevel > 0.03) {
+        silenceFrames = 0;
+        if (!this.isSpeaking) {
+          this.isSpeaking = true;
+          this.callbacks.onSpeakingChange(true);
+        }
+      } else {
+        silenceFrames++;
+        if (this.isSpeaking && silenceFrames >= 4) {
+          this.isSpeaking = false;
+          this.callbacks.onSpeakingChange(false);
+        }
+      }
+    }, 100);
+  }
+
+  private async tryAcquireAndPublishMic(): Promise<boolean> {
+    if (!this.room) return false;
+    if (this.localTrack) {
+      this.options.onMicStateChange?.({ available: true, error: null });
+      return true;
+    }
+
+    let track: LocalAudioTrack | null = null;
+    let lastErr: unknown = null;
+
+    // Stage 1: Native LiveKit hardware-processed speech track (AEC3 + NS + AGC + OS Voice Isolation)
+    try {
+      track = await createLocalAudioTrack({
+        echoCancellation: true,
+        noiseSuppression: this.ancEnabled,
+        autoGainControl: this.ancEnabled,
+        voiceIsolation: this.ancEnabled,
+        channelCount: 1,
+        sampleRate: 48000,
+      });
+    } catch (err1) {
+      lastErr = err1;
+      // Stage 2: Plain getUserMedia fallback for strict Windows/Bluetooth audio drivers
       try {
-        track.play();
-      } catch {
-        // ignore
+        const rawStream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: false,
+        });
+        const rawTrack = rawStream.getAudioTracks()[0];
+        if (rawTrack) {
+          track = new LocalAudioTrack(rawTrack, undefined, false);
+        }
+      } catch (err2) {
+        lastErr = err2;
       }
     }
+
+    if (!track) {
+      const friendly = formatMicError(lastErr);
+      this.options.onMicStateChange?.({ available: false, error: friendly });
+      this.callbacks.onError?.(friendly);
+      return false;
+    }
+
+    this.localTrack = track;
+    await this.room.localParticipant.publishTrack(track, {
+      source: Track.Source.Microphone,
+      audioPreset: AudioPresets.speech,
+      dtx: true,
+      red: true,
+    });
+    if (this.isMuted) {
+      await track.mute();
+    }
+    this.options.onMicStateChange?.({ available: true, error: null });
+    return true;
+  }
+
+  async retryMicrophone(): Promise<boolean> {
+    return this.tryAcquireAndPublishMic();
+  }
+
+  resumePlayback(): void {
+    if (!this.room) return;
+    void this.room
+      .startAudio()
+      .then(() => {
+        this.options.onAutoplayBlocked?.(!this.room?.canPlaybackAudio);
+      })
+      .catch(() => {});
   }
 
   setMuted(muted: boolean): void {
     this.isMuted = muted;
-    if (this.autoplayBlocked) {
+    if (this.room && !this.room.canPlaybackAudio) {
       this.resumePlayback();
     }
     if (!muted && !this.localTrack) {
-      // User tried to unmute while in Listen-Only mode -> retry acquiring mic automatically!
       void this.tryAcquireAndPublishMic().then((ok) => {
         if (ok && this.localTrack && !this.isMuted) {
-          void this.localTrack.setMuted(false).catch(() => {});
+          void this.localTrack.unmute().catch(() => {});
         }
       });
       return;
     }
     if (this.localTrack) {
-      void this.localTrack.setMuted(muted).catch((err) => {
+      const op = muted ? this.localTrack.mute() : this.localTrack.unmute();
+      void op.catch((err) => {
         this.callbacks.onError?.(
           err instanceof Error ? err.message : 'Could not toggle microphone mute'
         );
@@ -364,13 +370,13 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
     }
     if (prefs.ancEnabled !== undefined && prefs.ancEnabled !== this.ancEnabled) {
       this.ancEnabled = prefs.ancEnabled;
-      const mst = this.localTrack?.getMediaStreamTrack();
-      if (mst && typeof mst.applyConstraints === 'function') {
-        void mst
+      if (this.localTrack) {
+        void this.localTrack
           .applyConstraints({
             echoCancellation: true,
             noiseSuppression: this.ancEnabled,
             autoGainControl: this.ancEnabled,
+            voiceIsolation: this.ancEnabled,
           })
           .catch(() => {});
       }
@@ -378,7 +384,7 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
   }
 
   async handleSignal(): Promise<void> {
-    // Agora SD-RTN manages all WebRTC signaling natively
+    // LiveKit SFU manages all WebRTC signaling natively
   }
 
   private applySelectiveVolumesAndDucking() {
@@ -391,23 +397,23 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
         p.targetMode === 'all'
     );
 
-    for (const [uid, track] of this.remoteTracks.entries()) {
+    for (const [uid, entry] of this.remoteTracks.entries()) {
       const peer = this.peers.find((p) => p.participantId === uid);
       if (!peer) {
-        track.setVolume(100);
+        entry.track.setVolume(1.0);
         continue;
       }
       const targetingMe = isPeerTargetingMe(peer, this.myId, this.myRole, this.allowStudentsAll);
-      let vol = targetingMe ? 100 : 0;
+      let vol = targetingMe ? 1.0 : 0.0;
       if (
         targetingMe &&
         this.priorityDuckingEnabled &&
         creatorBroadcasting &&
         peer.role !== 'creator'
       ) {
-        vol = 25;
+        vol = 0.25;
       }
-      track.setVolume(vol);
+      entry.track.setVolume(vol);
 
       const recNode = this.recRemoteNodes.get(uid);
       if (recNode && this.recCtx) {
@@ -417,10 +423,10 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
     }
   }
 
-  private attachRemoteToRecordingMix(uid: string, track: IRemoteAudioTrack) {
+  private attachRemoteToRecordingMix(uid: string, remoteTrack: RemoteAudioTrack) {
     if (!this.recCtx || !this.recDest || this.recRemoteNodes.has(uid)) return;
     try {
-      const mst = track.getMediaStreamTrack();
+      const mst = remoteTrack.mediaStreamTrack;
       if (!mst) return;
       const src = this.recCtx.createMediaStreamSource(new MediaStream([mst]));
       const gain = this.recCtx.createGain();
@@ -435,7 +441,7 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
   }
 
   startClassAudioRecording(): boolean {
-    const mst = this.localTrack?.getMediaStreamTrack();
+    const mst = this.localTrack?.mediaStreamTrack;
     if (!mst || this.audioRecorder) return false;
     if (typeof MediaRecorder === 'undefined') return false;
     try {
@@ -453,8 +459,8 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
         localSrc.connect(dest);
         this.recCtx = ctx;
         this.recDest = dest;
-        for (const [uid, remoteTrack] of this.remoteTracks.entries()) {
-          this.attachRemoteToRecordingMix(uid, remoteTrack);
+        for (const [uid, entry] of this.remoteTracks.entries()) {
+          this.attachRemoteToRecordingMix(uid, entry.track);
         }
         recordStream = dest.stream;
       }
@@ -526,9 +532,11 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
   destroy(): void {
     this.gestureUnlockCleanup?.();
     this.gestureUnlockCleanup = null;
-    AgoraRTC.onAutoplayFailed = undefined;
-    this.autoplayBlocked = false;
     this.options.onAutoplayBlocked?.(false);
+    if (this.meterTimer !== null) {
+      window.clearInterval(this.meterTimer);
+      this.meterTimer = null;
+    }
     if (this.audioRecorder) {
       try {
         this.audioRecorder.stop();
@@ -552,26 +560,22 @@ export class AgoraVoiceEngine implements VoiceEngineHandle {
       this.recCtx = null;
     }
     this.recDest = null;
-    for (const track of this.remoteTracks.values()) {
-      try {
-        track.stop();
-      } catch {
-        // ignore
-      }
+
+    for (const uid of Array.from(this.remoteTracks.keys())) {
+      this.removeRemoteTrack(uid);
     }
-    this.remoteTracks.clear();
+
     if (this.localTrack) {
       try {
         this.localTrack.stop();
-        this.localTrack.close();
       } catch {
         // ignore
       }
       this.localTrack = null;
     }
-    if (this.client) {
-      void this.client.leave().catch(() => {});
-      this.client = null;
+    if (this.room) {
+      void this.room.disconnect().catch(() => {});
+      this.room = null;
     }
     this.isMuted = true;
     this.isSpeaking = false;

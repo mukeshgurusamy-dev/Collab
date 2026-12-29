@@ -18,6 +18,51 @@ export interface VoiceEngineCallbacks {
   onError?: (message: string) => void;
 }
 
+export interface VoiceEngineOptions {
+  onAutoplayBlocked?: (blocked: boolean) => void;
+  onMicStateChange?: (state: { available: boolean; error: string | null }) => void;
+}
+
+export interface VoiceEngineHandle {
+  start(): Promise<void>;
+  setMuted(muted: boolean): void;
+  setTarget(targetMode: VoiceTargetMode, targetIds: string[]): void;
+  syncRoomState(peers: VoicePeerSnapshot[], allowStudentsAll: boolean): void;
+  setAudioPreferences(prefs: {
+    spatialEnabled?: boolean;
+    priorityDuckingEnabled?: boolean;
+    ancEnabled?: boolean;
+  }): void;
+  handleSignal(
+    fromParticipantId: string,
+    signalType: 'offer' | 'answer' | 'ice',
+    payload: unknown
+  ): Promise<void>;
+  startClassAudioRecording(): boolean;
+  stopClassAudioRecording(): Promise<{
+    blob: Blob;
+    startedAt: number;
+    durationMs: number;
+  } | null>;
+  resumePlayback?(): void;
+  retryMicrophone?(): Promise<boolean>;
+  destroy(): void;
+}
+
+export function formatMicError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (/permission denied by system/i.test(raw)) {
+    return 'OS blocked mic (Windows Settings → Privacy → Microphone → Allow browser). Listening still works!';
+  }
+  if (/permission|notallowed|denied/i.test(raw)) {
+    return 'Browser blocked mic (click the lock icon in address bar → Allow Microphone). Listening still works!';
+  }
+  if (/notfound|device|no.*mic/i.test(raw)) {
+    return 'No microphone detected on this device. Joined in Listen-Only mode.';
+  }
+  return raw || 'Microphone unavailable. Joined in Listen-Only mode.';
+}
+
 interface RemotePeerLink {
   participantId: string;
   pc: RTCPeerConnection;
@@ -150,15 +195,15 @@ export function isPeerTargetingMe(
   return false;
 }
 
-export class SelectiveVoiceEngine {
+export class SelectiveVoiceEngine implements VoiceEngineHandle {
   private myId: string;
   private myRole: 'creator' | 'editor' | 'viewer';
   private callbacks: VoiceEngineCallbacks;
+  private options: VoiceEngineOptions;
 
   private audioCtx: AudioContext | null = null;
   private rawStream: MediaStream | null = null;
   private rawTrack: MediaStreamTrack | null = null;
-  private analyser: AnalyserNode | null = null;
   private broadcastMixDest: MediaStreamAudioDestinationNode | null = null;
   private localRecordGain: GainNode | null = null;
   private audioRecorder: MediaRecorder | null = null;
@@ -187,23 +232,50 @@ export class SelectiveVoiceEngine {
   constructor(
     myId: string,
     myRole: 'creator' | 'editor' | 'viewer',
-    callbacks: VoiceEngineCallbacks
+    callbacks: VoiceEngineCallbacks,
+    options: VoiceEngineOptions = {}
   ) {
     this.myId = myId;
     this.myRole = myRole;
     this.targetMode = myRole === 'viewer' ? 'staff' : 'all';
     this.callbacks = callbacks;
+    this.options = options;
   }
 
   /**
-   * Acquires clean hardware-processed microphone (native C++ AEC3 + Neural NS + AGC2 + OS Voice Isolation).
-   * ZERO AudioContext is created during normal voice calls!
-   * - Keeps Android/iOS locked in Hardware Voice Communication Mode (MODE_IN_COMMUNICATION AEC3)
-   * - Zero WebAudio <-> WebRTC dual-clock resampling buzz or high-pitched feedback
-   * - Mic level & speaking state are read directly from WebRTC's own C++ `pc.getStats()` audioLevel!
+   * JOIN-FIRST LISTEN-ONLY ARCHITECTURE:
+   * - Never crashes if Windows/OS blocks the microphone (`NotAllowedError: Permission denied by system`)!
+   * - Joins P2P mesh immediately so listening works 100%, and allows live `retryMicrophone()` recovery.
+   * - ZERO AudioContext is created during normal voice calls (preserves Android/iOS hardware AEC3).
    */
   async start(): Promise<void> {
-    if (this.rawStream) return;
+    this.startMeterLoop();
+
+    if (!this.gestureUnlockCleanup) {
+      const onGesture = () => this.resumeAllRemoteAudio();
+      window.addEventListener('pointerdown', onGesture, { passive: true });
+      window.addEventListener('keydown', onGesture, { passive: true });
+      this.gestureUnlockCleanup = () => {
+        window.removeEventListener('pointerdown', onGesture);
+        window.removeEventListener('keydown', onGesture);
+      };
+    }
+
+    await this.tryAcquireMic();
+    this.applyOutboundRouting();
+  }
+
+  private async tryAcquireMic(): Promise<boolean> {
+    if (this.rawTrack && this.rawTrack.readyState === 'live') {
+      this.options.onMicStateChange?.({ available: true, error: null });
+      return true;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      const msg = 'Microphone API unavailable in this browser. Joined in Listen-Only mode.';
+      this.options.onMicStateChange?.({ available: false, error: msg });
+      this.callbacks.onError?.(msg);
+      return false;
+    }
 
     const audioConstraints: MediaTrackConstraints & { voiceIsolation?: boolean } = {
       echoCancellation: { ideal: true },
@@ -214,41 +286,47 @@ export class SelectiveVoiceEngine {
       voiceIsolation: this.ancEnabled,
     };
 
+    let lastErr: unknown = null;
     try {
       this.rawStream = await navigator.mediaDevices.getUserMedia({
         audio: audioConstraints,
         video: false,
       });
-    } catch {
-      // Fallback for older browsers that reject unknown constraints like voiceIsolation
-      this.rawStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: this.ancEnabled,
-          autoGainControl: this.ancEnabled,
-          channelCount: 1,
-        },
-        video: false,
-      });
+    } catch (err1) {
+      lastErr = err1;
+      try {
+        this.rawStream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: false,
+        });
+      } catch (err2) {
+        lastErr = err2;
+      }
+    }
+
+    if (!this.rawStream) {
+      const friendly = formatMicError(lastErr);
+      this.options.onMicStateChange?.({ available: false, error: friendly });
+      this.callbacks.onError?.(friendly);
+      return false;
     }
 
     this.rawTrack = this.rawStream.getAudioTracks()[0] ?? null;
     if (this.rawTrack) {
       this.rawTrack.enabled = !this.isMuted;
     }
-
-    this.startMeterLoop();
-
-    // Autoplay-policy unlock: retry playing any paused remote <audio> on the next user tap/key
-    const onGesture = () => this.resumeAllRemoteAudio();
-    window.addEventListener('pointerdown', onGesture, { passive: true });
-    window.addEventListener('keydown', onGesture, { passive: true });
-    this.gestureUnlockCleanup = () => {
-      window.removeEventListener('pointerdown', onGesture);
-      window.removeEventListener('keydown', onGesture);
-    };
-
+    this.options.onMicStateChange?.({ available: true, error: null });
     this.applyOutboundRouting();
+    return true;
+  }
+
+  async retryMicrophone(): Promise<boolean> {
+    return this.tryAcquireMic();
+  }
+
+  resumePlayback(): void {
+    this.options.onAutoplayBlocked?.(false);
+    this.resumeAllRemoteAudio();
   }
 
   private ensureSpatialAudioCtx(): AudioContext | null {
@@ -377,6 +455,10 @@ export class SelectiveVoiceEngine {
   setMuted(muted: boolean) {
     this.isMuted = muted;
     this.resumeAllRemoteAudio();
+    if (!muted && !this.rawTrack) {
+      void this.tryAcquireMic();
+      return;
+    }
     if (muted && this.isSpeaking) {
       this.isSpeaking = false;
       this.callbacks.onSpeakingChange(false);
@@ -861,7 +943,6 @@ export class SelectiveVoiceEngine {
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
     }
-    this.analyser = null;
     this.broadcastMixDest = null;
     this.localRecordGain = null;
     this.isMuted = true;

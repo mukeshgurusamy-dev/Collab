@@ -8,84 +8,89 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { AgoraScreenTracks } from './agora-screen-share';
+import type { LiveKitScreenTracks } from './livekit-screen-share';
 
 interface ScreenShareSurfaceProps {
   stream: MediaStream | null;
-  agoraTracks?: AgoraScreenTracks | null;
+  livekitTracks?: LiveKitScreenTracks | null;
+  onUnlockLiveKitPlayback?: () => void;
   isCreator: boolean;
   isRecording?: boolean;
   onStopShare?: () => void;
 }
 
 /**
- * Ultra-smooth, low-CPU Live Screen Share Player (optimized for older laptops & mobile).
- * - Renders Agora SFU tracks using official `videoTrack.play(el, { fit: 'contain' })` — ZERO black/blank screens!
- * - Non-collapsing viewport (`h-[58vh] min-h-[340px] shrink-0`) so it never collapses inside flex layouts.
- * - Zero background VP9 MediaRecorder re-encoding on viewers.
+ * Ultra-smooth, low-CPU Live Screen Share Player powered by Open-Source LiveKit SFU (with P2P fallback).
+ * - Attaches LiveKit `videoTrack` directly to a dedicated `<video muted>` element (`vTrack.attach(videoEl)`):
+ *   1) Registers with LiveKit AdaptiveStream so slow laptops/phones automatically receive lightweight VP8 layers.
+ *   2) Separating `<video muted>` from `<audio>` guarantees browser audio-autoplay policies NEVER freeze or black-out video!
+ * - Non-collapsing viewport (`h-[58vh] min-h-[340px] shrink-0`) so sibling flex panels never collapse it to 0px.
  */
 export default function ScreenShareSurface({
   stream,
-  agoraTracks = null,
+  livekitTracks = null,
+  onUnlockLiveKitPlayback,
   isCreator,
   isRecording = false,
   onStopShare,
 }: ScreenShareSurfaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const agoraVideoHostRef = useRef<HTMLDivElement>(null);
   const liveVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [isMuted, setIsMuted] = useState(isCreator);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
-  const hasAgoraVideo = Boolean(agoraTracks?.videoTrack);
+  const hasLiveKitVideo = Boolean(livekitTracks?.videoTrack);
 
-  // 1. Official Agora native track rendering (`videoTrack.play(div, { fit: 'contain' })`) — never black!
+  // 1. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — enables AdaptiveStream & hardware VP8 decode
   useEffect(() => {
-    const host = agoraVideoHostRef.current;
-    const vTrack = agoraTracks?.videoTrack;
-    if (!host || !vTrack) return;
-    try {
-      vTrack.play(host, { fit: 'contain' });
-      setIsPlaying(true);
-    } catch {
-      // ignore
-    }
+    const vid = liveVideoRef.current;
+    const vTrack = livekitTracks?.videoTrack;
+    if (!vid || !vTrack) return;
+
+    vTrack.attach(vid);
+    vid.muted = true; // Audio travels on separate <audio> track -> video autoplay can NEVER be blocked!
+    setIsPlaying(true);
+    void vid.play().catch(() => {});
+
     return () => {
       try {
-        vTrack.stop();
+        vTrack.detach(vid);
       } catch {
         // ignore
       }
     };
-  }, [agoraTracks?.videoTrack]);
+  }, [livekitTracks?.videoTrack]);
 
-  // 2. Official Agora remote screen audio playback (for viewers only)
+  // 2. Official LiveKit remote system/tab audio attachment (viewers only)
   useEffect(() => {
-    const aTrack = agoraTracks?.audioTrack;
-    if (!aTrack || isCreator) return;
-    try {
-      if (isMuted) {
-        aTrack.stop();
-      } else {
-        aTrack.play();
-      }
-    } catch {
-      setAutoplayBlocked(true);
+    const aud = remoteAudioRef.current;
+    const aTrack = livekitTracks?.audioTrack;
+    if (!aud || !aTrack || isCreator) return;
+
+    aTrack.attach(aud);
+    aud.muted = isMuted;
+    if (!isMuted) {
+      void aud
+        .play()
+        .then(() => setAutoplayBlocked(false))
+        .catch(() => setAutoplayBlocked(true));
     }
+
     return () => {
       try {
-        aTrack.stop();
+        aTrack.detach(aud);
       } catch {
         // ignore
       }
     };
-  }, [agoraTracks?.audioTrack, isCreator, isMuted]);
+  }, [livekitTracks?.audioTrack, isCreator, isMuted]);
 
-  // 3. Fallback native <video> rendering (when using P2P WebRTC fallback instead of Agora)
+  // 3. Fallback native <video> rendering (when running in serverless P2P WebRTC mode)
   useEffect(() => {
-    if (hasAgoraVideo) return;
+    if (hasLiveKitVideo) return;
     const vid = liveVideoRef.current;
     if (!vid || !stream) return;
     vid.srcObject = stream;
@@ -112,28 +117,18 @@ export default function ScreenShareSurface({
     return () => {
       vid.removeEventListener('loadedmetadata', tryPlay);
     };
-  }, [stream, isCreator, hasAgoraVideo]);
+  }, [stream, isCreator, hasLiveKitVideo]);
 
   useEffect(() => {
-    if (!hasAgoraVideo && liveVideoRef.current) {
+    if (!hasLiveKitVideo && liveVideoRef.current) {
       liveVideoRef.current.muted = isCreator || isMuted;
     }
-  }, [isCreator, isMuted, hasAgoraVideo]);
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = isCreator || isMuted;
+    }
+  }, [isCreator, isMuted, hasLiveKitVideo]);
 
   const togglePlayPause = () => {
-    if (hasAgoraVideo) {
-      const host = agoraVideoHostRef.current;
-      const vid = host?.querySelector('video');
-      if (!vid) return;
-      if (vid.paused) {
-        void vid.play().catch(() => {});
-        setIsPlaying(true);
-      } else {
-        vid.pause();
-        setIsPlaying(false);
-      }
-      return;
-    }
     const vid = liveVideoRef.current;
     if (!vid) return;
     if (vid.paused) {
@@ -148,16 +143,16 @@ export default function ScreenShareSurface({
   const handleUnlockAudio = () => {
     setIsMuted(false);
     setAutoplayBlocked(false);
-    if (agoraTracks?.audioTrack && !isCreator) {
-      try {
-        agoraTracks.audioTrack.play();
-      } catch {
-        // ignore
-      }
+    onUnlockLiveKitPlayback?.();
+    if (remoteAudioRef.current && !isCreator) {
+      remoteAudioRef.current.muted = false;
+      void remoteAudioRef.current.play().catch(() => {});
     }
     const vid = liveVideoRef.current;
     if (vid) {
-      vid.muted = false;
+      if (!hasLiveKitVideo) {
+        vid.muted = false;
+      }
       void vid.play().catch(() => {});
     }
   };
@@ -177,6 +172,9 @@ export default function ScreenShareSurface({
       ref={containerRef}
       className="relative flex h-[58vh] min-h-[340px] max-h-[75vh] w-full shrink-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 text-white shadow-md"
     >
+      {/* Dedicated hidden audio element for LiveKit remote screen-share audio */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
       {/* Top Status Bar */}
       <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/95 px-3 py-2 text-xs">
         <div className="flex items-center gap-2">
@@ -184,6 +182,11 @@ export default function ScreenShareSurface({
             <Radio className="h-3 w-3 animate-pulse" />
             Live Screen Share
           </span>
+          {hasLiveKitVideo && (
+            <span className="hidden md:inline-flex items-center rounded-full bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
+              LiveKit Adaptive HD
+            </span>
+          )}
           {isCreator && isRecording && (
             <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-600/20 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
               Auto-saving for Replay &amp; Download
@@ -215,20 +218,14 @@ export default function ScreenShareSurface({
         </div>
       </div>
 
-      {/* Main Video Viewport (explicit min-height so Agora player NEVER renders 0x0!) */}
+      {/* Main Video Viewport (explicit min-height so video player NEVER collapses to 0x0!) */}
       <div className="relative flex min-h-[240px] w-full flex-1 items-center justify-center bg-black">
-        {hasAgoraVideo ? (
-          <div
-            ref={agoraVideoHostRef}
-            onClick={togglePlayPause}
-            className="h-full w-full cursor-pointer bg-black"
-          />
-        ) : stream ? (
+        {hasLiveKitVideo || stream ? (
           <video
             ref={liveVideoRef}
             autoPlay
             playsInline
-            muted={isCreator || isMuted}
+            muted={hasLiveKitVideo ? true : isCreator || isMuted}
             onClick={togglePlayPause}
             className="h-full w-full cursor-pointer object-contain"
           />
@@ -260,11 +257,16 @@ export default function ScreenShareSurface({
               onClick={() => {
                 setAutoplayBlocked(false);
                 setIsMuted((m) => !m);
+                onUnlockLiveKitPlayback?.();
               }}
               title={isMuted ? 'Unmute screen audio' : 'Mute screen audio'}
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 hover:bg-zinc-700"
             >
-              {isMuted ? <VolumeX className="h-3.5 w-3.5 text-zinc-400" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-400" />}
+              {isMuted ? (
+                <VolumeX className="h-3.5 w-3.5 text-zinc-400" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+              )}
               <span className="text-[11px]">{isMuted ? 'Muted' : 'Audio On'}</span>
             </button>
           )}

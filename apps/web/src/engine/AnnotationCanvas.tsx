@@ -440,10 +440,14 @@ export default function AnnotationCanvas({
           const px = t.x * rect.width;
           const py = t.y * rect.height;
           const scaledFont = Math.max(9, t.fontSize * stageScale);
+          const lineH = scaledFont * 1.28;
           ctx.save();
           ctx.font = `600 ${scaledFont}px Inter, system-ui, sans-serif`;
           ctx.fillStyle = adaptColor(t.color);
-          ctx.fillText(t.text, px, py);
+          const lines = String(t.text ?? '').split('\n');
+          for (let li = 0; li < lines.length; li++) {
+            ctx.fillText(lines[li], px, py + li * lineH);
+          }
           ctx.restore();
         }
       }
@@ -754,7 +758,95 @@ export default function AnnotationCanvas({
       ];
     };
 
+    const commitTextEditorNow = () => {
+      const ed = textEditorRef.current;
+      if (!ed) return;
+      const trimmed = ed.value.trim();
+      if (trimmed) {
+        const { draftMode: isDraft, me } = useRoomStore.getState();
+        if (ed.mode === 'create') {
+          const opId = crypto.randomUUID();
+          const payload = {
+            x: ed.x,
+            y: ed.y,
+            text: trimmed,
+            color: ed.color,
+            fontSize: ed.fontSize,
+          };
+          const newOp = {
+            seq: -1,
+            opId,
+            authorId: me?.id ?? 'me',
+            docId,
+            docVersion,
+            page,
+            kind: 'text',
+            payload,
+          };
+          if (isDraft) {
+            useRoomStore.getState().addStagedOperation(newOp);
+          } else {
+            useRoomStore.getState().addOperation(newOp);
+            onCommitOpRef.current({
+              opId,
+              docId,
+              docVersion,
+              page,
+              kind: 'text',
+              payload,
+            });
+          }
+        } else if (ed.targetOpId) {
+          const opId = crypto.randomUUID();
+          const payload = {
+            targetOpId: ed.targetOpId,
+            text: trimmed,
+            color: ed.color,
+            fontSize: ed.fontSize,
+          };
+          const newOp = {
+            seq: -1,
+            opId,
+            authorId: me?.id ?? 'me',
+            docId,
+            docVersion,
+            page,
+            kind: 'edit_text',
+            payload,
+          };
+          if (isDraft) {
+            useRoomStore.getState().addStagedOperation(newOp);
+          } else {
+            useRoomStore.getState().addOperation(newOp);
+            onCommitOpRef.current({
+              opId,
+              docId,
+              docVersion,
+              page,
+              kind: 'edit_text',
+              payload,
+            });
+          }
+        }
+      }
+      setTextEditor(null);
+    };
+
+    const activePointers = new Set<number>();
+
     const onPointerDown = (e: PointerEvent) => {
+      activePointers.add(e.pointerId);
+      // 2-finger pinch/scroll: cancel active draw cleanly so mobile zoom/scroll feels natural
+      if (activePointers.size >= 2) {
+        if (isDrawingRef.current) {
+          isDrawingRef.current = false;
+          currentPointsRef.current = [];
+          shapeStartRef.current = null;
+          shapeEndRef.current = null;
+          activePointerIdRef.current = null;
+        }
+        return;
+      }
       if (!e.isPrimary || e.button > 0) return;
       const { tool } = useRoomStore.getState();
       const pt = normalize(e.clientX, e.clientY, e.pressure);
@@ -765,6 +857,14 @@ export default function AnnotationCanvas({
       }
       if (!canEdit) return;
       activePointerIdRef.current = e.pointerId;
+      // Lock pointer capture on touch/pen/mouse so mobile PDF & tall-file scroll containers NEVER hijack strokes!
+      if (tool !== 'text') {
+        try {
+          active.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore if synthetic pointer
+        }
+      }
 
       if (tool === 'select') {
         const hitW = 16 / Math.max(1, container.clientWidth || stageSizeRef.current.width || 900);
@@ -878,7 +978,8 @@ export default function AnnotationCanvas({
           }
         }
         if (textEditorRef.current) {
-          setTextEditor(null);
+          // Auto-commit current inline text when tapping elsewhere instead of silently deleting it!
+          commitTextEditorNow();
           return;
         }
         const { color, fontSize } = useRoomStore.getState();
@@ -1082,17 +1183,41 @@ export default function AnnotationCanvas({
       }
     };
 
+    const onPointerUpWrapped = (e: PointerEvent) => {
+      activePointers.delete(e.pointerId);
+      try {
+        if (active.hasPointerCapture(e.pointerId)) {
+          active.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      onPointerUp(e);
+    };
+
+    const onPointerCancelWrapped = (e: PointerEvent) => {
+      activePointers.delete(e.pointerId);
+      try {
+        if (active.hasPointerCapture(e.pointerId)) {
+          active.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      onPointerCancel(e);
+    };
+
     active.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('pointerup', onPointerUpWrapped);
+    window.addEventListener('pointercancel', onPointerCancelWrapped);
 
     return () => {
       cancelAnimationFrame(rafId);
       active.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('pointerup', onPointerUpWrapped);
+      window.removeEventListener('pointercancel', onPointerCancelWrapped);
     };
   }, [canEdit, docId, docVersion, page]);
 
@@ -1111,11 +1236,16 @@ export default function AnnotationCanvas({
       ? 'cursor-pointer'
       : 'cursor-crosshair';
 
+  const canvasTouchAction =
+    (canEdit && activeTool !== 'select') || activeTool === 'ask_pin'
+      ? 'none'
+      : 'pan-x pan-y pinch-zoom';
+
   return (
     <div
       ref={containerRef}
       className="relative h-full w-full select-none"
-      style={{ touchAction: canEdit || activeTool === 'ask_pin' ? 'none' : 'pan-x pan-y pinch-zoom' }}
+      style={{ touchAction: canvasTouchAction }}
     >
       <div
         style={
@@ -1127,12 +1257,17 @@ export default function AnnotationCanvas({
                 width: `${viewportBox.vpW}px`,
                 height: `${viewportBox.vpH}px`,
                 overflow: 'hidden',
+                touchAction: canvasTouchAction,
               }
-            : { position: 'absolute', inset: 0 }
+            : { position: 'absolute', inset: 0, touchAction: canvasTouchAction }
         }
       >
         <canvas ref={staticCanvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
-        <canvas ref={activeCanvasRef} className={`absolute inset-0 h-full w-full ${cursorClass}`} />
+        <canvas
+          ref={activeCanvasRef}
+          style={{ touchAction: canvasTouchAction }}
+          className={`absolute inset-0 h-full w-full ${cursorClass}`}
+        />
       </div>
 
       {/* Selected Element Quick-Style & Text Edit Pill (resize strokes/shapes/text or edit text) */}
@@ -1349,18 +1484,74 @@ export default function AnnotationCanvas({
             setTextEditor(null);
           }}
           style={{
-            left: `${Math.min(68, Math.max(2, textEditor.x * 100))}%`,
-            top: `${Math.min(86, Math.max(8, textEditor.y * 100))}%`,
+            left: `${Math.min(82, Math.max(2, textEditor.x * 100))}%`,
+            top: `${Math.min(88, Math.max(6, textEditor.y * 100))}%`,
           }}
-          className={`pointer-events-auto absolute z-40 flex max-w-[calc(100%-1rem)] -translate-y-1/2 flex-wrap items-center gap-1 rounded-lg border border-[#2563EB] p-1.5 shadow-lg sm:flex-nowrap sm:p-1 ${
-            boardTheme === 'dark' ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-[#18181B]'
-          }`}
+          className="pointer-events-auto absolute z-40 flex max-w-[calc(100%-1rem)] flex-col items-start gap-1"
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
-          <input
-            autoFocus
+          {/* Floating compact formatting pill above the inline text */}
+          <div
+            className={`flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] shadow-md ${
+              boardTheme === 'dark'
+                ? 'border-zinc-700 bg-zinc-900/95 text-zinc-100'
+                : 'border-[#E2DFD7] bg-white/95 text-[#18181B]'
+            }`}
+          >
+            <button
+              type="button"
+              title="Decrease font size"
+              onClick={() =>
+                setTextEditor((prev) =>
+                  prev ? { ...prev, fontSize: Math.max(12, prev.fontSize - 2) } : null
+                )
+              }
+              className="cursor-pointer rounded border border-current/20 px-1.5 py-0.5 font-bold hover:bg-blue-500/10"
+            >
+              A-
+            </button>
+            <span className="font-mono font-semibold">{textEditor.fontSize}px</span>
+            <button
+              type="button"
+              title="Increase font size"
+              onClick={() =>
+                setTextEditor((prev) =>
+                  prev ? { ...prev, fontSize: Math.min(64, prev.fontSize + 2) } : null
+                )
+              }
+              className="cursor-pointer rounded border border-current/20 px-1.5 py-0.5 font-bold hover:bg-blue-500/10"
+            >
+              A+
+            </button>
+            <button
+              type="submit"
+              className="cursor-pointer rounded bg-[#2563EB] px-2 py-0.5 font-semibold text-white hover:bg-[#1D4ED8]"
+            >
+              Done
+            </button>
+            <button
+              type="button"
+              onClick={() => setTextEditor(null)}
+              className={`cursor-pointer rounded px-1.5 py-0.5 ${
+                boardTheme === 'dark'
+                  ? 'text-zinc-300 hover:bg-zinc-800 hover:text-white'
+                  : 'text-[#52525B] hover:bg-[#F1EFEA]'
+              }`}
+            >
+              Cancel
+            </button>
+          </div>
+          {/* Direct WYSIWYG transparent multi-line textarea (min 16px prevents iOS Safari auto-zoom) */}
+          <textarea
+            ref={(el) => {
+              if (el && document.activeElement !== el) {
+                el.focus();
+                el.setSelectionRange(el.value.length, el.value.length);
+              }
+            }}
+            rows={Math.max(1, textEditor.value.split('\n').length)}
             value={textEditor.value}
             onChange={(e) =>
               setTextEditor((prev) => (prev ? { ...prev, value: e.target.value } : null))
@@ -1369,55 +1560,24 @@ export default function AnnotationCanvas({
               if (e.key === 'Escape') {
                 e.preventDefault();
                 setTextEditor(null);
+              } else if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
               }
             }}
-            placeholder={textEditor.mode === 'edit' ? 'Edit label...' : 'Type label...'}
-            className={`w-44 rounded px-2 py-1 text-xs font-medium focus:outline-none ${
-              boardTheme === 'dark' ? 'bg-zinc-800 text-zinc-100' : 'bg-white text-[#18181B]'
-            }`}
+            placeholder={textEditor.mode === 'edit' ? 'Edit text...' : 'Type here...'}
+            style={{
+              color:
+                boardTheme === 'dark' &&
+                (textEditor.color.toLowerCase() === '#18181b' ||
+                  textEditor.color.toLowerCase() === '#000000')
+                  ? '#F4F4F5'
+                  : textEditor.color,
+              fontSize: `${Math.max(16, textEditor.fontSize)}px`,
+              lineHeight: 1.28,
+            }}
+            className="min-w-[140px] max-w-[85vw] resize-none rounded border border-dashed border-[#2563EB]/80 bg-transparent px-1.5 py-0.5 font-sans font-semibold outline-none placeholder:opacity-50"
           />
-          <button
-            type="button"
-            title="Decrease font size"
-            onClick={() =>
-              setTextEditor((prev) =>
-                prev ? { ...prev, fontSize: Math.max(10, prev.fontSize - 2) } : null
-              )
-            }
-            className="cursor-pointer rounded border border-current/20 px-1.5 py-0.5 text-[10px] font-bold hover:bg-blue-500/10"
-          >
-            A-
-          </button>
-          <span className="font-mono text-[10px] font-semibold">{textEditor.fontSize}px</span>
-          <button
-            type="button"
-            title="Increase font size"
-            onClick={() =>
-              setTextEditor((prev) =>
-                prev ? { ...prev, fontSize: Math.min(64, prev.fontSize + 2) } : null
-              )
-            }
-            className="cursor-pointer rounded border border-current/20 px-1.5 py-0.5 text-[10px] font-bold hover:bg-blue-500/10"
-          >
-            A+
-          </button>
-          <button
-            type="submit"
-            className="cursor-pointer rounded bg-[#2563EB] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#1D4ED8]"
-          >
-            Save
-          </button>
-          <button
-            type="button"
-            onClick={() => setTextEditor(null)}
-            className={`cursor-pointer rounded px-1.5 py-1 text-[11px] ${
-              boardTheme === 'dark'
-                ? 'text-zinc-300 hover:bg-zinc-800 hover:text-white'
-                : 'text-[#52525B] hover:bg-[#F1EFEA]'
-            }`}
-          >
-            Cancel
-          </button>
         </form>
       )}
 

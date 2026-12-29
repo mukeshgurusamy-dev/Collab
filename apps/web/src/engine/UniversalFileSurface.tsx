@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRoomStore } from '../store/useRoomStore';
 import {
   Check,
   ChevronLeft,
@@ -282,6 +283,27 @@ export default function UniversalFileSurface({
   const lastLineSentRef = useRef<{ line: number; at: number }>({ line: 0, at: 0 });
   const [drawLayerActive, setDrawLayerActive] = useState(false);
   const [showInkOverlay, setShowInkOverlay] = useState(true);
+  const activeBoardTool = useRoomStore((s) => s.tool);
+
+  // Auto-activate draw layer on mobile/desktop whenever user selects a drawing/text/pin tool in the main toolbar!
+  useEffect(() => {
+    if (!canAnnotate) return;
+    if (
+      activeBoardTool === 'pen' ||
+      activeBoardTool === 'highlighter' ||
+      activeBoardTool === 'arrow' ||
+      activeBoardTool === 'rect' ||
+      activeBoardTool === 'text' ||
+      activeBoardTool === 'eraser' ||
+      activeBoardTool === 'laser' ||
+      activeBoardTool === 'ask_pin'
+    ) {
+      setDrawLayerActive(true);
+      setShowInkOverlay(true);
+    } else if (activeBoardTool === 'select') {
+      setDrawLayerActive(false);
+    }
+  }, [activeBoardTool, canAnnotate]);
   const [busActiveLines, setBusActiveLines] = useState<
     Array<{ participantId: string; displayName: string; role: string; line: number; isMe?: boolean }>
   >(() =>

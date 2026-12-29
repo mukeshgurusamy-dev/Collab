@@ -955,7 +955,7 @@ function PanelGrid({
                             darkMode={isDark}
                             onPageCount={getPageCountHandler(doc.id)}
                           />
-                          <div className="absolute inset-0">{overlayLayer}</div>
+                          <div className="absolute inset-0 z-20">{overlayLayer}</div>
                         </div>
                       </div>
                     );

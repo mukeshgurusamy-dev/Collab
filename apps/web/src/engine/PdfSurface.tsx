@@ -29,6 +29,8 @@ export default function PdfSurface({
   // Per-document LRU cache of pre-rendered offscreen canvases for 0ms instant page turns
   const pageCacheRef = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const inFlightPreRenderRef = useRef<Set<number>>(new Set());
+  const onPageCountRef = useRef(onPageCount);
+  onPageCountRef.current = onPageCount;
 
   useEffect(() => {
     let cancelled = false;
@@ -52,7 +54,7 @@ export default function PdfSurface({
         }
         loadedDoc = doc;
         setPdfDoc(doc);
-        onPageCount?.(doc.numPages);
+        onPageCountRef.current?.(doc.numPages);
       })
       .catch((err) => {
         if (!cancelled) setError(err?.message ?? 'Failed to load PDF');
@@ -60,11 +62,15 @@ export default function PdfSurface({
 
     return () => {
       cancelled = true;
+      for (const c of pageCacheRef.current.values()) {
+        c.width = 0;
+        c.height = 0;
+      }
       pageCacheRef.current.clear();
       inFlightPreRenderRef.current.clear();
       loadedDoc?.destroy();
     };
-  }, [url, onPageCount]);
+  }, [url]);
 
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
@@ -74,7 +80,9 @@ export default function PdfSurface({
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     const blitFromOffscreen = (offscreen: HTMLCanvasElement) => {
-      if (canvas.width !== offscreen.width || canvas.height !== offscreen.height) {
+      const resized =
+        canvas.width !== offscreen.width || canvas.height !== offscreen.height;
+      if (resized) {
         canvas.width = offscreen.width;
         canvas.height = offscreen.height;
       }
@@ -83,6 +91,9 @@ export default function PdfSurface({
       const ctx = canvas.getContext('2d', { alpha: false });
       if (ctx) {
         ctx.drawImage(offscreen, 0, 0);
+      }
+      if (resized) {
+        window.dispatchEvent(new Event('resize'));
       }
     };
 

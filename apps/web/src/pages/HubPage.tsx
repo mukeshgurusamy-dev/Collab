@@ -18,10 +18,12 @@ export default function HubPage() {
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const [roomTitle, setRoomTitle] = useState('Computer Networks — Group Study');
   const [defaultCanEdit, setDefaultCanEdit] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [creatingRoom, setCreatingRoom] = useState(false);
   const [createdRoom, setCreatedRoom] = useState<{
     roomId: string;
     title: string;
@@ -42,40 +44,53 @@ export default function HubPage() {
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authSubmitting) return;
     setAuthError(null);
+    setAuthSubmitting(true);
     try {
       if (authMode === 'register') {
         const res = await api.api.auth.register.$post({
-          json: { email, displayName, password },
+          json: { email: email.trim(), displayName: displayName.trim(), password },
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setAuthError((data as any).error ?? 'Registration failed');
+          setAuthError((data as any).error ?? `Registration failed (${res.status})`);
           return;
         }
         setCreator((data as any).creator);
       } else {
         const res = await api.api.auth.login.$post({
-          json: { email, password },
+          json: { email: email.trim(), password },
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setAuthError((data as any).error ?? 'Login failed');
+          setAuthError((data as any).error ?? `Login failed (${res.status})`);
           return;
         }
         setCreator((data as any).creator);
       }
     } catch {
       setAuthError('Network error. Please check your connection and try again.');
+    } finally {
+      setAuthSubmitting(false);
     }
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+    setCreator(null);
+    setCreatedRoom(null);
+    setCreateError(null);
   };
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingRoom) return;
     setCreateError(null);
+    setCreatingRoom(true);
     try {
       const res = await api.api.rooms.$post({
-        json: { title: roomTitle, defaultCanEdit, startSurface: 'whiteboard' },
+        json: { title: roomTitle.trim(), defaultCanEdit, startSurface: 'whiteboard' },
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
@@ -86,6 +101,8 @@ export default function HubPage() {
       }
     } catch {
       setCreateError('Network error while creating room. Is the server running?');
+    } finally {
+      setCreatingRoom(false);
     }
   };
 
@@ -103,9 +120,18 @@ export default function HubPage() {
             <BrandLogo size="sm" tile />
           </Link>
           {creator && (
-            <span className="text-sm text-[#52525B]">
-              Signed in as <strong className="text-[#18181B]">{creator.displayName}</strong>
-            </span>
+            <div className="flex items-center gap-3 text-sm text-[#52525B]">
+              <span>
+                Signed in as <strong className="text-[#18181B]">{creator.displayName}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="cursor-pointer rounded-md border border-[#E2DFD7] px-2.5 py-1 text-xs font-medium text-[#52525B] hover:bg-[#F1EFEA]"
+              >
+                Sign out
+              </button>
+            </div>
           )}
         </div>
       </header>
@@ -178,9 +204,14 @@ export default function HubPage() {
 
               <button
                 type="submit"
-                className="w-full rounded-md bg-[#18181B] py-2.5 text-sm font-semibold text-white hover:bg-zinc-800"
+                disabled={authSubmitting}
+                className="w-full cursor-pointer rounded-md bg-[#18181B] py-2.5 text-sm font-semibold text-white hover:bg-zinc-800 disabled:opacity-60"
               >
-                {authMode === 'login' ? 'Sign in to create' : 'Create account'}
+                {authSubmitting
+                  ? 'Please wait...'
+                  : authMode === 'login'
+                  ? 'Sign in to create'
+                  : 'Create account'}
               </button>
             </form>
           ) : createdRoom ? (
@@ -279,9 +310,11 @@ export default function HubPage() {
 
               <button
                 type="submit"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#2563EB] py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                disabled={creatingRoom}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-md bg-[#2563EB] py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-60"
               >
-                <Plus className="h-4 w-4" /> Create room &amp; generate 6-char password
+                <Plus className="h-4 w-4" />{' '}
+                {creatingRoom ? 'Creating classroom...' : 'Create room & generate 6-char password'}
               </button>
             </form>
           )}

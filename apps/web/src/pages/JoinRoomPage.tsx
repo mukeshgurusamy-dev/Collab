@@ -101,21 +101,25 @@ export default function JoinRoomPage() {
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = await api.api.rooms[':roomId'].join.$post({
-      param: { roomId },
-      json: { displayName, passcode },
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError((data as any).error ?? 'Could not join');
-      return;
-    }
-    if ((data as any).status === 'admitted') {
-      navigate(`/room/${roomId}`);
-      return;
-    }
+    try {
+      const res = await api.api.rooms[':roomId'].join.$post({
+        param: { roomId },
+        json: { displayName: displayName.trim(), passcode: passcode.trim() },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError((data as any).error ?? 'Could not join');
+        return;
+      }
+      if ((data as any).status === 'admitted') {
+        navigate(`/room/${roomId}`);
+        return;
+      }
 
-    setWaiting(true);
+      setWaiting(true);
+    } catch {
+      setError('Network error while joining classroom. Please try again.');
+    }
   };
 
   return (

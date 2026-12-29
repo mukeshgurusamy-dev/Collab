@@ -40,9 +40,15 @@ const ALLOWED_UPLOAD_KINDS = new Set([
   'recording_chunk',
 ]);
 
-function getJwtSecret(env: Env): string {
+function isLocalUrl(url?: string): boolean {
+  if (!url) return false;
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url);
+}
+
+function getJwtSecret(env: Env, requestUrl?: string): string {
   if (env.JWT_SECRET) return env.JWT_SECRET;
   if (
+    !isLocalUrl(requestUrl) &&
     env.APP_ORIGIN &&
     !env.APP_ORIGIN.includes('localhost') &&
     !env.APP_ORIGIN.includes('127.0.0.1')
@@ -56,10 +62,46 @@ function isHttps(url: string): boolean {
   return url.startsWith('https://');
 }
 
+// Self-healing D1 bootstrap: guarantees core tables exist even on a fresh local dev DB
+let d1SchemaReady = false;
+async function ensureD1Schema(db: D1Database): Promise<void> {
+  if (d1SchemaReady) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS creators (
+      id TEXT PRIMARY KEY NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS rooms (
+      id TEXT PRIMARY KEY NOT NULL,
+      title TEXT NOT NULL,
+      creator_id TEXT NOT NULL REFERENCES creators(id),
+      creator_name TEXT NOT NULL,
+      passcode_hash TEXT NOT NULL,
+      passcode_salt TEXT NOT NULL,
+      default_can_edit INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      retention_expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS storage_quota (
+      id TEXT PRIMARY KEY NOT NULL,
+      total_bytes INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    )`),
+    db.prepare(`INSERT OR IGNORE INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', 0, 0)`),
+  ]);
+  d1SchemaReady = true;
+}
+
 async function verifyRoomParticipant(
   token: string | undefined,
   roomId: string,
-  env: Env
+  env: Env,
+  requestUrl?: string
 ): Promise<{ ok: true; participant: ParticipantJwtPayload } | { ok: false; res: Response }> {
   if (!token) {
     return {
@@ -72,7 +114,11 @@ async function verifyRoomParticipant(
   }
   let participant: ParticipantJwtPayload;
   try {
-    participant = await verifyJwt<ParticipantJwtPayload>(token, getJwtSecret(env), 'participant');
+    participant = await verifyJwt<ParticipantJwtPayload>(
+      token,
+      getJwtSecret(env, requestUrl),
+      'participant'
+    );
   } catch {
     return {
       ok: false,
@@ -94,13 +140,19 @@ async function verifyRoomParticipant(
   return { ok: true, participant };
 }
 
-function resolveAllowedOrigin(origin: string | undefined, env: Env): string {
+function resolveAllowedOrigin(
+  origin: string | undefined,
+  env: Env,
+  requestUrl?: string
+): string {
   const configured = (env.APP_ORIGIN || 'http://localhost:5173').replace(/\/+$/, '');
   if (!origin) return configured;
   const normalized = origin.replace(/\/+$/, '');
   if (normalized === configured) return origin;
   const isLocalEnv =
-    configured.includes('localhost') || configured.includes('127.0.0.1');
+    isLocalUrl(requestUrl) ||
+    configured.includes('localhost') ||
+    configured.includes('127.0.0.1');
   if (
     isLocalEnv &&
     /^http:\/\/(localhost|127\.0\.0\.1):(5173|4173|8787)$/.test(normalized)
@@ -113,10 +165,18 @@ function resolveAllowedOrigin(origin: string | undefined, env: Env): string {
 app.use(
   '/api/*',
   cors({
-    origin: (origin, c) => resolveAllowedOrigin(origin, c.env),
+    origin: (origin, c) => resolveAllowedOrigin(origin, c.env, c.req.url),
     credentials: true,
   })
 );
+
+app.onError((err, c) => {
+  console.error('[collab-worker]', err);
+  return c.json(
+    { error: err instanceof Error ? err.message : 'Internal Server Error' },
+    500
+  );
+});
 
 app.use('*', async (c, next) => {
   await next();
@@ -165,6 +225,7 @@ const routes = app
   // --- Creator Auth ---
   .post('/api/auth/register', zValidator('json', CreatorRegisterSchema), async (c) => {
     const { email, displayName, password } = c.req.valid('json');
+    await ensureD1Schema(c.env.DB);
     const db = drizzle(c.env.DB);
     const existing = await db.select().from(creators).where(eq(creators.email, email.toLowerCase()));
     if (existing.length > 0) {
@@ -184,7 +245,7 @@ const routes = app
 
     const token = await signJwt(
       { sub: id, email: email.toLowerCase(), displayName, kind: 'creator' },
-      getJwtSecret(c.env)
+      getJwtSecret(c.env, c.req.url)
     );
     setCookie(c, 'st_creator', token, {
       httpOnly: true,
@@ -198,6 +259,7 @@ const routes = app
 
   .post('/api/auth/login', zValidator('json', CreatorLoginSchema), async (c) => {
     const { email, password } = c.req.valid('json');
+    await ensureD1Schema(c.env.DB);
     const db = drizzle(c.env.DB);
     const rows = await db.select().from(creators).where(eq(creators.email, email.toLowerCase()));
     if (rows.length === 0) {
@@ -216,7 +278,7 @@ const routes = app
         displayName: creator.displayName,
         kind: 'creator',
       },
-      getJwtSecret(c.env)
+      getJwtSecret(c.env, c.req.url)
     );
     setCookie(c, 'st_creator', token, {
       httpOnly: true,
@@ -230,11 +292,26 @@ const routes = app
     });
   })
 
+  .post('/api/auth/logout', (c) => {
+    setCookie(c, 'st_creator', '', {
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure: isHttps(c.req.url),
+      path: '/',
+      maxAge: 0,
+    });
+    return c.json({ ok: true });
+  })
+
   .get('/api/auth/me', async (c) => {
     const token = getCookie(c, 'st_creator');
     if (!token) return c.json({ creator: null });
     try {
-      const payload = await verifyJwt<CreatorJwtPayload>(token, getJwtSecret(c.env), 'creator');
+      const payload = await verifyJwt<CreatorJwtPayload>(
+        token,
+        getJwtSecret(c.env, c.req.url),
+        'creator'
+      );
       return c.json({
         creator: { id: payload.sub, email: payload.email, displayName: payload.displayName },
       });
@@ -250,11 +327,16 @@ const routes = app
 
     let creator: CreatorJwtPayload;
     try {
-      creator = await verifyJwt<CreatorJwtPayload>(token, getJwtSecret(c.env), 'creator');
+      creator = await verifyJwt<CreatorJwtPayload>(
+        token,
+        getJwtSecret(c.env, c.req.url),
+        'creator'
+      );
     } catch {
       return c.json({ error: 'Invalid session' }, 401);
     }
 
+    await ensureD1Schema(c.env.DB);
     const { title, defaultCanEdit } = c.req.valid('json');
     const roomId = crypto.randomUUID().slice(0, 10);
     const passcode = generateRoomPasscode();
@@ -263,6 +345,10 @@ const routes = app
     const retentionExpiresAt = now + ROOM_LIMITS.RETENTION_DAYS * 86_400_000;
 
     const db = drizzle(c.env.DB);
+    const existingCreator = await db.select({ id: creators.id }).from(creators).where(eq(creators.id, creator.sub));
+    if (existingCreator.length === 0) {
+      return c.json({ error: 'Session expired. Please sign in again.' }, 401);
+    }
     await db.insert(rooms).values({
       id: roomId,
       title,
@@ -294,7 +380,7 @@ const routes = app
         role: 'creator',
         kind: 'participant',
       },
-      getJwtSecret(c.env)
+      getJwtSecret(c.env, c.req.url)
     );
     setCookie(c, `st_room_${roomId}`, participantToken, {
       httpOnly: true,
@@ -357,7 +443,7 @@ const routes = app
         role: result.canEdit ? 'editor' : 'viewer',
         kind: 'participant',
       },
-      getJwtSecret(c.env)
+      getJwtSecret(c.env, c.req.url)
     );
     setCookie(c, `st_room_${roomId}`, token, {
       httpOnly: true,
@@ -372,7 +458,7 @@ const routes = app
 
   .get('/api/rooms/:roomId/status', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
     const statusRow = await stub.getParticipantStatus(auth.participant.sub);
@@ -382,7 +468,7 @@ const routes = app
 
   .post('/api/rooms/:roomId/passcode', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
     if (auth.participant.role !== 'creator') {
       return c.json({ error: 'Forbidden' }, 403);
@@ -411,7 +497,7 @@ const routes = app
   // --- Direct R2 Media Upload & Download (Authorized) ---
   .put('/api/rooms/:roomId/media', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
     const participant = auth.participant;
 
@@ -495,7 +581,7 @@ const routes = app
   // Zero-OOM Chunked Upload endpoint (2 MB slices -> Worker RAM stays < 6 MB even for 150 MB videos!)
   .post('/api/rooms/:roomId/media/chunk', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
 
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
@@ -584,7 +670,7 @@ const routes = app
     zValidator('json', RegisterDocumentSchema),
     async (c) => {
       const roomId = c.req.param('roomId');
-      const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+      const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
       if (!auth.ok) return auth.res;
       const body = c.req.valid('json');
       const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
@@ -599,7 +685,7 @@ const routes = app
 
   .post('/api/rooms/:roomId/recording-chunks', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
     const body = (await c.req.json()) as {
       chunkIndex: number;
@@ -619,7 +705,7 @@ const routes = app
 
   .get('/api/rooms/:roomId/media', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
 
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
@@ -749,7 +835,7 @@ const routes = app
 
   .get('/api/rooms/:roomId/export', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
     const snapshot = await stub.getExportSnapshot(auth.participant.sub);
@@ -759,7 +845,7 @@ const routes = app
 
   .get('/api/rooms/:roomId/replay', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
     const snapshot = await stub.getReplaySnapshot(auth.participant.sub);
@@ -769,7 +855,7 @@ const routes = app
 
   .post('/api/rooms/:roomId/voice-audio', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
     if (auth.participant.role !== 'creator') {
       return c.json({ error: 'Only the creator can save class audio for replay' }, 403);
@@ -834,7 +920,7 @@ const routes = app
   // --- Voice SFU Token (Agora Zero-Card 10,000 mins/mo or LiveKit SFU, with P2P fallback) ---
   .post('/api/rooms/:roomId/voice-token', async (c) => {
     const roomId = c.req.param('roomId');
-    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env);
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
 
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
@@ -903,7 +989,7 @@ const routes = app
     try {
       participant = await verifyJwt<ParticipantJwtPayload>(
         token,
-        getJwtSecret(c.env),
+        getJwtSecret(c.env, c.req.url),
         'participant'
       );
     } catch {

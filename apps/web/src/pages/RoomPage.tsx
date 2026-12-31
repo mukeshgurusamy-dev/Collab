@@ -268,6 +268,7 @@ export default function RoomPage() {
   const [livekitScreenAudioBlocked, setLivekitScreenAudioBlocked] = useState(false);
   const [livekitScreenStatus, setLivekitScreenStatus] = useState<string | null>(null);
   const [screenTransportMode, setScreenTransportMode] = useState<'idle' | 'livekit' | 'p2p'>('idle');
+  const [presenterScreenTransport, setPresenterScreenTransport] = useState<'livekit' | 'p2p' | null>(null);
   const usingLiveKitScreenRef = useRef(false);
   const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
   const leavingIntentionallyRef = useRef(false);
@@ -374,6 +375,13 @@ export default function RoomPage() {
               setRoomPasscode(msg.state.passcode);
             }
             setIsScreenShareActive(Boolean(msg.state.screenShare?.active));
+            setPresenterScreenTransport(
+              msg.state.screenShare?.active
+                ? msg.state.screenShare?.transport === 'p2p'
+                  ? 'p2p'
+                  : 'livekit'
+                : null
+            );
             if (msg.state.timer) {
               setTimerState(msg.state.timer);
             }
@@ -742,6 +750,9 @@ export default function RoomPage() {
             break;
           case 'SCREEN_SHARE_UPDATED':
             setIsScreenShareActive(msg.active);
+            setPresenterScreenTransport(
+              msg.active ? (msg.transport === 'p2p' ? 'p2p' : 'livekit') : null
+            );
             if (!msg.active) {
               setScreenStream(null);
               peersRef.current.forEach((pc) => pc.close());
@@ -2005,7 +2016,7 @@ export default function RoomPage() {
     sendWs,
   ]);
 
-  // Viewer: auto-subscribe to Open-Source LiveKit SFU Screen Share (never races with P2P!)
+  // Viewer: auto-subscribe to Open-Source LiveKit SFU Screen Share (matches presenter's exact transport!)
   useEffect(() => {
     if (!isScreenShareActive || isCreator || !store.me) {
       livekitScreenRef.current?.destroy();
@@ -2013,6 +2024,14 @@ export default function RoomPage() {
       setLivekitScreenTracks(null);
       setLivekitScreenStatus(null);
       setScreenTransportMode('idle');
+      return;
+    }
+    if (presenterScreenTransport === 'p2p') {
+      livekitScreenRef.current?.destroy();
+      livekitScreenRef.current = null;
+      setLivekitScreenTracks(null);
+      setScreenTransportMode('p2p');
+      setLivekitScreenStatus('Connecting via P2P...');
       return;
     }
     let cancelled = false;
@@ -2069,7 +2088,7 @@ export default function RoomPage() {
       setLivekitScreenTracks(null);
       setLivekitScreenStatus(null);
     };
-  }, [isScreenShareActive, isCreator, roomId, store.me?.id]);
+  }, [isScreenShareActive, presenterScreenTransport, isCreator, roomId, store.me?.id]);
 
   const startScreenShare = async () => {
     try {
@@ -2108,16 +2127,18 @@ export default function RoomPage() {
         setLivekitScreenTracks(null);
         usingLiveKitScreenRef.current = false;
         const fallback = (lkErr as { fallbackStream?: MediaStream })?.fallbackStream;
+        const errMsg = lkErr instanceof Error ? lkErr.message : String(lkErr);
         if (fallback) {
+          store.setBannerNotice(`LiveKit Screen Share issue (${errMsg}) — using P2P backup.`);
           recordingStream = fallback;
           recordingStream.getVideoTracks()[0]?.addEventListener('ended', () => stopScreenShare(), {
             once: true,
           });
         } else {
-          const msg = lkErr instanceof Error ? lkErr.message : String(lkErr);
-          if (/cancel|permission|notallowed|denied|abort/i.test(msg)) {
+          if (/cancel|permission|notallowed|denied|abort/i.test(errMsg)) {
             throw lkErr;
           }
+          store.setBannerNotice(`LiveKit Screen Share issue (${errMsg}) — using P2P backup.`);
         }
       }
 
@@ -2141,7 +2162,11 @@ export default function RoomPage() {
       }
 
       setIsScreenShareActive(true);
-      sendWs({ type: 'SCREEN_SHARE_STATE', active: true });
+      sendWs({
+        type: 'SCREEN_SHARE_STATE',
+        active: true,
+        transport: usingLiveKitScreen ? 'livekit' : 'p2p',
+      });
 
       // Automatically record the cloned screen stream (isolated from LiveKit!) for Step-by-Step Replay & YouTube DVR
       if (!recorderRef.current) {

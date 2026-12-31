@@ -2015,11 +2015,16 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'SCREEN_SHARE_STATE': {
         if (sender.role !== 'creator') return;
-        this.setMeta('screenShare', JSON.stringify({ active: msg.active, creatorId: sender.id }));
+        const transport = msg.transport ?? 'livekit';
+        this.setMeta(
+          'screenShare',
+          JSON.stringify({ active: msg.active, creatorId: sender.id, transport })
+        );
         this.broadcastAdmitted({
           type: 'SCREEN_SHARE_UPDATED',
           active: msg.active,
           creatorId: sender.id,
+          transport,
         });
         this.recordReplayEvent('screen_share', '__screen_share__', 1, attachment.displayName, {
           active: msg.active,

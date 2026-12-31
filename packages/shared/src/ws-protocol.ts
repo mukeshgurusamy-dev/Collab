@@ -100,6 +100,7 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('SCREEN_SHARE_STATE'),
     active: z.boolean(),
+    transport: z.enum(['livekit', 'p2p']).optional(),
   }),
   z.object({
     type: z.literal('RTC_SIGNAL'),
@@ -273,6 +274,7 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('VOICE_JOIN'),
     targetMode: VoiceTargetModeSchema.optional(),
     targetIds: z.array(z.string().min(1)).max(20).optional(),
+    isMuted: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('VOICE_LEAVE'),

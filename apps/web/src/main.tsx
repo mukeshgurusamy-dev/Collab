@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
 
-// Ensure PWA clients immediately pick up new deployments instead of staying stuck on stale cached bundles
+// Register & auto-activate the latest PWA Service Worker so PC and mobile never stay stuck on stale cached JS
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -11,14 +11,12 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     reloading = true;
     window.location.reload();
   });
-  void navigator.serviceWorker
-    .getRegistrations()
-    .then((regs) => {
-      for (const reg of regs) {
-        void reg.update().catch(() => {});
-      }
-    })
-    .catch(() => {});
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => reg.update())
+      .catch(() => {});
+  });
 }
 
 createRoot(document.getElementById('root')!).render(

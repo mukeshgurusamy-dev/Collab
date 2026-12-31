@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Maximize2,
+  Minimize2,
   MonitorOff,
   Pause,
   PictureInPicture2,
@@ -52,11 +53,11 @@ function formatClock(sec: number): string {
 const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2] as const;
 
 /**
- * YouTube-Style Live Screen Share Player powered by Open-Source LiveKit SFU (with P2P fallback).
- * - ZERO viewer-side MediaRecorder on the live WebRTC track (prevents Chrome/Android GPU decoder black screens!).
- * - LiveKit video attaches directly to `<video muted>` (`absolute inset-0`), audio to non-hidden `<audio>`.
- * - YouTube-style Rewind `-10s`, Forward `+10s`, Red Scrub Bar, `0.5x–2x` Speed, and `● LIVE` jump-back
- *   stream on-demand from the Creator's server-saved recording chunks (`/api/rooms/:roomId/replay`).
+ * VLC / YouTube Pro Full-Bleed Live Screen Share Player powered by Open-Source LiveKit SFU.
+ * - Full 80–90% device viewport (`landscape:h-[90dvh]`) with ZERO permanent top/bottom bars.
+ * - Click/tap-to-reveal auto-hiding translucent HUD (auto-hides after 3s while playing).
+ * - Smooth 2-phase timeline scrubber (60fps drag preview, single commit on release, race-guarded).
+ * - Mobile double-tap left/right for -10s/+10s, iOS Safari native fullscreen fallback, PiP, 0.5x–2x speed.
  */
 export default function ScreenShareSurface({
   roomId,
@@ -76,11 +77,27 @@ export default function ScreenShareSurface({
 
   const [isLiveMode, setIsLiveMode] = useState(true);
   const [isPlaying, setIsPlaying] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
   const [isMuted, setIsMuted] = useState(isCreator);
   const [volume, setVolume] = useState(1);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  // VLC-style click-to-reveal auto-hiding HUD
+  const [showControls, setShowControls] = useState(false);
+  const hideTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'center' | 'right' }>({
+    time: 0,
+    side: 'center',
+  });
+  const singleTapTimerRef = useRef<number | null>(null);
+  const [seekFeedback, setSeekFeedback] = useState<{ label: string; side: 'left' | 'right' } | null>(null);
+
+  // 2-phase smooth scrubber state
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubPreviewSec, setScrubPreviewSec] = useState(0);
+  const scrubPreviewRef = useRef(0);
 
   // Server-chunk DVR state (polled in background every 8s — zero live video interference!)
   const [dvrChunks, setDvrChunks] = useState<ServerChunk[]>([]);
@@ -88,26 +105,67 @@ export default function ScreenShareSurface({
   const chunkBlobCacheRef = useRef<Map<string, string>>(new Map());
   const [dvrChunkIdx, setDvrChunkIdx] = useState(0);
   const dvrChunkIdxRef = useRef(0);
+  const dvrRequestIdRef = useRef(0);
   const [dvrCurrentSec, setDvrCurrentSec] = useState(0);
   const [dvrLoading, setDvrLoading] = useState(false);
   const [dvrNotice, setDvrNotice] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const startMsRef = useRef<number>(Date.now());
 
+  const hasLiveKitVideo = Boolean(livekitTracks?.videoTrack);
+  const hasScreenAudio = Boolean(
+    livekitTracks?.audioTrack || (stream && stream.getAudioTracks().length > 0)
+  );
+  const showAudioUnlock = !isCreator && hasScreenAudio && (autoplayBlocked || livekitAudioBlocked);
+
+  const scheduleHideControls = (delayMs = 3000) => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (!isPlaying || isScrubbing) return;
+    hideTimerRef.current = window.setTimeout(() => {
+      setShowControls(false);
+      hideTimerRef.current = null;
+    }, delayMs);
+  };
+
+  const revealControls = (delayMs = 3000) => {
+    setShowControls(true);
+    scheduleHideControls(delayMs);
+  };
+
+  useEffect(() => {
+    if (showControls && isPlaying && !isScrubbing) {
+      scheduleHideControls(3000);
+    }
+    return () => {
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+    };
+  }, [showControls, isPlaying, isScrubbing]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   useEffect(() => {
     return () => {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+      }
       for (const u of chunkBlobCacheRef.current.values()) {
         URL.revokeObjectURL(u);
       }
       chunkBlobCacheRef.current.clear();
     };
   }, []);
-
-  const hasLiveKitVideo = Boolean(livekitTracks?.videoTrack);
-  const hasScreenAudio = Boolean(
-    livekitTracks?.audioTrack || (stream && stream.getAudioTracks().length > 0)
-  );
-  const showAudioUnlock = !isCreator && hasScreenAudio && (autoplayBlocked || livekitAudioBlocked);
 
   // 1. Live elapsed clock while screen share is active
   useEffect(() => {
@@ -121,7 +179,7 @@ export default function ScreenShareSurface({
     return () => window.clearInterval(id);
   }, [livekitTracks?.videoTrack, stream]);
 
-  // 2. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — always-mounted <video>, 0 race conditions!
+  // 2. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — always-mounted <video>
   useEffect(() => {
     const vid = liveVideoRef.current;
     const vTrack = livekitTracks?.videoTrack;
@@ -130,11 +188,10 @@ export default function ScreenShareSurface({
       return;
     }
 
-    // Clear any stale P2P srcObject before attaching LiveKit track
     if (vid.srcObject) {
       vid.srcObject = null;
     }
-    vid.muted = true; // Audio travels on separate <audio> track -> video autoplay can NEVER be blocked!
+    vid.muted = true;
     vid.playsInline = true;
     vid.autoplay = true;
     vTrack.attach(vid);
@@ -144,7 +201,7 @@ export default function ScreenShareSurface({
       if (vid.videoWidth > 0 && vid.videoHeight > 0) {
         setVideoDims({ w: vid.videoWidth, h: vid.videoHeight });
       }
-      if (vid.paused) {
+      if (vid.paused && isLiveMode) {
         void vid.play().catch(() => {});
       }
     };
@@ -154,7 +211,7 @@ export default function ScreenShareSurface({
     vid.addEventListener('loadeddata', syncDimsAndPlay);
     vid.addEventListener('canplay', syncDimsAndPlay);
     vid.addEventListener('resize', syncDimsAndPlay);
-    const watchdog = window.setInterval(syncDimsAndPlay, 1200);
+    const watchdog = window.setInterval(syncDimsAndPlay, 1500);
 
     return () => {
       window.clearInterval(watchdog);
@@ -275,7 +332,7 @@ export default function ScreenShareSurface({
     }
   };
 
-  // Background lightweight poll so DVR chunk list is already cached the instant the user clicks -10s or scrubs!
+  // Background lightweight poll so DVR chunk list is already cached
   useEffect(() => {
     void fetchServerChunks();
     const poll = window.setInterval(() => {
@@ -295,10 +352,12 @@ export default function ScreenShareSurface({
   };
 
   const playServerDvrAt = async (targetGlobalSec: number) => {
+    const reqId = ++dvrRequestIdRef.current;
     let chunks = dvrChunksRef.current;
     if (chunks.length === 0) {
       setDvrLoading(true);
       chunks = await fetchServerChunks();
+      if (reqId !== dvrRequestIdRef.current) return;
       setDvrLoading(false);
     }
     setDvrNotice(null);
@@ -342,7 +401,6 @@ export default function ScreenShareSurface({
       return;
     }
 
-    // Load 8s chunk as a cached local Blob URL so Chrome's indexless MediaRecorder WebM seeks cleanly with ZERO 206 stalls!
     let blobUrl = chunkBlobCacheRef.current.get(chunk.r2Key);
     if (!blobUrl) {
       setDvrLoading(true);
@@ -351,6 +409,7 @@ export default function ScreenShareSurface({
           `/api/rooms/${roomId}/media?key=${encodeURIComponent(chunk.r2Key)}`,
           { credentials: 'include' }
         );
+        if (reqId !== dvrRequestIdRef.current) return;
         if (!mediaRes.ok) {
           setDvrLoading(false);
           setDvrNotice('Could not load rewind clip — jumping back to Live.');
@@ -358,9 +417,11 @@ export default function ScreenShareSurface({
           return;
         }
         const blob = await mediaRes.blob();
+        if (reqId !== dvrRequestIdRef.current) return;
         blobUrl = URL.createObjectURL(blob);
         chunkBlobCacheRef.current.set(chunk.r2Key, blobUrl);
       } catch {
+        if (reqId !== dvrRequestIdRef.current) return;
         setDvrLoading(false);
         setDvrNotice('Network issue loading rewind clip.');
         return;
@@ -368,12 +429,15 @@ export default function ScreenShareSurface({
       setDvrLoading(false);
     }
 
+    if (reqId !== dvrRequestIdRef.current) return;
     dvrVid.src = blobUrl;
     const playAndSeek = () => {
+      if (reqId !== dvrRequestIdRef.current) return;
       dvrVid.playbackRate = playbackRate;
       void dvrVid
         .play()
         .then(() => {
+          if (reqId !== dvrRequestIdRef.current) return;
           if (offsetInChunk >= 0.75) {
             try {
               dvrVid.currentTime = offsetInChunk;
@@ -383,7 +447,6 @@ export default function ScreenShareSurface({
           }
         })
         .catch(() => {
-          // If unmuted autoplay blocked, start muted and show unlock prompt
           dvrVid.muted = true;
           void dvrVid.play().catch(() => {});
         });
@@ -393,6 +456,7 @@ export default function ScreenShareSurface({
   };
 
   const jumpToLive = () => {
+    dvrRequestIdRef.current++;
     setIsLiveMode(true);
     setIsPlaying(true);
     setPlaybackRate(1);
@@ -407,36 +471,47 @@ export default function ScreenShareSurface({
       remoteAudioRef.current.muted = false;
       void remoteAudioRef.current.play().catch(() => {});
     }
+    revealControls(2200);
   };
 
   const handleDvrEnded = () => {
-    const nextIdx = dvrChunkIdx + 1;
-    if (nextIdx < dvrChunks.length) {
-      const mapped = getChunkOffsets(dvrChunks);
+    const nextIdx = dvrChunkIdxRef.current + 1;
+    const chunks = dvrChunksRef.current;
+    if (nextIdx < chunks.length) {
+      const mapped = getChunkOffsets(chunks);
       void playServerDvrAt(mapped[nextIdx].startSec + 0.1);
     } else {
       jumpToLive();
     }
   };
 
+  const flashSeekIndicator = (label: string, side: 'left' | 'right') => {
+    setSeekFeedback({ label, side });
+    window.setTimeout(() => setSeekFeedback(null), 650);
+  };
+
   const handleSeekRelative = (deltaSec: number) => {
+    const maxSec = Math.max(1, elapsedSec, Math.floor(dvrTotalSec));
     if (isLiveMode) {
       if (deltaSec < 0) {
-        const target = Math.max(0, elapsedSec + deltaSec);
+        const target = Math.max(0, maxSec + deltaSec);
+        flashSeekIndicator(`${deltaSec}s`, 'left');
         void playServerDvrAt(target);
       }
       return;
     }
     const next = dvrCurrentSec + deltaSec;
-    if (next >= Math.max(1, elapsedSec) - 2) {
+    if (next >= maxSec - 2) {
+      flashSeekIndicator('LIVE', 'right');
       jumpToLive();
     } else {
+      flashSeekIndicator(deltaSec > 0 ? `+${deltaSec}s` : `${deltaSec}s`, deltaSec > 0 ? 'right' : 'left');
       void playServerDvrAt(Math.max(0, next));
     }
   };
 
-  const handleScrub = (nextSec: number) => {
-    const maxSec = Math.max(1, elapsedSec);
+  const commitScrub = (nextSec: number) => {
+    const maxSec = Math.max(1, elapsedSec, Math.floor(dvrTotalSec));
     if (nextSec >= maxSec - 2) {
       jumpToLive();
       return;
@@ -445,6 +520,7 @@ export default function ScreenShareSurface({
   };
 
   const togglePlayPause = () => {
+    revealControls(3000);
     if (!isLiveMode && dvrVideoRef.current) {
       if (dvrVideoRef.current.paused) {
         void dvrVideoRef.current.play().catch(() => {});
@@ -508,22 +584,120 @@ export default function ScreenShareSurface({
     if (!el) return;
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
-    } else {
-      void el.requestFullscreen?.().catch(() => {});
+      return;
+    }
+    if (typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => {});
+      return;
+    }
+    // iOS Safari native fullscreen fallback on the active <video>
+    const activeVid = (isLiveMode ? liveVideoRef.current : dvrVideoRef.current) as
+      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+      | null;
+    if (activeVid && typeof activeVid.webkitEnterFullscreen === 'function') {
+      try {
+        activeVid.webkitEnterFullscreen();
+      } catch {
+        // ignore
+      }
     }
   };
 
-  const dvrTotalSec = dvrChunks.reduce((sum, ch) => sum + Math.max(1, (ch.durationMs || 8000) / 1000), 0);
+  // VLC / YouTube Mobile Tap & Double-Tap Handler
+  const handleVideoSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const side: 'left' | 'center' | 'right' = relX < 0.32 ? 'left' : relX > 0.68 ? 'right' : 'center';
+    const now = Date.now();
+
+    if (now - lastTapRef.current.time < 280 && lastTapRef.current.side === side && side !== 'center') {
+      // Double-tap left/right -> -10s / +10s!
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapRef.current = { time: 0, side: 'center' };
+      if (side === 'left' && canRewind) {
+        handleSeekRelative(-10);
+      } else if (side === 'right' && !isLiveMode) {
+        handleSeekRelative(10);
+      }
+      return;
+    }
+
+    lastTapRef.current = { time: now, side };
+    if (singleTapTimerRef.current !== null) {
+      window.clearTimeout(singleTapTimerRef.current);
+    }
+    singleTapTimerRef.current = window.setTimeout(() => {
+      singleTapTimerRef.current = null;
+      setShowControls((prev) => {
+        const next = !prev;
+        if (next) scheduleHideControls(3000);
+        return next;
+      });
+    }, 180);
+  };
+
+  // Desktop keyboard shortcuts when focused inside player
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === ' ' || e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      togglePlayPause();
+    } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'j') {
+      e.preventDefault();
+      if (canRewind) handleSeekRelative(-10);
+    } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'l') {
+      e.preventDefault();
+      if (!isLiveMode) handleSeekRelative(10);
+    } else if (e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      toggleFullscreen();
+    } else if (e.key.toLowerCase() === 'm' && !isCreator) {
+      e.preventDefault();
+      setIsMuted((m) => !m);
+      revealControls();
+    }
+  };
+
+  const dvrTotalSec = dvrChunks.reduce(
+    (sum, ch) => sum + Math.max(1, (ch.durationMs || 8000) / 1000),
+    0
+  );
   const timelineMax = Math.max(1, elapsedSec, Math.floor(dvrTotalSec));
-  const timelineVal = isLiveMode ? timelineMax : Math.min(timelineMax, dvrCurrentSec);
+  const activeTimeSec = isScrubbing
+    ? scrubPreviewSec
+    : isLiveMode
+    ? timelineMax
+    : Math.min(timelineMax, dvrCurrentSec);
+  const progressPct = Math.max(0, Math.min(100, (activeTimeSec / timelineMax) * 100));
   const canRewind = dvrChunks.length > 0 || elapsedSec >= 8;
+
+  const hudVisible = showControls || !isPlaying || isScrubbing || Boolean(dvrNotice);
 
   return (
     <div
       ref={containerRef}
-      className="relative flex h-[58vh] min-h-[340px] max-h-[75vh] w-full shrink-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 text-white shadow-md"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      onMouseMove={() => {
+        // Desktop hover reveals VLC controls smoothly without clicking
+        if (window.matchMedia('(pointer: fine)').matches) {
+          revealControls(2800);
+        }
+      }}
+      onMouseLeave={() => {
+        if (isPlaying && !isScrubbing) {
+          setShowControls(false);
+        }
+      }}
+      className={`group relative w-full shrink-0 select-none overflow-hidden bg-black text-white shadow-lg outline-none ${
+        isFullscreen
+          ? 'h-screen w-screen max-h-none rounded-none border-0'
+          : 'h-[78dvh] min-h-[260px] max-h-[94dvh] rounded-xl border border-zinc-800 sm:h-[82dvh] lg:h-[84dvh] landscape:h-[90dvh]'
+      }`}
     >
-      {/* Dedicated non-hidden audio element for LiveKit remote screen-share audio (never display:none!) */}
+      {/* Dedicated non-hidden audio element for LiveKit remote screen-share audio */}
       <audio
         ref={remoteAudioRef}
         autoPlay
@@ -531,71 +705,131 @@ export default function ScreenShareSurface({
         className="pointer-events-none fixed h-0 w-0 opacity-0"
       />
 
-      {/* Top Status Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/95 px-3 py-2 text-xs">
-        <div className="flex items-center gap-2">
+      {/* 100% Full-Bleed Video Layer (tapping anywhere toggles VLC controls; double-tap left/right seeks 10s) */}
+      <div
+        onClick={handleVideoSurfaceClick}
+        className="absolute inset-0 h-full w-full cursor-pointer bg-black"
+      >
+        <video
+          ref={liveVideoRef}
+          autoPlay
+          playsInline
+          muted={hasLiveKitVideo ? true : isCreator || isMuted || !isLiveMode}
+          className={`absolute inset-0 h-full w-full object-contain ${
+            isLiveMode && (hasLiveKitVideo || stream)
+              ? 'z-10 opacity-100'
+              : 'z-0 pointer-events-none opacity-0'
+          }`}
+        />
+
+        {/* Always-mounted DVR <video> for instant YouTube-style rewind playback */}
+        <video
+          ref={dvrVideoRef}
+          playsInline
+          onTimeUpdate={(e) => {
+            if (isLiveMode || isScrubbing) return;
+            const mapped = getChunkOffsets(dvrChunksRef.current);
+            const base = mapped[dvrChunkIdxRef.current]?.startSec ?? 0;
+            setDvrCurrentSec(base + e.currentTarget.currentTime);
+          }}
+          onEnded={handleDvrEnded}
+          className={`absolute inset-0 h-full w-full bg-black object-contain ${
+            !isLiveMode ? 'z-20 opacity-100' : 'z-0 pointer-events-none opacity-0'
+          }`}
+        />
+
+        {/* Initial Connecting Overlay (only while waiting for first video frame) */}
+        {isLiveMode && !videoDims && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/80 text-center text-xs text-zinc-300">
+            <Radio className="h-7 w-7 animate-pulse text-blue-400" />
+            <p className="font-medium text-zinc-100">
+              {livekitStatus || "Connecting to presenter's live screen..."}
+            </p>
+            <p className="text-[11px] opacity-75">
+              Tap anywhere anytime for player controls.
+            </p>
+          </div>
+        )}
+
+        {/* Double-tap seek feedback badge */}
+        {seekFeedback && (
+          <div
+            className={`pointer-events-none absolute top-1/2 z-30 -translate-y-1/2 rounded-full bg-black/70 px-4 py-2 text-sm font-bold text-white backdrop-blur-sm ${
+              seekFeedback.side === 'left' ? 'left-8' : 'right-8'
+            }`}
+          >
+            {seekFeedback.label}
+          </div>
+        )}
+      </div>
+
+      {/* Floating Autoplay Unlock Pill (shown only if browser blocked unmuted audio) */}
+      {showAudioUnlock && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleUnlockAudio();
+          }}
+          className="absolute right-3 top-3 z-40 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:bg-[#1D4ED8] animate-pulse"
+        >
+          <Volume2 className="h-3.5 w-3.5" />
+          Tap to Hear Audio
+        </button>
+      )}
+
+      {/* VLC / YouTube Auto-Hiding Top Gradient HUD (ONLY visible when clicked/tapped!) */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-b from-black/80 via-black/40 to-transparent px-3.5 pb-6 pt-3 text-xs transition-opacity duration-200 ${
+          hudVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={jumpToLive}
-            title={isLiveMode ? 'Watching Live' : 'Click to jump back to Live'}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold transition ${
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
               isLiveMode
-                ? 'bg-red-600/20 text-red-400'
-                : 'bg-zinc-800 text-zinc-300 hover:bg-red-600 hover:text-white'
+                ? 'bg-red-600/90 text-white'
+                : 'bg-white/15 text-white backdrop-blur-sm hover:bg-red-600'
             }`}
           >
-            <Radio className={`h-3 w-3 ${isLiveMode ? 'animate-pulse text-red-500' : 'text-zinc-400'}`} />
+            <Radio className={`h-3 w-3 ${isLiveMode ? 'animate-pulse' : ''}`} />
             {isLiveMode ? 'LIVE' : 'Jump to LIVE'}
           </button>
 
-          {videoDims ? (
-            <span className="hidden md:inline-flex items-center rounded-full bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
-              {hasLiveKitVideo ? 'LiveKit HD' : 'P2P'} · {videoDims.w}×{videoDims.h}
+          {videoDims && (
+            <span className="hidden sm:inline-flex items-center rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-medium text-zinc-200 backdrop-blur-sm">
+              {hasLiveKitVideo ? 'HD' : 'P2P'} · {videoDims.w}×{videoDims.h}
             </span>
-          ) : livekitStatus ? (
-            <span className="inline-flex items-center rounded-full bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
-              {livekitStatus}
-            </span>
-          ) : null}
+          )}
 
           {isCreator && !hasScreenAudio && (
-            <span
-              title="In Chrome's screen picker, choose Chrome Tab or Entire Screen and turn ON 'Also share system audio'"
-              className="hidden lg:inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300"
-            >
-              Video Only · Check &quot;Share audio&quot; in browser picker for sound
+            <span className="hidden md:inline-flex items-center rounded-full bg-amber-500/25 px-2.5 py-0.5 text-[10px] font-medium text-amber-200 backdrop-blur-sm">
+              Video Only · Enable &quot;Share audio&quot; in picker for sound
             </span>
           )}
 
           {isCreator && isRecording && (
-            <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-600/20 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-              Auto-saving for Replay
+            <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-300 backdrop-blur-sm">
+              Saving for Replay
             </span>
           )}
 
           {dvrNotice && (
-            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] text-amber-300">
+            <span className="rounded-full bg-black/70 px-2.5 py-0.5 text-[11px] text-amber-300 backdrop-blur-sm">
               {dvrNotice}
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-2">
-          {showAudioUnlock && (
-            <button
-              type="button"
-              onClick={handleUnlockAudio}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1D4ED8] animate-pulse"
-            >
-              <Volume2 className="h-3.5 w-3.5" />
-              Tap to Hear Screen Audio
-            </button>
-          )}
           {isCreator && onStopShare && (
             <button
               type="button"
               onClick={onStopShare}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-red-600 px-3 py-1 text-[11px] font-semibold text-white shadow hover:bg-red-700"
             >
               <MonitorOff className="h-3.5 w-3.5" />
               Stop Sharing
@@ -604,98 +838,138 @@ export default function ScreenShareSurface({
         </div>
       </div>
 
-      {/* Main Video Viewport — ALWAYS-MOUNTED <video> so LiveKit track.attach() never hits a null ref! */}
-      <div className="relative flex min-h-[240px] w-full flex-1 items-center justify-center overflow-hidden bg-black">
-        <video
-          ref={liveVideoRef}
-          autoPlay
-          playsInline
-          muted={hasLiveKitVideo ? true : isCreator || isMuted || !isLiveMode}
-          onClick={togglePlayPause}
-          className={`absolute inset-0 h-full w-full cursor-pointer object-contain ${
-            isLiveMode && (hasLiveKitVideo || stream)
-              ? 'z-10 opacity-100'
-              : 'z-0 pointer-events-none opacity-0'
-          }`}
-        />
-        {/* Always-mounted DVR <video> so clicking -10s or scrubbing NEVER hits a null ref! */}
-        <video
-          ref={dvrVideoRef}
-          playsInline
-          onClick={togglePlayPause}
-          onTimeUpdate={(e) => {
-            if (isLiveMode) return;
-            const mapped = getChunkOffsets(dvrChunksRef.current);
-            const base = mapped[dvrChunkIdxRef.current]?.startSec ?? 0;
-            setDvrCurrentSec(base + e.currentTarget.currentTime);
+      {/* VLC / YouTube Center Transport Controls (shown only when HUD is open) */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`pointer-events-none absolute inset-0 z-30 flex items-center justify-center gap-6 sm:gap-10 transition-opacity duration-200 ${
+          hudVisible ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        <button
+          type="button"
+          disabled={!canRewind || dvrLoading}
+          onClick={() => {
+            revealControls();
+            handleSeekRelative(-10);
           }}
-          onEnded={handleDvrEnded}
-          className={`absolute inset-0 h-full w-full cursor-pointer bg-black object-contain ${
-            !isLiveMode ? 'z-20 opacity-100' : 'z-0 pointer-events-none opacity-0'
+          title="Rewind 10 seconds"
+          className={`flex h-11 w-11 cursor-pointer flex-col items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-30 ${
+            hudVisible ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
-        />
-        {isLiveMode && !videoDims && (
-          <div className="pointer-events-none relative z-20 flex flex-col items-center gap-2 text-center text-xs text-zinc-400">
-            <Radio className="h-6 w-6 animate-pulse text-blue-400" />
-            <p className="font-medium text-zinc-200">
-              {livekitStatus || "Connecting to presenter's live screen..."}
-            </p>
-            <p className="text-[11px] opacity-75">
-              Low-latency stream loads automatically in a moment.
-            </p>
-          </div>
-        )}
+        >
+          <RotateCcw className="h-4 w-4" />
+          <span className="text-[9px] font-bold leading-none mt-0.5">10</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={togglePlayPause}
+          title={isPlaying ? 'Pause' : 'Play'}
+          className={`flex h-14 w-14 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white shadow-xl backdrop-blur-sm transition hover:scale-105 hover:bg-black/85 ${
+            hudVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
+          {isPlaying ? <Pause className="h-6 w-6" /> : <Play className="ml-0.5 h-6 w-6" />}
+        </button>
+
+        <button
+          type="button"
+          disabled={isLiveMode || dvrLoading}
+          onClick={() => {
+            revealControls();
+            handleSeekRelative(10);
+          }}
+          title="Forward 10 seconds"
+          className={`flex h-11 w-11 cursor-pointer flex-col items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-30 ${
+            hudVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
+          <RotateCw className="h-4 w-4" />
+          <span className="text-[9px] font-bold leading-none mt-0.5">10</span>
+        </button>
       </div>
 
-      {/* YouTube-Style Timeline Scrub Bar + Full Controls */}
-      <div className="flex shrink-0 flex-col gap-1.5 border-t border-zinc-800 bg-zinc-900/95 px-3 py-2 text-xs">
-        {/* Interactive YouTube Red Progress Scrubber */}
-        <div className="flex items-center gap-2">
+      {/* VLC / YouTube Auto-Hiding Bottom Gradient HUD + Smooth 2-Phase Red Scrubber */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-3.5 pb-3 pt-8 text-xs transition-opacity duration-200 ${
+          hudVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        {/* 2-Phase Interactive YouTube Red Timeline Scrubber */}
+        <div className="relative flex h-5 items-center">
+          {/* Scrub preview timestamp tooltip while dragging */}
+          {isScrubbing && (
+            <div
+              style={{ left: `${Math.max(6, Math.min(94, progressPct))}%` }}
+              className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded bg-black/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-white shadow"
+            >
+              {formatClock(scrubPreviewSec)}
+            </div>
+          )}
+
+          {/* Visual red progress bar */}
+          <div className="pointer-events-none relative h-1.5 w-full overflow-hidden rounded-full bg-white/30">
+            <div
+              style={{ width: `${progressPct}%` }}
+              className="h-full rounded-full bg-red-600 transition-[width] duration-75"
+            />
+          </div>
+
+          {/* Transparent full-height range input for effortless touch & mouse scrubbing */}
           <input
             type="range"
             min={0}
             max={timelineMax}
             step={1}
-            value={Math.floor(timelineVal)}
+            value={Math.floor(activeTimeSec)}
             disabled={!canRewind || dvrLoading}
-            onChange={(e) => handleScrub(Number(e.target.value))}
+            onPointerDown={() => {
+              setIsScrubbing(true);
+              scrubPreviewRef.current = activeTimeSec;
+              setScrubPreviewSec(activeTimeSec);
+            }}
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              scrubPreviewRef.current = val;
+              setScrubPreviewSec(val);
+              if (!isScrubbing) {
+                // Single click/tap on track or keyboard arrow -> commit immediately
+                commitScrub(val);
+              }
+            }}
+            onPointerUp={() => {
+              if (!isScrubbing) return;
+              setIsScrubbing(false);
+              commitScrub(scrubPreviewRef.current);
+              scheduleHideControls(3000);
+            }}
+            onPointerCancel={() => {
+              setIsScrubbing(false);
+            }}
             aria-label="Scrub screen share timeline"
-            className="h-1.5 w-full cursor-pointer accent-red-600 disabled:cursor-default disabled:opacity-40"
+            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
+          />
+
+          {/* Visible draggable red thumb */}
+          <div
+            style={{ left: `${progressPct}%` }}
+            className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-600 ring-2 ring-white shadow transition-transform ${
+              isScrubbing ? 'scale-125' : 'scale-100'
+            }`}
           />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Left YouTube Controls: Play/Pause, -10s, +10s, Volume, Time, LIVE pill */}
-          <div className="flex items-center gap-1.5">
+        {/* Bottom Controls Row */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={togglePlayPause}
               title={isPlaying ? 'Pause' : 'Play'}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-zinc-800 hover:bg-zinc-700"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
             >
-              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            </button>
-
-            <button
-              type="button"
-              disabled={!canRewind || dvrLoading}
-              onClick={() => handleSeekRelative(-10)}
-              title="Rewind 10 seconds"
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">-10s</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isLiveMode || dvrLoading}
-              onClick={() => handleSeekRelative(10)}
-              title="Forward 10 seconds"
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <RotateCw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">+10s</span>
+              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
             </button>
 
             {!isCreator && (
@@ -706,18 +980,16 @@ export default function ScreenShareSurface({
                     setAutoplayBlocked(false);
                     setIsMuted((m) => !m);
                     onUnlockLiveKitPlayback?.();
+                    revealControls();
                   }}
                   title={isMuted ? 'Unmute screen audio' : 'Mute screen audio'}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 hover:bg-zinc-700"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2.5 hover:bg-white/20"
                 >
                   {isMuted ? (
-                    <VolumeX className="h-3.5 w-3.5 text-zinc-400" />
+                    <VolumeX className="h-4 w-4 text-zinc-300" />
                   ) : (
-                    <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                    <Volume2 className="h-4 w-4 text-emerald-400" />
                   )}
-                  <span className="hidden sm:inline text-[11px]">
-                    {!hasScreenAudio ? 'No Audio' : isMuted ? 'Muted' : 'Audio'}
-                  </span>
                 </button>
                 {hasScreenAudio && !isMuted && (
                   <input
@@ -728,23 +1000,25 @@ export default function ScreenShareSurface({
                     value={volume}
                     onChange={(e) => setVolume(Number(e.target.value))}
                     aria-label="Screen share volume"
-                    className="hidden md:block h-1 w-16 cursor-pointer accent-emerald-400"
+                    className="hidden sm:block h-1 w-16 cursor-pointer accent-emerald-400"
                   />
                 )}
               </div>
             )}
 
-            <span className="ml-1 font-mono text-[11px] text-zinc-300">
-              {isLiveMode ? formatClock(elapsedSec) : `${formatClock(dvrCurrentSec)} / ${formatClock(timelineMax)}`}
+            <span className="font-mono text-[11px] font-medium text-zinc-200">
+              {isLiveMode && !isScrubbing
+                ? formatClock(elapsedSec)
+                : `${formatClock(activeTimeSec)} / ${formatClock(timelineMax)}`}
             </span>
 
             <button
               type="button"
               onClick={jumpToLive}
-              className={`ml-1 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
                 isLiveMode
                   ? 'bg-red-600 text-white'
-                  : 'bg-zinc-700 text-zinc-200 hover:bg-red-600 hover:text-white'
+                  : 'bg-white/15 text-zinc-100 hover:bg-red-600 hover:text-white'
               }`}
             >
               <span className="h-1.5 w-1.5 rounded-full bg-current" />
@@ -752,17 +1026,19 @@ export default function ScreenShareSurface({
             </button>
           </div>
 
-          {/* Right YouTube Controls: Catch-up Speed, PiP, Fullscreen */}
           <div className="flex items-center gap-1.5">
             {!isLiveMode && (
               <select
                 value={playbackRate}
-                onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                onChange={(e) => {
+                  setPlaybackRate(Number(e.target.value));
+                  revealControls();
+                }}
                 title="Playback speed"
-                className="h-7 cursor-pointer rounded-md bg-zinc-800 px-1.5 text-[11px] font-semibold text-zinc-100 outline-none hover:bg-zinc-700"
+                className="h-8 cursor-pointer rounded-full bg-white/15 px-2 text-[11px] font-semibold text-white outline-none hover:bg-white/25"
               >
                 {SPEED_OPTIONS.map((sp) => (
-                  <option key={sp} value={sp}>
+                  <option key={sp} value={sp} className="bg-zinc-900 text-white">
                     {sp}x
                   </option>
                 ))}
@@ -773,19 +1049,22 @@ export default function ScreenShareSurface({
               type="button"
               onClick={togglePiP}
               title="Picture-in-Picture"
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-zinc-800 hover:bg-zinc-700"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
             >
-              <PictureInPicture2 className="h-3.5 w-3.5" />
+              <PictureInPicture2 className="h-4 w-4" />
             </button>
 
             <button
               type="button"
               onClick={toggleFullscreen}
-              title="Toggle Fullscreen"
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] hover:bg-zinc-700"
+              title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
             >
-              <Maximize2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Fullscreen</span>
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
             </button>
           </div>
         </div>

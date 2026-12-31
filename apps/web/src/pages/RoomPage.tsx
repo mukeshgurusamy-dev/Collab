@@ -266,6 +266,9 @@ export default function RoomPage() {
   const [voiceMicAvailable, setVoiceMicAvailable] = useState(true);
   const [livekitScreenTracks, setLivekitScreenTracks] = useState<LiveKitScreenTracks | null>(null);
   const [livekitScreenAudioBlocked, setLivekitScreenAudioBlocked] = useState(false);
+  const [livekitScreenStatus, setLivekitScreenStatus] = useState<string | null>(null);
+  const [screenTransportMode, setScreenTransportMode] = useState<'idle' | 'livekit' | 'p2p'>('idle');
+  const usingLiveKitScreenRef = useRef(false);
   const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
   const leavingIntentionallyRef = useRef(false);
   const [fileActivity, setFileActivity] = useState<
@@ -427,7 +430,11 @@ export default function RoomPage() {
             break;
           case 'PARTICIPANTS_UPDATED':
             s.setParticipants(msg.participants);
-            if (s.me?.role === 'creator' && screenStreamRef.current) {
+            if (
+              s.me?.role === 'creator' &&
+              screenStreamRef.current &&
+              !usingLiveKitScreenRef.current
+            ) {
               const activeStream = screenStreamRef.current;
               for (const p of msg.participants ?? []) {
                 if (
@@ -1502,7 +1509,11 @@ export default function RoomPage() {
 
     if (signalType === 'request') {
       const activeStream = screenStreamRef.current;
-      if (useRoomStore.getState().me?.role === 'creator' && activeStream) {
+      if (
+        useRoomStore.getState().me?.role === 'creator' &&
+        activeStream &&
+        !usingLiveKitScreenRef.current
+      ) {
         const oldPc = targetMap.get(fromId);
         if (oldPc) {
           try { oldPc.close(); } catch {}
@@ -1702,6 +1713,7 @@ export default function RoomPage() {
         type: 'VOICE_JOIN',
         targetMode: initialMode,
         targetIds: voiceTargetIds,
+        isMuted: startMuted,
       });
       if (!startMuted) {
         sendWs({ type: 'VOICE_STATE_UPDATE', isMuted: false });
@@ -1956,9 +1968,17 @@ export default function RoomPage() {
   );
   sendOfferToViewerRef.current = sendOfferToViewer;
 
-  // Viewer-side P2P resilience: ONLY run if LiveKit SFU Screen Share is NOT active
+  // Viewer-side P2P resilience: ONLY run if token explicitly selected P2P mode (NEVER interfere with LiveKit!)
   useEffect(() => {
-    if (!isScreenShareActive || screenStream || livekitScreenTracks?.videoTrack || isCreator) return;
+    if (
+      !isScreenShareActive ||
+      screenTransportMode !== 'p2p' ||
+      screenStream ||
+      livekitScreenTracks?.videoTrack ||
+      isCreator
+    ) {
+      return;
+    }
     const creator = store.participants.find((p) => p.role === 'creator' && p.status === 'admitted');
     if (!creator) return;
     const requestOffer = () => {
@@ -1977,6 +1997,7 @@ export default function RoomPage() {
     };
   }, [
     isScreenShareActive,
+    screenTransportMode,
     screenStream,
     livekitScreenTracks?.videoTrack,
     isCreator,
@@ -1984,26 +2005,38 @@ export default function RoomPage() {
     sendWs,
   ]);
 
-  // Viewer: auto-subscribe to Open-Source LiveKit SFU Screen Share (AdaptiveStream + VP8 simulcast!)
+  // Viewer: auto-subscribe to Open-Source LiveKit SFU Screen Share (never races with P2P!)
   useEffect(() => {
     if (!isScreenShareActive || isCreator || !store.me) {
       livekitScreenRef.current?.destroy();
       livekitScreenRef.current = null;
       setLivekitScreenTracks(null);
+      setLivekitScreenStatus(null);
+      setScreenTransportMode('idle');
       return;
     }
     let cancelled = false;
+    setLivekitScreenStatus('Requesting LiveKit token...');
     (async () => {
       try {
         const res = await fetch(`/api/rooms/${roomId}/voice-token?scope=screen`, {
           method: 'POST',
           credentials: 'include',
         });
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled) {
+          if (!cancelled) setScreenTransportMode('p2p');
+          return;
+        }
         const data = (await res.json()) as
           | { mode: 'livekit'; url: string; token: string }
           | { mode: 'p2p' };
-        if (cancelled || data.mode !== 'livekit' || !data.url || !data.token) return;
+        if (cancelled) return;
+        if (data.mode !== 'livekit' || !data.url || !data.token) {
+          setScreenTransportMode('p2p');
+          setLivekitScreenStatus('Connecting via P2P...');
+          return;
+        }
+        setScreenTransportMode('livekit');
         const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
         if (cancelled) return;
         const engine = new LiveKitScreenShareEngine();
@@ -2017,9 +2050,16 @@ export default function RoomPage() {
           onAutoplayBlocked: (blocked) => {
             if (!cancelled) setLivekitScreenAudioBlocked(blocked);
           },
+          onStatus: (status) => {
+            if (!cancelled) setLivekitScreenStatus(status);
+          },
         });
-      } catch {
-        // Fallback P2P requestOffer effect handles delivery if LiveKit SFU is unconfigured/offline
+      } catch (err) {
+        console.error('[Collab LiveKit Screen Viewer] Failed, falling back to P2P:', err);
+        if (!cancelled) {
+          setLivekitScreenStatus('LiveKit failed, retrying P2P...');
+          setScreenTransportMode('p2p');
+        }
       }
     })();
     return () => {
@@ -2027,12 +2067,13 @@ export default function RoomPage() {
       livekitScreenRef.current?.destroy();
       livekitScreenRef.current = null;
       setLivekitScreenTracks(null);
+      setLivekitScreenStatus(null);
     };
   }, [isScreenShareActive, isCreator, roomId, store.me?.id]);
 
   const startScreenShare = async () => {
     try {
-      let stream: MediaStream | null = null;
+      let recordingStream: MediaStream | null = null;
       let usingLiveKitScreen = false;
 
       try {
@@ -2051,22 +2092,25 @@ export default function RoomPage() {
               url: tokenData.url,
               token: tokenData.token,
               onEnded: () => stopScreenShare(),
+              onStatus: (status) => setLivekitScreenStatus(status),
             });
-            stream = res.recordingStream;
+            recordingStream = res.recordingStream;
             setLivekitScreenTracks(res.tracks);
             livekitScreenRef.current = engine;
             usingLiveKitScreen = true;
+            usingLiveKitScreenRef.current = true;
+            setScreenTransportMode('livekit');
           }
         }
       } catch (lkErr) {
         livekitScreenRef.current?.destroy();
         livekitScreenRef.current = null;
         setLivekitScreenTracks(null);
-        // Reuse already-selected screen stream for P2P fallback if LiveKit server was offline!
+        usingLiveKitScreenRef.current = false;
         const fallback = (lkErr as { fallbackStream?: MediaStream })?.fallbackStream;
         if (fallback) {
-          stream = fallback;
-          stream.getVideoTracks()[0]?.addEventListener('ended', () => stopScreenShare(), {
+          recordingStream = fallback;
+          recordingStream.getVideoTracks()[0]?.addEventListener('ended', () => stopScreenShare(), {
             once: true,
           });
         } else {
@@ -2077,21 +2121,29 @@ export default function RoomPage() {
         }
       }
 
-      if (!stream) {
+      if (!recordingStream) {
         const { combinedStream, cleanup } = await createScreenShareWithMixedAudio({
           skipMic: voiceJoined,
         });
         screenCleanupRef.current = cleanup;
-        stream = combinedStream;
-        stream.getVideoTracks()[0].onended = () => stopScreenShare();
+        recordingStream = combinedStream;
+        recordingStream.getVideoTracks()[0].onended = () => stopScreenShare();
       }
 
-      screenStreamRef.current = stream;
-      setScreenStream(stream);
+      // ONLY expose P2P screenStream when NOT using LiveKit (prevents Creator from encoding P2P + LiveKit twice!)
+      if (!usingLiveKitScreen) {
+        setScreenTransportMode('p2p');
+        screenStreamRef.current = recordingStream;
+        setScreenStream(recordingStream);
+      } else {
+        screenStreamRef.current = null;
+        setScreenStream(null);
+      }
+
       setIsScreenShareActive(true);
       sendWs({ type: 'SCREEN_SHARE_STATE', active: true });
 
-      // Automatically record this exact screen share stream (hardware VP8) for Step-by-Step Replay & Download Pack!
+      // Automatically record the cloned screen stream (isolated from LiveKit!) for Step-by-Step Replay & YouTube DVR
       if (!recorderRef.current) {
         recorderRef.current = new SessionRecorder(
           roomId,
@@ -2099,11 +2151,13 @@ export default function RoomPage() {
           (msg) => store.setBannerNotice(msg)
         );
       }
-      recorderRef.current.startWithStream(stream);
+      recorderRef.current.startWithStream(recordingStream);
 
       if (!usingLiveKitScreen) {
         const viewers = admittedParticipants.filter((p) => p.id !== store.me?.id);
-        await Promise.allSettled(viewers.map((viewer) => sendOfferToViewer(viewer.id, stream!)));
+        await Promise.allSettled(
+          viewers.map((viewer) => sendOfferToViewer(viewer.id, recordingStream!))
+        );
       }
     } catch {
       store.setBannerNotice('Screen sharing was cancelled or is unsupported on this browser.');
@@ -2114,7 +2168,10 @@ export default function RoomPage() {
     recorderRef.current?.stop();
     livekitScreenRef.current?.destroy();
     livekitScreenRef.current = null;
+    usingLiveKitScreenRef.current = false;
     setLivekitScreenTracks(null);
+    setLivekitScreenStatus(null);
+    setScreenTransportMode('idle');
     screenCleanupRef.current?.();
     screenCleanupRef.current = null;
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -3524,6 +3581,7 @@ export default function RoomPage() {
                   roomId={roomId}
                   stream={screenStream}
                   livekitTracks={livekitScreenTracks}
+                  livekitStatus={livekitScreenStatus}
                   livekitAudioBlocked={livekitScreenAudioBlocked}
                   onUnlockLiveKitPlayback={() => {
                     setLivekitScreenAudioBlocked(false);

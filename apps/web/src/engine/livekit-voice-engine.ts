@@ -129,6 +129,22 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         }
       });
 
+      room.on(RoomEvent.TrackUnmuted, (pub, participant) => {
+        if (pub.kind === Track.Kind.Audio) {
+          const entry = this.remoteTracks.get(participant.identity);
+          if (entry) {
+            this.applySelectiveVolumesAndDucking();
+            void entry.el.play().catch(() => {});
+          }
+        }
+      });
+
+      room.on(RoomEvent.LocalAudioSilenceDetected, () => {
+        this.callbacks.onError?.(
+          'Your microphone is sending silence — check your OS/browser mic input device.'
+        );
+      });
+
       room.on(RoomEvent.TrackUnsubscribed, (track, _pub, participant) => {
         if (track.kind !== Track.Kind.Audio) return;
         this.removeRemoteTrack(participant.identity);
@@ -375,6 +391,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       return;
     }
     if (this.localTrack) {
+      this.localTrack.mediaStreamTrack.enabled = !muted;
       const op = muted ? this.localTrack.mute() : this.localTrack.unmute();
       void op.catch((err) => {
         this.callbacks.onError?.(
@@ -439,6 +456,8 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       const peer = this.peers.find((p) => p.participantId === uid);
       if (!peer) {
         entry.track.setVolume(1.0);
+        entry.el.muted = false;
+        entry.el.volume = 1.0;
         continue;
       }
       const targetingMe = isPeerTargetingMe(peer, this.myId, this.myRole, this.allowStudentsAll);
@@ -452,6 +471,8 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         vol = 0.25;
       }
       entry.track.setVolume(vol);
+      entry.el.muted = vol === 0;
+      entry.el.volume = vol;
     }
   }
 

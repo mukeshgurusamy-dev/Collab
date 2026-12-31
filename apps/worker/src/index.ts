@@ -1041,12 +1041,6 @@ const routes = app
     // never triggers a DUPLICATE_IDENTITY kick, and only the Creator can publish screen tracks!
     const roomName = scope === 'screen' ? `collab-${roomId}-screen` : `collab-${roomId}`;
     const canPublish = scope === 'screen' ? statusRow.role === 'creator' : true;
-    const canPublishSources =
-      scope === 'screen'
-        ? statusRow.role === 'creator'
-          ? ['screen_share', 'screen_share_audio']
-          : []
-        : ['microphone'];
 
     const token = await createLiveKitAccessToken({
       apiKey: lkKey,
@@ -1057,7 +1051,6 @@ const routes = app
       metadata: JSON.stringify({ role: statusRow.role }),
       canPublish,
       canSubscribe: true,
-      canPublishSources,
     });
 
     return c.json({

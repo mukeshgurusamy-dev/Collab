@@ -18,6 +18,7 @@ interface ScreenShareSurfaceProps {
   roomId: string;
   stream: MediaStream | null;
   livekitTracks?: LiveKitScreenTracks | null;
+  livekitStatus?: string | null;
   livekitAudioBlocked?: boolean;
   onUnlockLiveKitPlayback?: () => void;
   isCreator: boolean;
@@ -52,6 +53,7 @@ export default function ScreenShareSurface({
   roomId,
   stream,
   livekitTracks = null,
+  livekitStatus = null,
   livekitAudioBlocked = false,
   onUnlockLiveKitPlayback,
   isCreator,
@@ -65,6 +67,7 @@ export default function ScreenShareSurface({
 
   const [isLiveMode, setIsLiveMode] = useState(true);
   const [isPlaying, setIsPlaying] = useState(true);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
   const [isMuted, setIsMuted] = useState(isCreator);
   const [volume, setVolume] = useState(1);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
@@ -97,26 +100,47 @@ export default function ScreenShareSurface({
     return () => window.clearInterval(id);
   }, [livekitTracks?.videoTrack, stream]);
 
-  // 2. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — 100% untouched by any recorder!
+  // 2. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — always-mounted <video>, 0 race conditions!
   useEffect(() => {
     const vid = liveVideoRef.current;
     const vTrack = livekitTracks?.videoTrack;
-    if (!vid || !vTrack) return;
+    if (!vid || !vTrack) {
+      if (!stream) setVideoDims(null);
+      return;
+    }
 
-    vTrack.attach(vid);
+    // Clear any stale P2P srcObject before attaching LiveKit track
+    if (vid.srcObject) {
+      vid.srcObject = null;
+    }
     vid.muted = true; // Audio travels on separate <audio> track -> video autoplay can NEVER be blocked!
+    vid.playsInline = true;
+    vid.autoplay = true;
+    vTrack.attach(vid);
     setIsPlaying(true);
 
-    const tryPlay = () => {
-      void vid.play().catch(() => {});
+    const syncDimsAndPlay = () => {
+      if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+        setVideoDims({ w: vid.videoWidth, h: vid.videoHeight });
+      }
+      if (vid.paused) {
+        void vid.play().catch(() => {});
+      }
     };
-    tryPlay();
-    vid.addEventListener('loadedmetadata', tryPlay);
-    vid.addEventListener('canplay', tryPlay);
+
+    syncDimsAndPlay();
+    vid.addEventListener('loadedmetadata', syncDimsAndPlay);
+    vid.addEventListener('loadeddata', syncDimsAndPlay);
+    vid.addEventListener('canplay', syncDimsAndPlay);
+    vid.addEventListener('resize', syncDimsAndPlay);
+    const watchdog = window.setInterval(syncDimsAndPlay, 1200);
 
     return () => {
-      vid.removeEventListener('loadedmetadata', tryPlay);
-      vid.removeEventListener('canplay', tryPlay);
+      window.clearInterval(watchdog);
+      vid.removeEventListener('loadedmetadata', syncDimsAndPlay);
+      vid.removeEventListener('loadeddata', syncDimsAndPlay);
+      vid.removeEventListener('canplay', syncDimsAndPlay);
+      vid.removeEventListener('resize', syncDimsAndPlay);
       try {
         vTrack.detach(vid);
       } catch {
@@ -165,6 +189,9 @@ export default function ScreenShareSurface({
     setAutoplayBlocked(false);
 
     const tryPlay = () => {
+      if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+        setVideoDims({ w: vid.videoWidth, h: vid.videoHeight });
+      }
       void vid
         .play()
         .then(() => setAutoplayBlocked(false))
@@ -420,11 +447,15 @@ export default function ScreenShareSurface({
             {isLiveMode ? 'LIVE' : 'Jump to LIVE'}
           </button>
 
-          {hasLiveKitVideo && (
+          {videoDims ? (
             <span className="hidden md:inline-flex items-center rounded-full bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
-              LiveKit HD
+              {hasLiveKitVideo ? 'LiveKit HD' : 'P2P'} · {videoDims.w}×{videoDims.h}
             </span>
-          )}
+          ) : livekitStatus ? (
+            <span className="inline-flex items-center rounded-full bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
+              {livekitStatus}
+            </span>
+          ) : null}
 
           {isCreator && !hasScreenAudio && (
             <span
@@ -472,39 +503,40 @@ export default function ScreenShareSurface({
         </div>
       </div>
 
-      {/* Main Video Viewport — pure untouched LiveKit <video> when Live! */}
+      {/* Main Video Viewport — ALWAYS-MOUNTED <video> so LiveKit track.attach() never hits a null ref! */}
       <div className="relative flex min-h-[240px] w-full flex-1 items-center justify-center overflow-hidden bg-black">
-        {hasLiveKitVideo || stream ? (
-          <>
-            <video
-              ref={liveVideoRef}
-              autoPlay
-              playsInline
-              muted={hasLiveKitVideo ? true : isCreator || isMuted || !isLiveMode}
-              onClick={togglePlayPause}
-              className={`absolute inset-0 h-full w-full cursor-pointer object-contain ${
-                isLiveMode ? 'z-10 opacity-100' : 'z-0 pointer-events-none opacity-0'
-              }`}
-            />
-            {!isLiveMode && (
-              <video
-                ref={dvrVideoRef}
-                playsInline
-                onClick={togglePlayPause}
-                onTimeUpdate={(e) => {
-                  const mapped = getChunkOffsets(dvrChunks);
-                  const base = mapped[dvrChunkIdx]?.startSec ?? 0;
-                  setDvrCurrentSec(base + e.currentTarget.currentTime);
-                }}
-                onEnded={handleDvrEnded}
-                className="absolute inset-0 z-20 h-full w-full cursor-pointer bg-black object-contain"
-              />
-            )}
-          </>
-        ) : (
-          <div className="flex flex-col items-center gap-2 text-center text-xs text-zinc-400">
+        <video
+          ref={liveVideoRef}
+          autoPlay
+          playsInline
+          muted={hasLiveKitVideo ? true : isCreator || isMuted || !isLiveMode}
+          onClick={togglePlayPause}
+          className={`absolute inset-0 h-full w-full cursor-pointer object-contain ${
+            isLiveMode && (hasLiveKitVideo || stream)
+              ? 'z-10 opacity-100'
+              : 'z-0 pointer-events-none opacity-0'
+          }`}
+        />
+        {!isLiveMode && (
+          <video
+            ref={dvrVideoRef}
+            playsInline
+            onClick={togglePlayPause}
+            onTimeUpdate={(e) => {
+              const mapped = getChunkOffsets(dvrChunks);
+              const base = mapped[dvrChunkIdx]?.startSec ?? 0;
+              setDvrCurrentSec(base + e.currentTarget.currentTime);
+            }}
+            onEnded={handleDvrEnded}
+            className="absolute inset-0 z-20 h-full w-full cursor-pointer bg-black object-contain"
+          />
+        )}
+        {isLiveMode && !videoDims && (
+          <div className="pointer-events-none relative z-20 flex flex-col items-center gap-2 text-center text-xs text-zinc-400">
             <Radio className="h-6 w-6 animate-pulse text-blue-400" />
-            <p className="font-medium text-zinc-200">Connecting to presenter&apos;s live screen...</p>
+            <p className="font-medium text-zinc-200">
+              {livekitStatus || "Connecting to presenter's live screen..."}
+            </p>
             <p className="text-[11px] opacity-75">
               Low-latency stream loads automatically in a moment.
             </p>

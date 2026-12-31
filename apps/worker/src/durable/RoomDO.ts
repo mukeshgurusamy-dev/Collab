@@ -1502,7 +1502,9 @@ export class RoomDO extends DurableObject<Env> {
           participantId: sender.id,
           displayName: attachment.displayName,
           role: sender.role as 'creator' | 'editor' | 'viewer',
-          isMuted: true,
+          isMuted: typeof (msg as { isMuted?: boolean }).isMuted === 'boolean'
+            ? Boolean((msg as { isMuted?: boolean }).isMuted)
+            : false,
           isSpeaking: false,
           targetMode: clampedMode,
           targetIds,

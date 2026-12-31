@@ -7,7 +7,6 @@ import {
   RemoteVideoTrack,
   Room,
   RoomEvent,
-  ScreenSharePresets,
   Track,
   createLocalScreenTracks,
   setLogLevel,
@@ -21,11 +20,10 @@ export interface LiveKitScreenTracks {
 /**
  * Open-Source LiveKit SFU Screen Share Engine (`livekit-client`).
  * - GESTURE-SAFE CAPTURE: Acquires `getDisplayMedia` BEFORE `room.connect()` so browser user-activation never expires.
- * - HARDWARE VP8 SIMULCAST + DYNACAST + ADAPTIVESTREAM:
- *   Publishes `360p@15` + `720p@15` + `1080p@15` layers so 10-year-old laptops & mobile phones decode effortlessly
- *   while desktop monitors get razor-sharp code/PDF text (`contentHint: 'detail'`, `maintain-resolution`).
- * - `restrictOwnAudio: true` excludes the Creator's own voice-call audio from system audio capture (zero call echo!).
- * - Direct `<video>` & `<audio>` binding via `track.attach(element)` — zero blank/black screens!
+ * - ISOLATED RECORDING STREAM: Clones the captured tracks for `SessionRecorder` so 30s MediaRecorder segments
+ *   NEVER stall, pause, or interfere with LiveKit's live published `LocalVideoTrack`!
+ * - ZERO-BLACK-SCREEN VIEWER: Disables `adaptiveStream` & `dynacast` so LiveKit SFU NEVER pauses frames on flex mount,
+ *   explicitly subscribes on `TrackPublished`, and surfaces live status/errors instead of failing silently.
  */
 export class LiveKitScreenShareEngine {
   private room: Room | null = null;
@@ -33,16 +31,18 @@ export class LiveKitScreenShareEngine {
   private localAudioTrack: LocalAudioTrack | null = null;
   private remoteVideoTrack: RemoteVideoTrack | null = null;
   private remoteAudioTrack: RemoteAudioTrack | null = null;
+  private clonedRecordingTracks: MediaStreamTrack[] = [];
 
   async startPresenter(params: {
     url: string;
     token: string;
     onEnded?: () => void;
+    onStatus?: (status: string) => void;
   }): Promise<{ recordingStream: MediaStream; tracks: LiveKitScreenTracks }> {
     setLogLevel(LogLevel.warn);
+    params.onStatus?.('Choosing screen...');
 
     // 1. Capture screen + system/tab audio FIRST inside the fresh user-click gesture!
-    // Use standard `audio: true` + `systemAudio: 'include'` so Chrome/Edge always show the "Share system/tab audio" toggle.
     let capturedTracks;
     try {
       capturedTracks = await createLocalScreenTracks({
@@ -58,7 +58,6 @@ export class LiveKitScreenShareEngine {
       if (/cancel|permission|notallowed|denied|abort/i.test(msg)) {
         throw err;
       }
-      // Fallback for older browsers that reject display hints
       capturedTracks = await createLocalScreenTracks({
         audio: true,
         resolution: { width: 1280, height: 720, frameRate: 15 },
@@ -84,8 +83,7 @@ export class LiveKitScreenShareEngine {
       });
     }
 
-    // Disable adaptiveStream/dynacast/simulcast for single screen share so LiveKit SFU NEVER pauses
-    // frames due to 0x0 flex-mount ResizeObserver races — every viewer gets the very first VP8 keyframe immediately!
+    params.onStatus?.('Connecting to LiveKit...');
     const room = new Room({
       adaptiveStream: false,
       dynacast: false,
@@ -93,20 +91,19 @@ export class LiveKitScreenShareEngine {
         videoCodec: 'vp8',
         simulcast: false,
         degradationPreference: 'maintain-resolution',
-        screenShareEncoding: ScreenSharePresets.h720fps15.encoding,
       },
     });
     this.room = room;
 
     try {
       await room.connect(params.url, params.token, { autoSubscribe: false });
+      params.onStatus?.('Publishing screen...');
 
       await room.localParticipant.publishTrack(this.localVideoTrack, {
         source: Track.Source.ScreenShare,
         videoCodec: 'vp8',
         simulcast: false,
         degradationPreference: 'maintain-resolution',
-        screenShareEncoding: ScreenSharePresets.h720fps15.encoding,
       });
 
       if (this.localAudioTrack) {
@@ -118,11 +115,18 @@ export class LiveKitScreenShareEngine {
         });
       }
 
+      // Clone tracks for SessionRecorder so 30s MediaRecorder segment restarts NEVER touch LiveKit's live stream!
       const recordingStream = new MediaStream();
-      recordingStream.addTrack(this.localVideoTrack.mediaStreamTrack);
+      const vClone = this.localVideoTrack.mediaStreamTrack.clone();
+      this.clonedRecordingTracks.push(vClone);
+      recordingStream.addTrack(vClone);
       if (this.localAudioTrack) {
-        recordingStream.addTrack(this.localAudioTrack.mediaStreamTrack);
+        const aClone = this.localAudioTrack.mediaStreamTrack.clone();
+        this.clonedRecordingTracks.push(aClone);
+        recordingStream.addTrack(aClone);
       }
+
+      params.onStatus?.('Live on LiveKit HD');
 
       return {
         recordingStream,
@@ -132,14 +136,11 @@ export class LiveKitScreenShareEngine {
         },
       };
     } catch (err) {
-      // Keep captured local tracks intact ONLY if caller falls back? No — clean up Room; if SFU unreachable,
-      // caller can fall back cleanly or report connection issue.
+      console.error('[Collab LiveKit Screen Presenter] Error:', err);
       if (this.room) {
         void this.room.disconnect().catch(() => {});
         this.room = null;
       }
-      // Return captured recordingStream so even if a self-hosted LiveKit URL is temporarily unreachable,
-      // the presenter's already-selected screen stream is NOT wasted and P2P fallback can immediately take over!
       if (this.localVideoTrack) {
         const fallbackStream = new MediaStream();
         fallbackStream.addTrack(this.localVideoTrack.mediaStreamTrack);
@@ -164,8 +165,10 @@ export class LiveKitScreenShareEngine {
     token: string;
     onTracks: (tracks: LiveKitScreenTracks) => void;
     onAutoplayBlocked?: (blocked: boolean) => void;
+    onStatus?: (status: string) => void;
   }): Promise<void> {
     setLogLevel(LogLevel.warn);
+    params.onStatus?.('Connecting to LiveKit...');
     const room = new Room({
       adaptiveStream: false,
       dynacast: false,
@@ -179,9 +182,41 @@ export class LiveKitScreenShareEngine {
       });
     };
 
+    const scanRemoteTracks = () => {
+      let foundVideo: RemoteVideoTrack | null = null;
+      let foundAudio: RemoteAudioTrack | null = null;
+      for (const participant of room.remoteParticipants.values()) {
+        for (const pub of participant.videoTrackPublications.values()) {
+          if (!pub.isSubscribed) pub.setSubscribed(true);
+          if (pub.track && pub.track instanceof RemoteVideoTrack) {
+            foundVideo = pub.track;
+          }
+        }
+        for (const pub of participant.audioTrackPublications.values()) {
+          if (!pub.isSubscribed) pub.setSubscribed(true);
+          if (pub.track && pub.track instanceof RemoteAudioTrack) {
+            foundAudio = pub.track;
+          }
+        }
+      }
+      this.remoteVideoTrack = foundVideo;
+      this.remoteAudioTrack = foundAudio;
+      if (foundVideo) {
+        params.onStatus?.('Live on LiveKit HD');
+      }
+      emit();
+    };
+
+    room.on(RoomEvent.TrackPublished, (pub) => {
+      if (!pub.isSubscribed) {
+        pub.setSubscribed(true);
+      }
+    });
+
     room.on(RoomEvent.TrackSubscribed, (track) => {
       if (track.kind === Track.Kind.Video && track instanceof RemoteVideoTrack) {
         this.remoteVideoTrack = track;
+        params.onStatus?.('Live on LiveKit HD');
         emit();
       } else if (track.kind === Track.Kind.Audio && track instanceof RemoteAudioTrack) {
         this.remoteAudioTrack = track;
@@ -192,6 +227,7 @@ export class LiveKitScreenShareEngine {
     room.on(RoomEvent.TrackUnsubscribed, (track) => {
       if (track.kind === Track.Kind.Video && this.remoteVideoTrack === track) {
         this.remoteVideoTrack = null;
+        params.onStatus?.('Waiting for presenter screen...');
         emit();
       } else if (track.kind === Track.Kind.Audio && this.remoteAudioTrack === track) {
         this.remoteAudioTrack = null;
@@ -200,11 +236,12 @@ export class LiveKitScreenShareEngine {
     });
 
     room.on(RoomEvent.ParticipantDisconnected, () => {
-      if (room.remoteParticipants.size === 0) {
-        this.remoteVideoTrack = null;
-        this.remoteAudioTrack = null;
-        emit();
-      }
+      scanRemoteTracks();
+    });
+
+    room.on(RoomEvent.Reconnected, () => {
+      scanRemoteTracks();
+      this.unlockPlayback();
     });
 
     room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
@@ -213,23 +250,12 @@ export class LiveKitScreenShareEngine {
 
     try {
       await room.connect(params.url, params.token, { autoSubscribe: true });
+      params.onStatus?.('Waiting for presenter screen...');
       void room.startAudio().catch(() => {});
       void room.startVideo().catch(() => {});
-
-      for (const participant of room.remoteParticipants.values()) {
-        for (const pub of participant.videoTrackPublications.values()) {
-          if (pub.track && pub.track instanceof RemoteVideoTrack) {
-            this.remoteVideoTrack = pub.track;
-          }
-        }
-        for (const pub of participant.audioTrackPublications.values()) {
-          if (pub.track && pub.track instanceof RemoteAudioTrack) {
-            this.remoteAudioTrack = pub.track;
-          }
-        }
-      }
-      emit();
+      scanRemoteTracks();
     } catch (err) {
+      console.error('[Collab LiveKit Screen Viewer] Error:', err);
       this.destroy();
       throw err;
     }
@@ -242,6 +268,14 @@ export class LiveKitScreenShareEngine {
   }
 
   destroy(): void {
+    for (const t of this.clonedRecordingTracks) {
+      try {
+        t.stop();
+      } catch {
+        // ignore
+      }
+    }
+    this.clonedRecordingTracks = [];
     try {
       this.localVideoTrack?.stop();
     } catch {

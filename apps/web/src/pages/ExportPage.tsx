@@ -45,6 +45,48 @@ export default function ExportPage() {
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [selectedRecordingKeys, setSelectedRecordingKeys] = useState<string[]>([]);
   const [showFilePicker, setShowFilePicker] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [purging, setPurging] = useState(false);
+
+  useEffect(() => {
+    if (!snapshot?.mediaExpiresAt || snapshot.mediaPurgedAt) return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [snapshot?.mediaExpiresAt, snapshot?.mediaPurgedAt]);
+
+  const handlePurgeNow = async () => {
+    if (!snapshot?.isCreator || purging) return;
+    if (
+      !window.confirm(
+        'Clear all temporary class files, videos, and recordings now? Make sure everyone has finished downloading.'
+      )
+    ) {
+      return;
+    }
+    setPurging(true);
+    try {
+      const res = await fetch(`/api/rooms/${roomId}/purge-media`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { purgedAt?: number };
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                mediaPurgedAt: data.purgedAt ?? Date.now(),
+                recordingChunks: [],
+                audioClips: [],
+                documents: prev.documents.map((d) => ({ ...d, r2_key: null })),
+              }
+            : prev
+        );
+      }
+    } finally {
+      setPurging(false);
+    }
+  };
 
   useEffect(() => {
     api.api.rooms[':roomId'].export
@@ -239,6 +281,57 @@ export default function ExportPage() {
               {error}
             </div>
           )}
+
+          {/* 20-Minute Post-Class "Delete & Reuse" Download Window Countdown / Cleared Notice */}
+          {snapshot?.mediaPurgedAt ? (
+            <div className="mt-4 rounded-xl border border-zinc-200 bg-[#F8F7F4] px-4 py-3 text-xs text-[#52525B]">
+              <p className="font-semibold text-[#18181B]">
+                20-minute download window ended — temporary class files &amp; recordings cleared
+              </p>
+              <p className="mt-1">
+                Storage has been recycled for upcoming classrooms. Your private local notes stored on this device remain available below.
+              </p>
+            </div>
+          ) : snapshot?.mediaExpiresAt ? (() => {
+            const remainingMs = Math.max(0, snapshot.mediaExpiresAt - nowTick);
+            const mins = Math.floor(remainingMs / 60_000);
+            const secs = Math.floor((remainingMs % 60_000) / 1000);
+            const isUrgent = remainingMs < 2 * 60_000;
+            const isWarn = remainingMs < 5 * 60_000;
+            return (
+              <div
+                className={`mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  isUrgent
+                    ? 'border-red-300 bg-red-50 text-red-800'
+                    : isWarn
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-blue-200 bg-[#EFF6FF] text-[#1E40AF]'
+                }`}
+              >
+                <div>
+                  <span className="font-bold">
+                    Download window:{' '}
+                    {remainingMs === 0
+                      ? 'Expiring now...'
+                      : `${mins}:${secs.toString().padStart(2, '0')} remaining`}
+                  </span>
+                  <span className="ml-1.5 opacity-90">
+                    — Save your Download Pack before temporary class files &amp; recordings auto-clear.
+                  </span>
+                </div>
+                {snapshot.isCreator && (
+                  <button
+                    type="button"
+                    disabled={purging}
+                    onClick={() => void handlePurgeNow()}
+                    className="cursor-pointer rounded-lg border border-current/25 bg-white/80 px-2.5 py-1 text-[11px] font-semibold hover:bg-white disabled:opacity-50"
+                  >
+                    {purging ? 'Clearing...' : 'Clear Files Now'}
+                  </button>
+                )}
+              </div>
+            );
+          })() : null}
 
           {snapshot && (
             <div className="mt-5 space-y-5">

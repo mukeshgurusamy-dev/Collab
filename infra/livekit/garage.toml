@@ -1,0 +1,16 @@
+# Single-Node Rust Garage S3 Configuration for Oracle Cloud Always-Free ARM64 (200 GB SSD)
+# Idle RAM: ~20-50 MB | Native aarch64 | Unlimited S3 API requests
+
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+# Generate via: openssl rand -hex 32
+rpc_secret = "REPLACE_WITH_64_HEX_CHARS_FROM_OPENSSL_RAND_HEX_32"
+
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "127.0.0.1:3900"

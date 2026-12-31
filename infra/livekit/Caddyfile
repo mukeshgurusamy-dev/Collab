@@ -1,0 +1,23 @@
+# Caddy Auto-HTTPS Reverse Proxy for Oracle Cloud Always-Free ARM64
+# Terminates TLS automatically via Let's Encrypt for BOTH LiveKit signaling & Garage S3!
+# Replace `livekit.yourdomain.com` and `s3.yourdomain.com` with your DNS A records pointing to your OCI Public IP.
+
+livekit.yourdomain.com {
+    reverse_proxy 127.0.0.1:7880 {
+        transport http {
+            keepalive 2m
+        }
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+
+s3.yourdomain.com {
+    reverse_proxy 127.0.0.1:3900 {
+        transport http {
+            keepalive 5m
+            dial_timeout 10s
+        }
+    }
+}

@@ -157,6 +157,12 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('END_ROOM'),
   }),
   z.object({
+    type: z.literal('EXTEND_ROOM'),
+  }),
+  z.object({
+    type: z.literal('PURGE_ROOM_MEDIA'),
+  }),
+  z.object({
     type: z.literal('SLOW_DOWN'),
   }),
   z.object({

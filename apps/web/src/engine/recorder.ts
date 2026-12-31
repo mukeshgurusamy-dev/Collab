@@ -332,17 +332,54 @@ export class SessionRecorder {
     ext: 'mp4' | 'webm' = 'webm'
   ) {
     try {
-      const upRes = await fetch(
-        `/api/rooms/${this.roomId}/media?kind=recording_chunk&filename=part-${chunkIndex}.${ext}`,
-        {
-          method: 'PUT',
+      const resolvedCt = mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm');
+      let r2Key: string | null = null;
+
+      // Try Direct-to-Oracle S3 presigned upload first (bypasses Cloudflare Worker body & request limits!)
+      try {
+        const preRes = await fetch(`/api/rooms/${this.roomId}/media/presign`, {
+          method: 'POST',
           credentials: 'include',
-          headers: { 'Content-Type': mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm') },
-          body: blob,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'recording_chunk',
+            filename: `part-${chunkIndex}.${ext}`,
+            contentType: resolvedCt,
+          }),
+        });
+        if (preRes.ok) {
+          const pre = (await preRes.json()) as
+            | { mode: 'presigned'; uploadUrl: string; r2Key: string; contentType: string }
+            | { mode: 'proxy' };
+          if (pre.mode === 'presigned' && pre.uploadUrl && pre.r2Key) {
+            const directPut = await fetch(pre.uploadUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': pre.contentType || resolvedCt },
+              body: blob,
+            });
+            if (directPut.ok) {
+              r2Key = pre.r2Key;
+            }
+          }
         }
-      );
-      if (!upRes.ok) return;
-      const { r2Key } = await upRes.json();
+      } catch {
+        // Fall through to Cloudflare R2 proxy upload
+      }
+
+      if (!r2Key) {
+        const upRes = await fetch(
+          `/api/rooms/${this.roomId}/media?kind=recording_chunk&filename=part-${chunkIndex}.${ext}`,
+          {
+            method: 'PUT',
+            credentials: 'include',
+            headers: { 'Content-Type': resolvedCt },
+            body: blob,
+          }
+        );
+        if (!upRes.ok) return;
+        const upData = (await upRes.json()) as { r2Key: string };
+        r2Key = upData.r2Key;
+      }
 
       await fetch(`/api/rooms/${this.roomId}/recording-chunks`, {
         method: 'POST',

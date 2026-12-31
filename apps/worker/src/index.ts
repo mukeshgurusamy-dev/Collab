@@ -25,6 +25,11 @@ import {
   type ParticipantJwtPayload,
 } from './lib/crypto.js';
 import { createLiveKitAccessToken } from './lib/livekit.js';
+import {
+  createPresignedGetUrl,
+  createPresignedPutUrl,
+  isOracleS3Enabled,
+} from './lib/media-store.js';
 
 export { RoomDO };
 
@@ -810,6 +815,59 @@ const routes = app
     return c.json(res, 201);
   })
 
+  // --- Presigned Direct-to-Oracle S3 Upload (Bypasses 100MB Worker limit & saves ~95% Worker requests!) ---
+  .post('/api/rooms/:roomId/media/presign', async (c) => {
+    const roomId = c.req.param('roomId');
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
+    if (!auth.ok) return auth.res;
+
+    if (!isOracleS3Enabled(c.env)) {
+      return c.json({ mode: 'proxy' as const });
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      kind?: string;
+      filename?: string;
+      contentType?: string;
+    };
+    const kind = body.kind ?? 'other';
+    if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
+      return c.json({ error: 'Invalid upload kind' }, 400);
+    }
+
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    const statusRow = await stub.getParticipantStatus(auth.participant.sub);
+    if (!statusRow || statusRow.status !== 'admitted') {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    if (kind === 'recording_chunk') {
+      const canShare = await stub.canParticipantScreenShare(auth.participant.sub);
+      if (!canShare) return c.json({ error: 'Screen share permission required' }, 403);
+    } else if (kind !== 'attachment' && !statusRow.can_edit) {
+      return c.json({ error: 'Editing permission required' }, 403);
+    }
+
+    const rawName = (body.filename || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const r2Key = `rooms/${roomId}/${kind}/${crypto.randomUUID()}-${rawName}`;
+    const contentType = body.contentType || 'application/octet-stream';
+    const uploadUrl = await createPresignedPutUrl(c.env, r2Key, contentType, 900);
+    if (!uploadUrl) {
+      return c.json({ mode: 'proxy' as const });
+    }
+    return c.json({ mode: 'presigned' as const, uploadUrl, r2Key, contentType });
+  })
+
+  // --- Creator Immediate "Delete & Reuse" Room Media Wipe ---
+  .post('/api/rooms/:roomId/purge-media', async (c) => {
+    const roomId = c.req.param('roomId');
+    const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
+    if (!auth.ok) return auth.res;
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    const res = await stub.purgeRoomMedia(auth.participant.sub);
+    if (!res.ok) return c.json({ error: res.error }, 403);
+    return c.json(res);
+  })
+
   .get('/api/rooms/:roomId/media', async (c) => {
     const roomId = c.req.param('roomId');
     const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
@@ -834,6 +892,15 @@ const routes = app
       !key.startsWith(`rooms/${roomId}/`)
     ) {
       return c.json({ error: 'Forbidden' }, 403);
+    }
+
+    // When Oracle Cloud Garage S3 is configured, 302 redirect directly to a 1-hour presigned URL
+    // so browsers stream HTTP 206 byte-ranges directly from Oracle's 4 Gbps NIC (0 bytes proxied through Worker!)
+    if (isOracleS3Enabled(c.env)) {
+      const signedGetUrl = await createPresignedGetUrl(c.env, key, 3600);
+      if (signedGetUrl) {
+        return c.redirect(signedGetUrl, 302);
+      }
     }
 
     const rangeHeader = c.req.header('Range');

@@ -6,6 +6,22 @@ import {
   type VoiceTargetMode,
 } from '@studytogether/shared';
 import type { Env } from '../env.js';
+import { deleteMediaObjects } from '../lib/media-store.js';
+
+const WARN_AFTER_MS = 170 * 60 * 1000; // 2h 50m (10-minute warning before 3h auto-end)
+const AUTO_END_AFTER_MS = 180 * 60 * 1000; // 3h 00m
+const EXTEND_BY_MS = 60 * 60 * 1000; // +1 hour when Creator clicks "Extend +1 hr"
+const DOWNLOAD_WINDOW_MS = 20 * 60 * 1000; // Exact 20-minute post-class Download Window
+
+export interface RoomLifecycleState {
+  phase: 'active' | 'warned' | 'ended' | 'purged';
+  warnAt: number;
+  autoEndAt: number;
+  endedAt: number | null;
+  mediaExpiresAt: number | null;
+  mediaPurgedAt: number | null;
+  extendedCount: number;
+}
 
 interface WsAttachment {
   participantId: string;
@@ -504,6 +520,194 @@ export class RoomDO extends DurableObject<Env> {
     ];
     this.setMeta('layout', JSON.stringify({ panelCount: 1, panels: defaultLayout }));
     this.setMeta('presenterDoc', JSON.stringify({ docId: wbId, page: 1 }));
+
+    // Initialize 3-hour safety-net lifecycle (2h 50m warning -> 3h auto-end -> 20m download & auto-wipe)
+    const lifecycle: RoomLifecycleState = {
+      phase: 'active',
+      warnAt: now + WARN_AFTER_MS,
+      autoEndAt: now + AUTO_END_AFTER_MS,
+      endedAt: null,
+      mediaExpiresAt: null,
+      mediaPurgedAt: null,
+      extendedCount: 0,
+    };
+    this.saveLifecycle(lifecycle);
+    try {
+      await this.ctx.storage.setAlarm(lifecycle.warnAt);
+    } catch {
+      // Ignore if alarms unsupported in isolated unit test stub
+    }
+  }
+
+  private getLifecycle(): RoomLifecycleState {
+    const raw = this.getMeta('lifecycle');
+    if (raw) {
+      try {
+        return JSON.parse(raw) as RoomLifecycleState;
+      } catch {
+        // fall through
+      }
+    }
+    const now = Date.now();
+    const status = this.getMeta('status') ?? 'active';
+    return {
+      phase: status === 'ended' ? 'ended' : 'active',
+      warnAt: now + WARN_AFTER_MS,
+      autoEndAt: now + AUTO_END_AFTER_MS,
+      endedAt: null,
+      mediaExpiresAt: null,
+      mediaPurgedAt: null,
+      extendedCount: 0,
+    };
+  }
+
+  private saveLifecycle(lc: RoomLifecycleState) {
+    this.setMeta('lifecycle', JSON.stringify(lc));
+  }
+
+  private async endRoomInternal(reason: 'creator' | 'timeout') {
+    const now = Date.now();
+    const lc = this.getLifecycle();
+    if (lc.phase === 'ended' || lc.phase === 'purged') return;
+
+    this.setMeta('status', 'ended');
+    const roomId = this.getMeta('roomId');
+    if (roomId) {
+      try {
+        await this.env.DB.prepare("UPDATE rooms SET status = 'ended' WHERE id = ?")
+          .bind(roomId)
+          .run();
+      } catch {
+        // Ignore D1 error in isolated tests
+      }
+    }
+
+    const nextLc: RoomLifecycleState = {
+      ...lc,
+      phase: 'ended',
+      endedAt: now,
+      mediaExpiresAt: now + DOWNLOAD_WINDOW_MS,
+    };
+    this.saveLifecycle(nextLc);
+
+    try {
+      await this.ctx.storage.setAlarm(nextLc.mediaExpiresAt!);
+    } catch {
+      // Ignore in unit tests
+    }
+
+    this.broadcastAdmitted({
+      type: 'ROOM_ENDED',
+      reason,
+      endedAt: nextLc.endedAt,
+      mediaExpiresAt: nextLc.mediaExpiresAt,
+    });
+  }
+
+  /**
+   * Idempotent "Delete & Reuse" cleanup:
+   * Deletes all room media objects from Oracle S3 / Cloudflare R2 and clears heavy SQLite rows.
+   */
+  async purgeRoomMedia(requesterId?: string) {
+    if (requesterId) {
+      const p = await this.getParticipantStatus(requesterId);
+      if (!p || p.role !== 'creator') {
+        return { ok: false as const, error: 'Creator only' };
+      }
+    }
+
+    const lc = this.getLifecycle();
+    if (lc.phase === 'purged') {
+      return { ok: true as const, alreadyPurged: true, deletedCount: 0, purgedAt: lc.mediaPurgedAt };
+    }
+
+    const keys: string[] = [];
+    try {
+      for (const r of this.sql.exec<{ r2_key: string | null }>('SELECT r2_key FROM documents WHERE r2_key IS NOT NULL').toArray()) {
+        if (r.r2_key) keys.push(r.r2_key);
+      }
+      for (const r of this.sql.exec<{ r2_key: string }>('SELECT r2_key FROM recording_chunks').toArray()) {
+        if (r.r2_key) keys.push(r.r2_key);
+      }
+      for (const r of this.sql.exec<{ r2_key: string }>('SELECT r2_key FROM voice_audio_clips').toArray()) {
+        if (r.r2_key) keys.push(r.r2_key);
+      }
+      for (const r of this.sql.exec<{ attachment_r2_key: string | null }>('SELECT attachment_r2_key FROM questions WHERE attachment_r2_key IS NOT NULL').toArray()) {
+        if (r.attachment_r2_key) keys.push(r.attachment_r2_key);
+      }
+      for (const r of this.sql.exec<{ attachment_r2_key: string | null }>('SELECT attachment_r2_key FROM question_replies WHERE attachment_r2_key IS NOT NULL').toArray()) {
+        if (r.attachment_r2_key) keys.push(r.attachment_r2_key);
+      }
+    } catch {
+      // Ignore missing columns on legacy DOs
+    }
+
+    const deletedCount = await deleteMediaObjects(this.env, keys);
+
+    // Clear heavy SQLite tables so RoomDO stays tiny & fast forever
+    try {
+      this.sql.exec('UPDATE documents SET r2_key = NULL');
+      this.sql.exec('DELETE FROM recording_chunks');
+      this.sql.exec('DELETE FROM voice_audio_clips');
+      this.sql.exec('DELETE FROM replay_events');
+    } catch {
+      // ignore
+    }
+
+    const purgedAt = Date.now();
+    const nextLc: RoomLifecycleState = {
+      ...lc,
+      phase: 'purged',
+      endedAt: lc.endedAt ?? purgedAt,
+      mediaPurgedAt: purgedAt,
+    };
+    this.saveLifecycle(nextLc);
+    this.setMeta('status', 'ended');
+    try {
+      await this.ctx.storage.deleteAlarm();
+    } catch {
+      // ignore
+    }
+
+    this.broadcastAdmitted({
+      type: 'ROOM_MEDIA_PURGED',
+      purgedAt,
+      deletedCount,
+    });
+
+    return { ok: true as const, alreadyPurged: false, deletedCount, purgedAt };
+  }
+
+  /**
+   * Cloudflare Durable Object Single-Alarm State Machine:
+   * - 2h 50m -> warn Creator, Editors & Students (10-min heads-up + Creator Extend +1 hr)
+   * - 3h 00m -> auto-end room & start exact 20-minute Download Window
+   * - +20m 00s -> auto-wipe all room media from Oracle S3 / Cloudflare R2 (Delete & Reuse)
+   */
+  async alarm() {
+    const now = Date.now();
+    const lc = this.getLifecycle();
+
+    if (lc.phase === 'active' && now >= lc.warnAt) {
+      const nextLc: RoomLifecycleState = { ...lc, phase: 'warned' };
+      this.saveLifecycle(nextLc);
+      this.broadcastAdmitted({
+        type: 'ROOM_EXPIRY_WARNING',
+        autoEndAt: nextLc.autoEndAt,
+        remainingMs: Math.max(0, nextLc.autoEndAt - now),
+      });
+      await this.ctx.storage.setAlarm(nextLc.autoEndAt);
+      return;
+    }
+
+    if ((lc.phase === 'active' || lc.phase === 'warned') && now >= lc.autoEndAt) {
+      await this.endRoomInternal('timeout');
+      return;
+    }
+
+    if (lc.phase === 'ended' && lc.mediaExpiresAt && now >= lc.mediaExpiresAt) {
+      await this.purgeRoomMedia();
+    }
   }
 
   async requestJoin(params: { participantId: string; displayName: string }) {
@@ -853,9 +1057,14 @@ export class RoomDO extends DurableObject<Env> {
             .exec('SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips ORDER BY started_at ASC')
             .toArray();
 
+    const lc = this.getLifecycle();
     return {
       roomTitle: this.getMeta('title') ?? 'StudyTogether Session',
       roomStatus: this.getMeta('status') ?? 'active',
+      isCreator: p.role === 'creator',
+      endedAt: lc.endedAt,
+      mediaExpiresAt: lc.mediaExpiresAt,
+      mediaPurgedAt: lc.mediaPurgedAt,
       snapshotSeq: maxSeq,
       documents: docs,
       docEdits: this.buildScopedDocEdits(row.left_seq, replayEvents as any),
@@ -1023,8 +1232,14 @@ export class RoomDO extends DurableObject<Env> {
             )
             .toArray();
 
+    const lc = this.getLifecycle();
     return {
       roomTitle: this.getMeta('title') ?? 'Collab Session',
+      roomStatus: this.getMeta('status') ?? 'active',
+      isCreator: p.role === 'creator',
+      endedAt: lc.endedAt,
+      mediaExpiresAt: lc.mediaExpiresAt,
+      mediaPurgedAt: lc.mediaPurgedAt,
       snapshotSeq: maxSeq,
       documents: docs,
       docEdits: this.buildScopedDocEdits(row.left_seq, replayEvents as any),
@@ -2391,18 +2606,39 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'END_ROOM': {
         if (sender.role !== 'creator') return;
-        this.setMeta('status', 'ended');
-        const roomId = this.getMeta('roomId');
-        if (roomId) {
-          try {
-            await this.env.DB.prepare("UPDATE rooms SET status = 'ended' WHERE id = ?")
-              .bind(roomId)
-              .run();
-          } catch {
-            // Ignore D1 error if unavailable in isolated tests
-          }
+        await this.endRoomInternal('creator');
+        break;
+      }
+      case 'EXTEND_ROOM': {
+        if (sender.role !== 'creator') return;
+        const lc = this.getLifecycle();
+        if (lc.phase === 'ended' || lc.phase === 'purged') return;
+        const base = Math.max(Date.now(), lc.autoEndAt);
+        const nextAutoEnd = base + EXTEND_BY_MS;
+        const nextWarn = Math.max(Date.now() + 60_000, nextAutoEnd - 10 * 60 * 1000);
+        const nextLc: RoomLifecycleState = {
+          ...lc,
+          phase: 'active',
+          warnAt: nextWarn,
+          autoEndAt: nextAutoEnd,
+          extendedCount: lc.extendedCount + 1,
+        };
+        this.saveLifecycle(nextLc);
+        try {
+          await this.ctx.storage.setAlarm(nextWarn);
+        } catch {
+          // ignore
         }
-        this.broadcastAdmitted({ type: 'ROOM_ENDED' });
+        this.broadcastAdmitted({
+          type: 'ROOM_EXTENDED',
+          autoEndAt: nextAutoEnd,
+          extendedCount: nextLc.extendedCount,
+        });
+        break;
+      }
+      case 'PURGE_ROOM_MEDIA': {
+        if (sender.role !== 'creator') return;
+        await this.purgeRoomMedia(sender.id);
         break;
       }
       case 'SLOW_DOWN': {

@@ -34,6 +34,10 @@ export interface ExportDocEdit {
 export interface ExportSnapshot {
   roomTitle: string;
   roomStatus: string;
+  isCreator?: boolean;
+  endedAt?: number | null;
+  mediaExpiresAt?: number | null;
+  mediaPurgedAt?: number | null;
   snapshotSeq: number;
   documents: Array<{
     id: string;

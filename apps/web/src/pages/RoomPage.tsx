@@ -293,6 +293,7 @@ export default function RoomPage() {
     participantId: string;
     displayName: string;
   } | null>(null);
+  const [roomExpiryWarning, setRoomExpiryWarning] = useState<{ autoEndAt: number } | null>(null);
   const [zenMode, setZenMode] = useState(false);
   const [livekitScreenAudioBlocked, setLivekitScreenAudioBlocked] = useState(false);
   const [livekitScreenStatus, setLivekitScreenStatus] = useState<string | null>(null);
@@ -828,6 +829,28 @@ export default function RoomPage() {
               },
             }));
             break;
+          case 'ROOM_EXPIRY_WARNING': {
+            const autoEndAt =
+              typeof msg.autoEndAt === 'number' ? msg.autoEndAt : Date.now() + 10 * 60 * 1000;
+            setRoomExpiryWarning({ autoEndAt });
+            pushToast(
+              {
+                kind: 'waiting',
+                title: 'Class reaching 3-hour limit',
+                body:
+                  s.me?.role === 'creator'
+                    ? 'Click "Extend +1 hr" to keep going, or the class will auto-end in 10 minutes (with a 20-min download window).'
+                    : 'This class will auto-end in ~10 minutes unless the Creator extends it. You will have 20 minutes to download files.',
+              },
+              'high'
+            );
+            break;
+          }
+          case 'ROOM_EXTENDED': {
+            setRoomExpiryWarning(null);
+            s.setBannerNotice('Creator extended this classroom by +1 hour.');
+            break;
+          }
           case 'SCREEN_SHARE_UPDATED': {
             const nextShares = Array.isArray(msg.shares) ? msg.shares : [];
             setActiveScreenShares(nextShares);
@@ -3449,6 +3472,41 @@ export default function RoomPage() {
       </header>
       )}
 
+      {!zenMode && roomExpiryWarning && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/60 dark:text-amber-100">
+          <span>
+            <strong>3-Hour Safety Notice:</strong> This classroom will auto-end at{' '}
+            <strong>
+              {new Date(roomExpiryWarning.autoEndAt).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </strong>{' '}
+            (followed by a 20-minute Download Window before files auto-clear).
+          </span>
+          <div className="flex items-center gap-2">
+            {isCreator && (
+              <button
+                type="button"
+                onClick={() => {
+                  sendWs({ type: 'EXTEND_ROOM' });
+                  setRoomExpiryWarning(null);
+                }}
+                className="cursor-pointer rounded-md bg-[#2563EB] px-2.5 py-1 font-semibold text-white hover:bg-[#1D4ED8]"
+              >
+                Extend +1 hr
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setRoomExpiryWarning(null)}
+              className="cursor-pointer rounded-md border border-amber-400/50 px-2 py-1 text-[11px] font-medium hover:bg-amber-100/60 dark:hover:bg-amber-900/40"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       {!zenMode && screenShareRequest && isCreator && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-[#EFF6FF] px-4 py-2 text-xs text-[#18181B] dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-zinc-100">
           <span>

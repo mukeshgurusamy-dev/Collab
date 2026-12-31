@@ -1,5 +1,4 @@
 import {
-  AudioPresets,
   LocalAudioTrack,
   LogLevel,
   RemoteAudioTrack,
@@ -54,8 +53,10 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
   private gestureUnlockCleanup: (() => void) | null = null;
 
   private audioRecorder: MediaRecorder | null = null;
+  private audioRecCloneTrack: MediaStreamTrack | null = null;
   private audioRecChunks: Blob[] = [];
   private audioRecStartedAt = 0;
+  private playbackWatchdogTimer: number | null = null;
 
   constructor(
     url: string,
@@ -90,7 +91,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         channelCount: 1,
       },
       publishDefaults: {
-        audioPreset: AudioPresets.speech,
+        audioPreset: { maxBitrate: 48_000, priority: 'high' },
         dtx: false,
         red: true,
         stopMicTrackOnMute: false,
@@ -109,6 +110,24 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       };
 
       room.on(RoomEvent.TrackSubscribed, handleSubscribed);
+
+      room.on(RoomEvent.TrackPublished, (pub) => {
+        if (pub.kind === Track.Kind.Audio && !pub.isSubscribed) {
+          pub.setSubscribed(true);
+        }
+      });
+
+      room.on(RoomEvent.Reconnected, () => {
+        this.resumePlayback();
+        for (const participant of room.remoteParticipants.values()) {
+          for (const pub of participant.audioTrackPublications.values()) {
+            if (!pub.isSubscribed) pub.setSubscribed(true);
+            if (pub.track && pub.track instanceof RemoteAudioTrack && !this.remoteTracks.has(participant.identity)) {
+              this.attachRemoteAudioTrack(participant.identity, pub.track);
+            }
+          }
+        }
+      });
 
       room.on(RoomEvent.TrackUnsubscribed, (track, _pub, participant) => {
         if (track.kind !== Track.Kind.Audio) return;
@@ -165,6 +184,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
 
       this.applySelectiveVolumesAndDucking();
       this.startMeterLoop();
+      this.startPlaybackWatchdog();
 
       // 3. Acquire & publish microphone gracefully (never disconnects the call if OS blocks mic!)
       await this.tryAcquireAndPublishMic();
@@ -213,6 +233,20 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       }
       this.remoteTracks.delete(uid);
     }
+  }
+
+  private startPlaybackWatchdog() {
+    if (this.playbackWatchdogTimer !== null) return;
+    // Periodically ensure no remote <audio> element was silently paused by OS focus/video transitions
+    this.playbackWatchdogTimer = window.setInterval(() => {
+      if (!this.room || !this.room.canPlaybackAudio) return;
+      for (const entry of this.remoteTracks.values()) {
+        if (entry.el.paused && !entry.track.isMuted) {
+          entry.el.muted = false;
+          void entry.el.play().catch(() => {});
+        }
+      }
+    }, 1500);
   }
 
   private startMeterLoop() {
@@ -296,7 +330,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     track.mediaStreamTrack.enabled = !this.isMuted;
     await this.room.localParticipant.publishTrack(track, {
       source: Track.Source.Microphone,
-      audioPreset: AudioPresets.speech,
+      audioPreset: { maxBitrate: 48_000, priority: 'high' },
       dtx: false,
       red: true,
     });
@@ -422,15 +456,17 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
   }
 
   /**
-   * Records local voice track directly via MediaRecorder with ZERO AudioContext / createMediaStreamSource!
-   * Avoids Chromium's WebAudio-vs-WebRTC AEC3 bug that causes loud static/brrrr buzz.
+   * Records a CLONE of the local voice track directly via MediaRecorder with ZERO AudioContext!
+   * Cloning ensures MediaRecorder NEVER interferes with LiveKit's live published microphone pipeline.
    */
   startClassAudioRecording(): boolean {
     const mst = this.localTrack?.mediaStreamTrack;
     if (!mst || this.audioRecorder) return false;
     if (typeof MediaRecorder === 'undefined') return false;
     try {
-      const recordStream = new MediaStream([mst]);
+      const cloned = mst.clone();
+      this.audioRecCloneTrack = cloned;
+      const recordStream = new MediaStream([cloned]);
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/webm')
@@ -449,6 +485,8 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       this.audioRecorder = rec;
       return true;
     } catch {
+      this.audioRecCloneTrack?.stop();
+      this.audioRecCloneTrack = null;
       return false;
     }
   }
@@ -463,15 +501,25 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     this.audioRecorder = null;
     const startedAt = this.audioRecStartedAt;
     const durationMs = Math.max(500, Date.now() - startedAt);
+    const cleanupClone = () => {
+      try {
+        this.audioRecCloneTrack?.stop();
+      } catch {
+        // ignore
+      }
+      this.audioRecCloneTrack = null;
+    };
     return new Promise((resolve) => {
       rec.onstop = () => {
         const blob = new Blob(this.audioRecChunks, { type: rec.mimeType || 'audio/webm' });
         this.audioRecChunks = [];
+        cleanupClone();
         resolve(blob.size > 0 ? { blob, startedAt, durationMs } : null);
       };
       try {
         rec.stop();
       } catch {
+        cleanupClone();
         resolve(null);
       }
     });
@@ -485,6 +533,10 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       window.clearInterval(this.meterTimer);
       this.meterTimer = null;
     }
+    if (this.playbackWatchdogTimer !== null) {
+      window.clearInterval(this.playbackWatchdogTimer);
+      this.playbackWatchdogTimer = null;
+    }
     if (this.audioRecorder) {
       try {
         this.audioRecorder.stop();
@@ -494,6 +546,12 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       this.audioRecorder = null;
       this.audioRecChunks = [];
     }
+    try {
+      this.audioRecCloneTrack?.stop();
+    } catch {
+      // ignore
+    }
+    this.audioRecCloneTrack = null;
 
     for (const uid of Array.from(this.remoteTracks.keys())) {
       this.removeRemoteTrack(uid);

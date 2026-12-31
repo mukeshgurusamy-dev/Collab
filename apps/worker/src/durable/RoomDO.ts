@@ -1489,7 +1489,7 @@ export class RoomDO extends DurableObject<Env> {
       }
       case 'VOICE_JOIN': {
         const defaultMode: VoiceTargetMode =
-          sender.role === 'viewer' ? 'staff' : 'all';
+          sender.role === 'viewer' && !this.voiceAllowStudentsAll ? 'staff' : 'all';
         const requestedMode = msg.targetMode ?? defaultMode;
         const clampedMode: VoiceTargetMode =
           sender.role === 'viewer' && requestedMode === 'all' && !this.voiceAllowStudentsAll

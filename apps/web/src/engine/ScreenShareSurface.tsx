@@ -15,6 +15,7 @@ import { RemoteAudioTrack } from 'livekit-client';
 import type { LiveKitScreenTracks } from './livekit-screen-share';
 
 interface ScreenShareSurfaceProps {
+  roomId: string;
   stream: MediaStream | null;
   livekitTracks?: LiveKitScreenTracks | null;
   livekitAudioBlocked?: boolean;
@@ -22,6 +23,12 @@ interface ScreenShareSurfaceProps {
   isCreator: boolean;
   isRecording?: boolean;
   onStopShare?: () => void;
+}
+
+interface ServerChunk {
+  chunkIndex: number;
+  r2Key: string;
+  durationMs: number;
 }
 
 function formatClock(sec: number): string {
@@ -36,12 +43,13 @@ const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2] as const;
 
 /**
  * YouTube-Style Live Screen Share Player powered by Open-Source LiveKit SFU (with P2P fallback).
- * - LiveKit video attaches directly to `<video muted>` (`absolute inset-0`) so autoplay never blocks video.
- * - LiveKit remote system/tab audio attaches to a non-hidden `<audio>` element with full volume slider + autoplay unlock.
- * - Lightweight hardware-VP8 rolling DVR buffer lets viewers Rewind -10s, Forward +10s, scrub the red timeline,
- *   adjust catch-up speed (0.5x–2x), and click "● LIVE" to snap right back to real-time screen share!
+ * - ZERO viewer-side MediaRecorder on the live WebRTC track (prevents Chrome/Android GPU decoder black screens!).
+ * - LiveKit video attaches directly to `<video muted>` (`absolute inset-0`), audio to non-hidden `<audio>`.
+ * - YouTube-style Rewind `-10s`, Forward `+10s`, Red Scrub Bar, `0.5x–2x` Speed, and `● LIVE` jump-back
+ *   stream on-demand from the Creator's server-saved recording chunks (`/api/rooms/:roomId/replay`).
  */
 export default function ScreenShareSurface({
+  roomId,
   stream,
   livekitTracks = null,
   livekitAudioBlocked = false,
@@ -55,22 +63,21 @@ export default function ScreenShareSurface({
   const dvrVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
 
-  // Rolling lightweight hardware-VP8 DVR buffer (viewer-side YouTube rewind)
-  const dvrRecorderRef = useRef<MediaRecorder | null>(null);
-  const dvrChunksRef = useRef<Blob[]>([]);
-  const dvrUrlRef = useRef<string | null>(null);
-  const dvrStartMsRef = useRef<number>(Date.now());
-
   const [isLiveMode, setIsLiveMode] = useState(true);
   const [isPlaying, setIsPlaying] = useState(true);
   const [isMuted, setIsMuted] = useState(isCreator);
   const [volume, setVolume] = useState(1);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  // Server-chunk DVR state (fetched on-demand ONLY when user rewinds/scrubs — zero live video interference!)
+  const [dvrChunks, setDvrChunks] = useState<ServerChunk[]>([]);
+  const [dvrChunkIdx, setDvrChunkIdx] = useState(0);
   const [dvrCurrentSec, setDvrCurrentSec] = useState(0);
-  const [dvrDurationSec, setDvrDurationSec] = useState(0);
+  const [dvrLoading, setDvrLoading] = useState(false);
+  const [dvrNotice, setDvrNotice] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
-  const [hasDvrBuffer, setHasDvrBuffer] = useState(false);
+  const startMsRef = useRef<number>(Date.now());
 
   const hasLiveKitVideo = Boolean(livekitTracks?.videoTrack);
   const hasScreenAudio = Boolean(
@@ -80,15 +87,17 @@ export default function ScreenShareSurface({
 
   // 1. Live elapsed clock while screen share is active
   useEffect(() => {
-    dvrStartMsRef.current = Date.now();
+    startMsRef.current = Date.now();
     setElapsedSec(0);
+    setIsLiveMode(true);
+    setDvrNotice(null);
     const id = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - dvrStartMsRef.current) / 1000));
+      setElapsedSec(Math.floor((Date.now() - startMsRef.current) / 1000));
     }, 1000);
     return () => window.clearInterval(id);
   }, [livekitTracks?.videoTrack, stream]);
 
-  // 2. Official LiveKit video attachment (`vTrack.attach(videoEl)`)
+  // 2. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — 100% untouched by any recorder!
   useEffect(() => {
     const vid = liveVideoRef.current;
     const vTrack = livekitTracks?.videoTrack;
@@ -195,104 +204,70 @@ export default function ScreenShareSurface({
     }
   }, [isCreator, isMuted, isLiveMode, volume, playbackRate, hasLiveKitVideo, livekitTracks?.audioTrack]);
 
-  // 5. Lightweight Hardware-VP8 Rolling DVR Buffer (enables YouTube-style Rewind / Scrub / Jump to Live!)
-  useEffect(() => {
-    if (typeof MediaRecorder === 'undefined') return;
-    const captureStream = new MediaStream();
-    if (livekitTracks?.videoTrack?.mediaStreamTrack) {
-      captureStream.addTrack(livekitTracks.videoTrack.mediaStreamTrack);
-      if (livekitTracks.audioTrack?.mediaStreamTrack) {
-        captureStream.addTrack(livekitTracks.audioTrack.mediaStreamTrack);
-      }
-    } else if (stream) {
-      for (const t of stream.getTracks()) {
-        captureStream.addTrack(t);
-      }
-    }
-    if (captureStream.getVideoTracks().length === 0) return;
-
-    dvrChunksRef.current = [];
-    setHasDvrBuffer(false);
-    setDvrDurationSec(0);
-
-    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-      ? 'video/webm;codecs=vp8,opus'
-      : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-      ? 'video/webm;codecs=vp8'
-      : MediaRecorder.isTypeSupported('video/webm')
-      ? 'video/webm'
-      : '';
-
-    let rec: MediaRecorder;
+  // Helper: fetch latest server-saved screen chunks on-demand for YouTube-style rewind!
+  const fetchServerChunks = async (): Promise<ServerChunk[]> => {
     try {
-      rec = new MediaRecorder(captureStream, {
-        ...(mimeType ? { mimeType } : {}),
-        videoBitsPerSecond: 550_000,
-        audioBitsPerSecond: 48_000,
-      });
+      const res = await fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { recordingChunks?: ServerChunk[] };
+      const list = Array.isArray(data.recordingChunks) ? data.recordingChunks : [];
+      list.sort((a, b) => a.chunkIndex - b.chunkIndex);
+      setDvrChunks(list);
+      return list;
     } catch {
+      return [];
+    }
+  };
+
+  const getChunkOffsets = (chunks: ServerChunk[]) => {
+    let acc = 0;
+    return chunks.map((ch) => {
+      const startSec = acc;
+      const durSec = Math.max(1, (ch.durationMs || 10000) / 1000);
+      acc += durSec;
+      return { ...ch, startSec, durSec };
+    });
+  };
+
+  const playServerDvrAt = async (targetGlobalSec: number) => {
+    setDvrLoading(true);
+    setDvrNotice(null);
+    const chunks = await fetchServerChunks();
+    setDvrLoading(false);
+
+    if (chunks.length === 0) {
+      setDvrNotice('Rewind unlocks after the first 10 seconds of screen share.');
+      window.setTimeout(() => setDvrNotice(null), 3500);
       return;
     }
 
-    rec.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        dvrChunksRef.current.push(ev.data);
-        // Keep up to 15 minutes (~450 two-second chunks) in memory safely
-        if (dvrChunksRef.current.length > 450) {
-          dvrChunksRef.current.splice(1, 1); // preserve chunk[0] EBML init header!
-        }
-        setHasDvrBuffer(true);
-        setDvrDurationSec(dvrChunksRef.current.length * 2);
-      }
-    };
+    const mapped = getChunkOffsets(chunks);
+    const totalSec = mapped[mapped.length - 1].startSec + mapped[mapped.length - 1].durSec;
+    const clamped = Math.max(0, Math.min(totalSec - 0.5, targetGlobalSec));
+    let targetIdx = mapped.findIndex((c) => clamped >= c.startSec && clamped < c.startSec + c.durSec);
+    if (targetIdx < 0) targetIdx = mapped.length - 1;
+    const chunk = mapped[targetIdx];
+    const offsetInChunk = Math.max(0, clamped - chunk.startSec);
 
-    try {
-      rec.start(2000);
-      dvrRecorderRef.current = rec;
-    } catch {
-      return;
-    }
-
-    return () => {
-      try {
-        if (rec.state !== 'inactive') rec.stop();
-      } catch {
-        // ignore
-      }
-      dvrRecorderRef.current = null;
-      if (dvrUrlRef.current) {
-        URL.revokeObjectURL(dvrUrlRef.current);
-        dvrUrlRef.current = null;
-      }
-    };
-  }, [livekitTracks?.videoTrack, livekitTracks?.audioTrack, stream]);
-
-  const enterDvrAtTime = (targetSec: number) => {
-    if (dvrChunksRef.current.length === 0) return;
-    const dvrVid = dvrVideoRef.current;
-    if (!dvrVid) return;
-
-    const blob = new Blob(dvrChunksRef.current, { type: 'video/webm' });
-    const nextUrl = URL.createObjectURL(blob);
-    const prevUrl = dvrUrlRef.current;
-    dvrUrlRef.current = nextUrl;
-
+    setDvrChunkIdx(targetIdx);
     setIsLiveMode(false);
     setIsPlaying(true);
-    dvrVid.src = nextUrl;
+    setDvrCurrentSec(clamped);
+
+    const dvrVid = dvrVideoRef.current;
+    if (!dvrVid) return;
+    dvrVid.src = `/api/rooms/${roomId}/media?key=${encodeURIComponent(chunk.r2Key)}`;
     dvrVid.muted = isCreator || isMuted;
     dvrVid.volume = volume;
     dvrVid.playbackRate = playbackRate;
-
     const seekAndPlay = () => {
-      const dur = Number.isFinite(dvrVid.duration) && dvrVid.duration > 0 ? dvrVid.duration : elapsedSec;
-      const clamped = Math.max(0, Math.min(dur - 0.5, targetSec));
-      dvrVid.currentTime = clamped;
-      setDvrCurrentSec(clamped);
+      try {
+        dvrVid.currentTime = offsetInChunk;
+      } catch {
+        // ignore
+      }
       void dvrVid.play().catch(() => {});
-      if (prevUrl) URL.revokeObjectURL(prevUrl);
     };
-
     dvrVid.addEventListener('loadedmetadata', seekAndPlay, { once: true });
     dvrVid.load();
   };
@@ -301,6 +276,7 @@ export default function ScreenShareSurface({
     setIsLiveMode(true);
     setIsPlaying(true);
     setPlaybackRate(1);
+    setDvrNotice(null);
     if (dvrVideoRef.current) {
       dvrVideoRef.current.pause();
     }
@@ -313,40 +289,39 @@ export default function ScreenShareSurface({
     }
   };
 
+  const handleDvrEnded = () => {
+    const nextIdx = dvrChunkIdx + 1;
+    if (nextIdx < dvrChunks.length) {
+      const mapped = getChunkOffsets(dvrChunks);
+      void playServerDvrAt(mapped[nextIdx].startSec + 0.1);
+    } else {
+      jumpToLive();
+    }
+  };
+
   const handleSeekRelative = (deltaSec: number) => {
-    if (!hasDvrBuffer) return;
     if (isLiveMode) {
       if (deltaSec < 0) {
-        const target = Math.max(0, Math.max(elapsedSec, dvrDurationSec) + deltaSec);
-        enterDvrAtTime(target);
+        const target = Math.max(0, elapsedSec + deltaSec);
+        void playServerDvrAt(target);
       }
       return;
     }
-    const dvrVid = dvrVideoRef.current;
-    if (!dvrVid) return;
-    const maxSec = Math.max(elapsedSec, dvrDurationSec);
-    const next = dvrVid.currentTime + deltaSec;
-    if (next >= maxSec - 2) {
+    const next = dvrCurrentSec + deltaSec;
+    if (next >= Math.max(1, elapsedSec) - 2) {
       jumpToLive();
     } else {
-      const clamped = Math.max(0, next);
-      dvrVid.currentTime = clamped;
-      setDvrCurrentSec(clamped);
+      void playServerDvrAt(Math.max(0, next));
     }
   };
 
   const handleScrub = (nextSec: number) => {
-    const maxSec = Math.max(1, elapsedSec, dvrDurationSec);
+    const maxSec = Math.max(1, elapsedSec);
     if (nextSec >= maxSec - 2) {
       jumpToLive();
       return;
     }
-    if (isLiveMode) {
-      enterDvrAtTime(nextSec);
-    } else if (dvrVideoRef.current) {
-      dvrVideoRef.current.currentTime = nextSec;
-      setDvrCurrentSec(nextSec);
-    }
+    void playServerDvrAt(nextSec);
   };
 
   const togglePlayPause = () => {
@@ -412,7 +387,7 @@ export default function ScreenShareSurface({
     }
   };
 
-  const timelineMax = Math.max(1, elapsedSec, dvrDurationSec);
+  const timelineMax = Math.max(1, elapsedSec);
   const timelineVal = isLiveMode ? timelineMax : Math.min(timelineMax, dvrCurrentSec);
 
   return (
@@ -465,6 +440,12 @@ export default function ScreenShareSurface({
               Auto-saving for Replay
             </span>
           )}
+
+          {dvrNotice && (
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] text-amber-300">
+              {dvrNotice}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -491,7 +472,7 @@ export default function ScreenShareSurface({
         </div>
       </div>
 
-      {/* Main Video Viewport (explicit min-height + absolute inset-0 video so player NEVER collapses to 0x0!) */}
+      {/* Main Video Viewport — pure untouched LiveKit <video> when Live! */}
       <div className="relative flex min-h-[240px] w-full flex-1 items-center justify-center overflow-hidden bg-black">
         {hasLiveKitVideo || stream ? (
           <>
@@ -502,19 +483,23 @@ export default function ScreenShareSurface({
               muted={hasLiveKitVideo ? true : isCreator || isMuted || !isLiveMode}
               onClick={togglePlayPause}
               className={`absolute inset-0 h-full w-full cursor-pointer object-contain ${
-                isLiveMode ? 'opacity-100' : 'pointer-events-none opacity-0'
+                isLiveMode ? 'z-10 opacity-100' : 'z-0 pointer-events-none opacity-0'
               }`}
             />
-            <video
-              ref={dvrVideoRef}
-              playsInline
-              onClick={togglePlayPause}
-              onTimeUpdate={(e) => setDvrCurrentSec(e.currentTarget.currentTime)}
-              onEnded={jumpToLive}
-              className={`absolute inset-0 h-full w-full cursor-pointer object-contain ${
-                !isLiveMode ? 'opacity-100' : 'pointer-events-none opacity-0'
-              }`}
-            />
+            {!isLiveMode && (
+              <video
+                ref={dvrVideoRef}
+                playsInline
+                onClick={togglePlayPause}
+                onTimeUpdate={(e) => {
+                  const mapped = getChunkOffsets(dvrChunks);
+                  const base = mapped[dvrChunkIdx]?.startSec ?? 0;
+                  setDvrCurrentSec(base + e.currentTarget.currentTime);
+                }}
+                onEnded={handleDvrEnded}
+                className="absolute inset-0 z-20 h-full w-full cursor-pointer bg-black object-contain"
+              />
+            )}
           </>
         ) : (
           <div className="flex flex-col items-center gap-2 text-center text-xs text-zinc-400">
@@ -537,7 +522,7 @@ export default function ScreenShareSurface({
             max={timelineMax}
             step={1}
             value={Math.floor(timelineVal)}
-            disabled={!hasDvrBuffer}
+            disabled={elapsedSec < 10 || dvrLoading}
             onChange={(e) => handleScrub(Number(e.target.value))}
             aria-label="Scrub screen share timeline"
             className="h-1.5 w-full cursor-pointer accent-red-600 disabled:cursor-default disabled:opacity-40"
@@ -558,7 +543,7 @@ export default function ScreenShareSurface({
 
             <button
               type="button"
-              disabled={!hasDvrBuffer}
+              disabled={elapsedSec < 10 || dvrLoading}
               onClick={() => handleSeekRelative(-10)}
               title="Rewind 10 seconds"
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
@@ -569,7 +554,7 @@ export default function ScreenShareSurface({
 
             <button
               type="button"
-              disabled={!hasDvrBuffer || isLiveMode}
+              disabled={isLiveMode || dvrLoading}
               onClick={() => handleSeekRelative(10)}
               title="Forward 10 seconds"
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"

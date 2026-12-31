@@ -259,7 +259,7 @@ export default function RoomPage() {
   const [voicePeers, setVoicePeers] = useState<VoicePeerSnapshot[]>([]);
   const [voiceAllowStudentsAll, setVoiceAllowStudentsAll] = useState(true);
   const [voiceSpatial, setVoiceSpatial] = useState(false);
-  const [voiceDucking, setVoiceDucking] = useState(true);
+  const [voiceDucking, setVoiceDucking] = useState(false);
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
@@ -405,7 +405,7 @@ export default function RoomPage() {
                 role: msg.state.me?.role,
               });
             }
-            if (msg.state.me?.role === 'viewer') {
+            if (msg.state.me?.role === 'viewer' && !msg.state.voiceRoom?.allowStudentsAll) {
               setVoiceTargetMode((prev) => (prev === 'all' ? 'staff' : prev));
             }
             const maxOp = (msg.state.operations ?? []).reduce((m: number, o: any) => Math.max(m, o.seq), 0);
@@ -1606,7 +1606,7 @@ export default function RoomPage() {
     setVoiceJoining(true);
     setVoiceError(null);
     const defaultTarget: VoiceTargetMode =
-      store.me.role === 'viewer' ? 'staff' : 'all';
+      store.me.role === 'viewer' && !voiceAllowStudentsAll ? 'staff' : 'all';
     const initialMode =
       store.me.role === 'viewer' && voiceTargetMode === 'all' && !voiceAllowStudentsAll
         ? 'staff'
@@ -3521,6 +3521,7 @@ export default function RoomPage() {
                 </div>
               ) : (
                 <ScreenShareSurface
+                  roomId={roomId}
                   stream={screenStream}
                   livekitTracks={livekitScreenTracks}
                   livekitAudioBlocked={livekitScreenAudioBlocked}

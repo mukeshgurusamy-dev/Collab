@@ -12,7 +12,7 @@ export const ROOM_LIMITS = {
   MAX_OTHER_BYTES: 50 * 1024 * 1024, // 50 MB
   UPLOAD_CHUNK_BYTES: 2 * 1024 * 1024, // 2 MB chunked upload keeps Cloudflare Worker RAM < 6 MB
   MAX_RECORDING_MINUTES: 60,
-  SCREEN_RECORDING_BPS: 450_000, // 450 kbps keeps text crisp & stretches 10GB R2 to ~50+ hrs
+  SCREEN_RECORDING_BPS: 1_500_000, // 1.5 Mbps crisp HD matching LiveKit screen share quality
   MAX_GLOBAL_R2_BYTES: 9 * 1024 * 1024 * 1024, // 9.0 GB hard cap under 10 GB R2 free tier
   RETENTION_DAYS: 3, // 72-hour auto-expiry to protect ₹0 budget
   PASSCODE_LENGTH: 6,

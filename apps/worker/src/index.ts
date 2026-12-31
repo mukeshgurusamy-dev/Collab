@@ -791,6 +791,7 @@ const routes = app
       chunkIndex: number;
       r2Key: string;
       durationMs: number;
+      mimeType?: string;
     };
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
     const res = await stub.registerRecordingChunk({
@@ -798,6 +799,7 @@ const routes = app
       chunkIndex: body.chunkIndex,
       r2Key: body.r2Key,
       durationMs: body.durationMs,
+      mimeType: body.mimeType,
     });
     if (!res.ok) return c.json({ error: res.error }, 403);
     return c.json(res, 201);

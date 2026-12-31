@@ -1,16 +1,20 @@
 import { ROOM_LIMITS } from '@studytogether/shared';
 
-const SEGMENT_MS = 4_000;
+const TIMESLICE_MS = 2_500; // 2.5s continuous warm WebM clusters for MSE live DVR
 
-function pickSupportedMimeType(): string {
-  // Prefer hardware-friendly VP8/H.264 before heavy software VP9 so older laptops stay smooth!
-  const candidates = [
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=h264,opus',
-    'video/webm;codecs=vp9,opus',
-    'video/webm',
-    'video/mp4',
-  ];
+function pickSupportedMimeType(hasAudio: boolean): string {
+  // Prefer hardware-accelerated VP8 (with Opus when audio is present) for universal MSE SourceBuffer compatibility
+  const candidates = hasAudio
+    ? [
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp9,opus',
+        'video/webm',
+      ]
+    : [
+        'video/webm;codecs=vp8',
+        'video/webm;codecs=vp9',
+        'video/webm',
+      ];
   return candidates.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
 }
 
@@ -78,6 +82,14 @@ export async function createScreenShareWithMixedAudio(options?: {
   return { combinedStream, cleanup };
 }
 
+/**
+ * Continuous Warm 1.5 Mbps WebM SessionRecorder:
+ * - Uses ONE continuous `MediaRecorder.start(2500)` instead of stopping/restarting every segment.
+ *   1) Zero VP8 cold-start blur — rewind video stays 100% HD-sharp like LiveKit!
+ *   2) Chunk `startChunkIndex + 0` contains the EBML init segment; subsequent chunks are continuous
+ *      clusters ready for instant 0ms MediaSource Extensions (MSE) `SourceBuffer.appendBuffer()`.
+ * - Strict sequential upload queue ensures chunks are registered in exact monotonic order.
+ */
 export class SessionRecorder {
   private stream: MediaStream | null = null;
   private ownsStream = false;
@@ -85,8 +97,9 @@ export class SessionRecorder {
   private recorder: MediaRecorder | null = null;
   private chunkIndex = 0;
   private active = false;
-  private segmentTimer: number | undefined;
   private maxTimer: number | undefined;
+  private uploadChain: Promise<void> = Promise.resolve();
+  private lastChunkTime = 0;
 
   constructor(
     private roomId: string,
@@ -94,29 +107,31 @@ export class SessionRecorder {
     private onError: (msg: string) => void
   ) {}
 
-  async start() {
+  async start(startChunkIndex = 0) {
     if (this.active) return;
     try {
       const { combinedStream, cleanup } = await createScreenShareWithMixedAudio();
       this.ownsStream = true;
       this.cleanupFn = cleanup;
-      this.beginRecording(combinedStream);
+      this.beginRecording(combinedStream, startChunkIndex);
     } catch {
       this.onError('Recording permission was cancelled or is unsupported.');
     }
   }
 
-  startWithStream(existingStream: MediaStream) {
+  startWithStream(existingStream: MediaStream, startChunkIndex = 0) {
     if (this.active) return;
     this.ownsStream = false;
     this.cleanupFn = null;
-    this.beginRecording(existingStream);
+    this.beginRecording(existingStream, startChunkIndex);
   }
 
-  private beginRecording(stream: MediaStream) {
+  private beginRecording(stream: MediaStream, startChunkIndex: number) {
     this.stream = stream;
     this.active = true;
-    this.chunkIndex = 0;
+    this.chunkIndex = Math.max(0, startChunkIndex);
+    this.uploadChain = Promise.resolve();
+    this.lastChunkTime = Date.now();
     this.onStatusChange(true);
 
     const videoTrack = stream.getVideoTracks()[0];
@@ -129,52 +144,52 @@ export class SessionRecorder {
       ROOM_LIMITS.MAX_RECORDING_MINUTES * 60_000
     );
 
-    this.startSegment();
-  }
-
-  private startSegment() {
-    if (!this.active || !this.stream) return;
-    const mimeType = pickSupportedMimeType();
+    const hasAudio = stream.getAudioTracks().length > 0;
+    const mimeType = pickSupportedMimeType(hasAudio);
     const recorder = mimeType
-      ? new MediaRecorder(this.stream, {
+      ? new MediaRecorder(stream, {
           mimeType,
           videoBitsPerSecond: ROOM_LIMITS.SCREEN_RECORDING_BPS,
+          ...(hasAudio ? { audioBitsPerSecond: 128_000 } : {}),
         })
-      : new MediaRecorder(this.stream);
+      : new MediaRecorder(stream);
     this.recorder = recorder;
 
-    const parts: Blob[] = [];
-    const startedAt = Date.now();
-    const currentIdx = this.chunkIndex++;
-
     recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) parts.push(ev.data);
+      if (!ev.data || ev.data.size === 0) return;
+      const now = Date.now();
+      const durationMs = Math.max(500, now - this.lastChunkTime);
+      this.lastChunkTime = now;
+      const idx = this.chunkIndex++;
+      const blob = ev.data;
+      const resolvedMime = mimeType || blob.type || (hasAudio ? 'video/webm;codecs=vp8,opus' : 'video/webm;codecs=vp8');
+
+      // Enqueue in strict order so MSE viewers always receive init segment (idx 0) before clusters!
+      this.uploadChain = this.uploadChain.then(() =>
+        this.uploadSegment(idx, blob, durationMs, resolvedMime)
+      );
     };
 
-    recorder.onstop = async () => {
-      if (parts.length > 0) {
-        const blob = new Blob(parts, { type: mimeType || 'video/webm' });
-        await this.uploadSegment(currentIdx, blob, Date.now() - startedAt);
-      }
-      if (this.active) {
-        this.startSegment();
-      }
-    };
-
-    recorder.start();
-    this.segmentTimer = window.setTimeout(() => {
-      if (recorder.state === 'recording') recorder.stop();
-    }, SEGMENT_MS);
+    try {
+      recorder.start(TIMESLICE_MS);
+    } catch {
+      this.stop();
+    }
   }
 
-  private async uploadSegment(chunkIndex: number, blob: Blob, durationMs: number) {
+  private async uploadSegment(
+    chunkIndex: number,
+    blob: Blob,
+    durationMs: number,
+    mimeType: string
+  ) {
     try {
       const upRes = await fetch(
         `/api/rooms/${this.roomId}/media?kind=recording_chunk&filename=part-${chunkIndex}.webm`,
         {
           method: 'PUT',
           credentials: 'include',
-          headers: { 'Content-Type': blob.type || 'video/webm' },
+          headers: { 'Content-Type': mimeType || 'video/webm' },
           body: blob,
         }
       );
@@ -185,7 +200,7 @@ export class SessionRecorder {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chunkIndex, r2Key, durationMs }),
+        body: JSON.stringify({ chunkIndex, r2Key, durationMs, mimeType }),
       });
     } catch {
       // Keep session running even if one chunk upload fails
@@ -195,11 +210,15 @@ export class SessionRecorder {
   stop() {
     if (!this.active) return;
     this.active = false;
-    if (this.segmentTimer) clearTimeout(this.segmentTimer);
     if (this.maxTimer) clearTimeout(this.maxTimer);
-    if (this.recorder && this.recorder.state === 'recording') {
-      this.recorder.stop();
+    if (this.recorder && this.recorder.state !== 'inactive') {
+      try {
+        this.recorder.stop();
+      } catch {
+        // ignore
+      }
     }
+    this.recorder = null;
     if (this.ownsStream) {
       this.cleanupFn?.();
     }

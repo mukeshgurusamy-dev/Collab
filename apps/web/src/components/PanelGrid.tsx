@@ -468,7 +468,7 @@ function PanelGrid({
                   </span>
                 ) : null}
 
-                {isCreator ? (
+                {isCreator || panelCount > 1 || !followPresenter ? (
                   <select
                     value={doc.id}
                     onChange={(e) => onChangePanelDoc(panel.panelId, e.target.value, 1)}
@@ -484,7 +484,9 @@ function PanelGrid({
                         value={d.id}
                         className={isDark ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-[#18181B]'}
                       >
-                        {d.kind === 'whiteboard'
+                        {d.id === '__screen_share__'
+                          ? 'Live Screen Share'
+                          : d.kind === 'whiteboard'
                           ? 'Whiteboard'
                           : `${d.kind.toUpperCase()} ${d.slot_index}: ${d.title}`}
                       </option>

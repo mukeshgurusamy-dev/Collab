@@ -692,6 +692,7 @@ export class RoomDO extends DurableObject<Env> {
     chunkIndex: number;
     r2Key: string;
     durationMs: number;
+    mimeType?: string;
   }) {
     const p = await this.getParticipantStatus(params.participantId);
     if (!p || p.role !== 'creator') {
@@ -707,6 +708,16 @@ export class RoomDO extends DurableObject<Env> {
       params.durationMs,
       Date.now()
     );
+    // Push chunk immediately over WebSocket so viewers' MSE DVR buffer updates with zero polling lag!
+    this.broadcastAdmitted({
+      type: 'RECORDING_CHUNK_ADDED',
+      chunk: {
+        chunk_index: params.chunkIndex,
+        r2_key: params.r2Key,
+        duration_ms: params.durationMs,
+        mime_type: params.mimeType || 'video/webm;codecs=vp8,opus',
+      },
+    });
     return { ok: true as const };
   }
 
@@ -2016,15 +2027,20 @@ export class RoomDO extends DurableObject<Env> {
       case 'SCREEN_SHARE_STATE': {
         if (sender.role !== 'creator') return;
         const transport = msg.transport ?? 'livekit';
+        const maxChunkRow = this.sql
+          .exec<{ max_idx: number | null }>('SELECT MAX(chunk_index) as max_idx FROM recording_chunks')
+          .one();
+        const startChunkIndex = msg.active ? (maxChunkRow.max_idx ?? -1) + 1 : 0;
         this.setMeta(
           'screenShare',
-          JSON.stringify({ active: msg.active, creatorId: sender.id, transport })
+          JSON.stringify({ active: msg.active, creatorId: sender.id, transport, startChunkIndex })
         );
         this.broadcastAdmitted({
           type: 'SCREEN_SHARE_UPDATED',
           active: msg.active,
           creatorId: sender.id,
           transport,
+          startChunkIndex,
         });
         this.recordReplayEvent('screen_share', '__screen_share__', 1, attachment.displayName, {
           active: msg.active,

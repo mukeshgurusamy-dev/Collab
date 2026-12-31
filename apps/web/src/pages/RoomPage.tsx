@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowUpRight,
@@ -80,7 +80,7 @@ import {
   upsertEphemeralScroll,
 } from '../engine/live-presence';
 import { createScreenShareWithMixedAudio, SessionRecorder } from '../engine/recorder';
-import ScreenShareSurface from '../engine/ScreenShareSurface';
+import ScreenShareSurface, { type PushedRecordingChunk } from '../engine/ScreenShareSurface';
 import type { LiveKitScreenTracks } from '../engine/livekit-screen-share';
 import AnnotationCanvas from '../engine/AnnotationCanvas';
 import UniversalFileSurface from '../engine/UniversalFileSurface';
@@ -269,6 +269,9 @@ export default function RoomPage() {
   const [livekitScreenStatus, setLivekitScreenStatus] = useState<string | null>(null);
   const [screenTransportMode, setScreenTransportMode] = useState<'idle' | 'livekit' | 'p2p'>('idle');
   const [presenterScreenTransport, setPresenterScreenTransport] = useState<'livekit' | 'p2p' | null>(null);
+  const [screenShareStartChunkIndex, setScreenShareStartChunkIndex] = useState<number>(0);
+  const [latestRecordingChunk, setLatestRecordingChunk] = useState<PushedRecordingChunk | null>(null);
+  const prevP1DocBeforeScreenRef = useRef<{ docId: string; page: number } | null>(null);
   const usingLiveKitScreenRef = useRef(false);
   const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
   const leavingIntentionallyRef = useRef(false);
@@ -383,6 +386,9 @@ export default function RoomPage() {
                   : 'livekit'
                 : null
             );
+            if (typeof msg.state.screenShare?.startChunkIndex === 'number') {
+              setScreenShareStartChunkIndex(msg.state.screenShare.startChunkIndex);
+            }
             if (msg.state.timer) {
               setTimerState(msg.state.timer);
             }
@@ -754,10 +760,18 @@ export default function RoomPage() {
             setPresenterScreenTransport(
               msg.active ? (msg.transport === 'p2p' ? 'p2p' : 'livekit') : null
             );
+            if (typeof msg.startChunkIndex === 'number') {
+              setScreenShareStartChunkIndex(msg.startChunkIndex);
+            }
             if (!msg.active) {
               setScreenStream(null);
               peersRef.current.forEach((pc) => pc.close());
               peersRef.current.clear();
+            }
+            break;
+          case 'RECORDING_CHUNK_ADDED':
+            if (msg.chunk && typeof msg.chunk.chunk_index === 'number' && msg.chunk.r2_key) {
+              setLatestRecordingChunk(msg.chunk);
             }
             break;
           case 'RTC_SIGNALED': {
@@ -2164,6 +2178,21 @@ export default function RoomPage() {
         setScreenStream(null);
       }
 
+      // Start recording at a fresh session chunk index so old screen shares NEVER mix into live DVR!
+      let nextStartChunkIdx = screenShareStartChunkIndex;
+      try {
+        const repRes = await fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' });
+        if (repRes.ok) {
+          const repData = (await repRes.json()) as { recordingChunks?: Array<{ chunk_index?: number }> };
+          const existing = repData.recordingChunks ?? [];
+          const maxExisting = existing.reduce((m, c) => Math.max(m, Number(c.chunk_index ?? -1)), -1);
+          nextStartChunkIdx = maxExisting + 1;
+        }
+      } catch {
+        // ignore
+      }
+      setScreenShareStartChunkIndex(nextStartChunkIdx);
+
       setIsScreenShareActive(true);
       sendWs({
         type: 'SCREEN_SHARE_STATE',
@@ -2171,7 +2200,7 @@ export default function RoomPage() {
         transport: usingLiveKitScreen ? 'livekit' : 'p2p',
       });
 
-      // Automatically record the cloned screen stream (isolated from LiveKit!) for Step-by-Step Replay & YouTube DVR
+      // Automatically record the cloned screen stream (1.5 Mbps continuous warm WebM) for MSE DVR & Step-by-Step Replay
       if (!recorderRef.current) {
         recorderRef.current = new SessionRecorder(
           roomId,
@@ -2179,7 +2208,7 @@ export default function RoomPage() {
           (msg) => store.setBannerNotice(msg)
         );
       }
-      recorderRef.current.startWithStream(recordingStream);
+      recorderRef.current.startWithStream(recordingStream, nextStartChunkIdx);
 
       if (!usingLiveKitScreen) {
         const viewers = admittedParticipants.filter((p) => p.id !== store.me?.id);
@@ -2290,6 +2319,53 @@ export default function RoomPage() {
       isEditing: Boolean(canEdit),
     });
   }, [activeDoc?.id, store.activePage, canEdit, store.me?.id, sendWs]);
+
+  // Auto-place Live Screen Share into Grid 1 (p1) when active, and restore previous file when stopped
+  useEffect(() => {
+    const s = useRoomStore.getState();
+    const p1 = s.panels.find((p) => p.panelId === 'p1') ?? s.panels[0];
+    if (isScreenShareActive) {
+      if (p1 && p1.docId !== '__screen_share__') {
+        prevP1DocBeforeScreenRef.current = { docId: p1.docId, page: p1.page };
+        s.setLayout({
+          panelCount: s.panelCount,
+          panels: s.panels.map((p) =>
+            p.panelId === p1.panelId ? { ...p, docId: '__screen_share__', page: 1 } : p
+          ),
+        });
+      }
+    } else if (s.panels.some((p) => p.docId === '__screen_share__')) {
+      const fallbackDocId =
+        prevP1DocBeforeScreenRef.current?.docId ?? s.documents[0]?.id ?? 'wb-default';
+      const fallbackPage = prevP1DocBeforeScreenRef.current?.page ?? 1;
+      prevP1DocBeforeScreenRef.current = null;
+      s.setLayout({
+        panelCount: s.panelCount,
+        panels: s.panels.map((p) =>
+          p.docId === '__screen_share__'
+            ? { ...p, docId: fallbackDocId, page: fallbackPage }
+            : p
+        ),
+      });
+    }
+  }, [isScreenShareActive]);
+
+  const panelDocuments = useMemo(() => {
+    if (!isScreenShareActive) return store.documents;
+    return [
+      {
+        id: '__screen_share__',
+        kind: 'video' as const,
+        slot_index: 0,
+        version: 1,
+        title: 'Live Screen Share',
+        r2_key: null,
+        page_count: 1,
+        is_active: 1,
+      },
+      ...store.documents,
+    ];
+  }, [isScreenShareActive, store.documents]);
 
   const handleSetPanelCount = (count: number) => {
     const existing = store.panels;
@@ -2804,10 +2880,10 @@ export default function RoomPage() {
                         >
                           <span className="inline-flex items-center gap-2">
                             <Monitor className="h-3.5 w-3.5" />
-                            Share Screen (Auto-Saved)
+                            Screen Share
                           </span>
                           <span className={`font-semibold ${isScreenShareActive ? 'text-[#B91C1C]' : ''}`}>
-                            {isScreenShareActive ? 'Stop' : 'Start'}
+                            {isScreenShareActive ? 'Stop' : ''}
                           </span>
                         </button>
                       )}
@@ -3592,38 +3668,8 @@ export default function RoomPage() {
             </div>
           )}
 
-          {/* 1-4 Panel Collaborative Grid (scales from 320px phone -> 4K/TV, independent scrollbars per panel) */}
+          {/* 1-4 Panel Collaborative Grid (Live Screen Share lives inside Grid Slot 1 -> zero scroll lock + multi-grid multitasking!) */}
           <div className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col gap-3 3xl:max-w-[1680px] 4xl:max-w-[2160px] 5xl:max-w-[3200px]">
-            {isScreenShareActive && (
-              lowDataMode && !isCreator ? (
-                <div className="rounded-xl border border-[#15803D]/30 bg-[#F0FDF4] p-4 text-xs text-[#15803D]">
-                  <strong>Low-Data Mode Active:</strong> Live screen video is paused to save ~87%
-                  cellular data. Screen audio, whiteboard ink, PDFs, and Q&amp;A stay live.{' '}
-                  <button
-                    onClick={() => setLowDataMode(false)}
-                    className="ml-1 underline font-semibold"
-                  >
-                    Resume video
-                  </button>
-                </div>
-              ) : (
-                <ScreenShareSurface
-                  roomId={roomId}
-                  stream={screenStream}
-                  livekitTracks={livekitScreenTracks}
-                  livekitStatus={livekitScreenStatus}
-                  livekitAudioBlocked={livekitScreenAudioBlocked}
-                  onUnlockLiveKitPlayback={() => {
-                    setLivekitScreenAudioBlocked(false);
-                    viewerScreenRef.current?.unlockPlayback?.();
-                    presenterScreenRef.current?.unlockPlayback?.();
-                  }}
-                  isCreator={isCreator}
-                  isRecording={isRecording}
-                  onStopShare={isCreator ? stopScreenShare : undefined}
-                />
-              )
-            )}
             {openPrivateFile ? (
               <div
                 className={`flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-xl border shadow-sm ${
@@ -3717,7 +3763,7 @@ export default function RoomPage() {
                 roomId={roomId}
                 panelCount={store.panelCount}
                 panels={store.panels}
-                documents={store.documents}
+                documents={panelDocuments}
                 docEdits={store.docEdits}
                 stagedDocEdits={store.stagedDocEdits}
                 docCollab={store.docCollab}
@@ -3827,8 +3873,46 @@ export default function RoomPage() {
                     ...(typeof resolvedZoom === 'number' ? { zoom: resolvedZoom } : {}),
                   });
                 }}
-                renderMediaPanel={(_panel, doc) =>
-                  doc.kind === 'video' && doc.r2_key ? (
+                renderMediaPanel={(_panel, doc) => {
+                  if (doc.id === '__screen_share__') {
+                    if (lowDataMode && !isCreator) {
+                      return (
+                        <div className="flex h-full w-full items-center justify-center p-4">
+                          <div className="max-w-md rounded-xl border border-[#15803D]/30 bg-[#F0FDF4] p-4 text-xs text-[#15803D]">
+                            <strong>Low-Data Mode Active:</strong> Live screen video is paused to save
+                            ~87% cellular data. Screen audio, whiteboard ink, PDFs, and Q&amp;A stay
+                            live.{' '}
+                            <button
+                              onClick={() => setLowDataMode(false)}
+                              className="ml-1 cursor-pointer font-semibold underline"
+                            >
+                              Resume video
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+                    return (
+                      <ScreenShareSurface
+                        roomId={roomId}
+                        stream={screenStream}
+                        livekitTracks={livekitScreenTracks}
+                        livekitStatus={livekitScreenStatus}
+                        livekitAudioBlocked={livekitScreenAudioBlocked}
+                        startChunkIndex={screenShareStartChunkIndex}
+                        latestPushedChunk={latestRecordingChunk}
+                        onUnlockLiveKitPlayback={() => {
+                          setLivekitScreenAudioBlocked(false);
+                          viewerScreenRef.current?.unlockPlayback?.();
+                          presenterScreenRef.current?.unlockPlayback?.();
+                        }}
+                        isCreator={isCreator}
+                        isRecording={isRecording}
+                        onStopShare={isCreator ? stopScreenShare : undefined}
+                      />
+                    );
+                  }
+                  return doc.kind === 'video' && doc.r2_key ? (
                     <VideoSurface
                       url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`}
                       isCreator={isCreator}
@@ -3854,8 +3938,8 @@ export default function RoomPage() {
                         setDrawerTab('qa');
                       }}
                     />
-                  ) : null
-                }
+                  ) : null;
+                }}
               />
             )}
           </div>

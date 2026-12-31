@@ -1,5 +1,4 @@
 import {
-  AudioPresets,
   LocalAudioTrack,
   LocalVideoTrack,
   LogLevel,
@@ -107,11 +106,22 @@ export class LiveKitScreenShareEngine {
       });
 
       if (this.localAudioTrack) {
+        // Disable speech filters (AEC/NS/AGC) on screen/movie audio so VLC/YouTube/music plays pure stereo cinema sound!
+        try {
+          await this.localAudioTrack.mediaStreamTrack.applyConstraints({
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          });
+        } catch {
+          // Some browsers ignore post-capture display audio constraints
+        }
         await room.localParticipant.publishTrack(this.localAudioTrack, {
           source: Track.Source.ScreenShareAudio,
-          audioPreset: AudioPresets.musicHighQualityStereo,
+          audioPreset: { maxBitrate: 128_000, priority: 'high' },
+          forceStereo: true,
           dtx: false,
-          red: true,
+          red: false,
         });
       }
 

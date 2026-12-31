@@ -196,6 +196,8 @@ export class LiveKitScreenShareEngine {
       token: params.token,
       requirePublish: false,
     });
+    // Always re-scan remote tracks even if ensureRoomConnected reused an already-connected Room!
+    this.scanRemoteTracks();
     params.onStatus?.(this.remoteTracksMap.size > 0 ? 'Live on LiveKit HD' : 'Waiting for screen...');
   }
 

@@ -288,7 +288,9 @@ export default function RoomPage() {
   const [screenTransportMode, setScreenTransportMode] = useState<'idle' | 'livekit' | 'p2p'>('idle');
   const [presenterScreenTransport, setPresenterScreenTransport] = useState<'livekit' | 'p2p' | null>(null);
   const [screenShareStartChunkIndex, setScreenShareStartChunkIndex] = useState<number>(0);
-  const [latestRecordingChunk, setLatestRecordingChunk] = useState<PushedRecordingChunk | null>(null);
+  const [pushedChunksByPresenter, setPushedChunksByPresenter] = useState<
+    Record<string, PushedRecordingChunk[]>
+  >({});
   const prevP1DocBeforeScreenRef = useRef<{ docId: string; page: number } | null>(null);
   const usingLiveKitScreenRef = useRef(false);
   const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
@@ -854,7 +856,11 @@ export default function RoomPage() {
           }
           case 'RECORDING_CHUNK_ADDED':
             if (msg.chunk && typeof msg.chunk.chunk_index === 'number' && msg.chunk.r2_key) {
-              setLatestRecordingChunk(msg.chunk);
+              const key = msg.chunk.presenter_id || '__default__';
+              setPushedChunksByPresenter((prev) => ({
+                ...prev,
+                [key]: [...(prev[key] ?? []), msg.chunk],
+              }));
             }
             break;
           case 'RTC_SIGNALED': {
@@ -2203,14 +2209,15 @@ export default function RoomPage() {
         await screenEngineRef.current.startWatching({
           url: data.url,
           token: data.token,
+          // NEVER guard with `if (!cancelled)` — the engine stays alive across effect re-runs and MUST keep emitting!
           onRemoteTracks: (tracksMap) => {
-            if (!cancelled) setRemoteScreenTracksMap(tracksMap);
+            setRemoteScreenTracksMap(tracksMap);
           },
           onAutoplayBlocked: (blocked) => {
-            if (!cancelled) setLivekitScreenAudioBlocked(blocked);
+            setLivekitScreenAudioBlocked(blocked);
           },
           onStatus: (status) => {
-            if (!cancelled) setLivekitScreenStatus(status);
+            setLivekitScreenStatus(status);
           },
         });
       } catch (err) {
@@ -2487,12 +2494,13 @@ export default function RoomPage() {
       });
     }
 
-    // 2. Auto-place Creator's live share into Grid 1 (p1) if following, OR my own share into an open grid!
+    // 2. Auto-place active screen shares so Creator ALWAYS sees Editor/Student shares immediately,
+    //    and if multiple people share simultaneously, place the 2nd share in Grid 2!
     const creatorShare = activeScreenShares.find((sh) => sh.role === 'creator');
     const myShare = store.me
       ? activeScreenShares.find((sh) => sh.participantId === store.me?.id)
       : undefined;
-    const priorityShare = myShare ?? creatorShare;
+    const priorityShare = myShare ?? creatorShare ?? activeScreenShares[0];
     if (priorityShare) {
       const targetDocId = `__screen_share__:${priorityShare.participantId}`;
       const latest = useRoomStore.getState();
@@ -2500,7 +2508,6 @@ export default function RoomPage() {
       if (!alreadyShown) {
         const p1 = latest.panels.find((p) => p.panelId === 'p1') ?? latest.panels[0];
         if (p1) {
-          // If Grid 1 already has someone else's active screen share and we have > 1 grid, place in Grid 2 instead!
           const p1HasOtherShare =
             p1.docId.startsWith('__screen_share__:') && activeDocIds.has(p1.docId);
           const targetPanel =
@@ -4173,13 +4180,17 @@ export default function RoomPage() {
                     }
                     return (
                       <ScreenShareSurface
+                        key={shareParticipantId || 'screen-share'}
                         roomId={roomId}
                         stream={isSelfShare || !tracksForShare ? screenStream : null}
                         livekitTracks={tracksForShare}
                         livekitStatus={livekitScreenStatus}
                         livekitAudioBlocked={livekitScreenAudioBlocked}
                         startChunkIndex={shareMeta?.startChunkIndex ?? screenShareStartChunkIndex}
-                        latestPushedChunk={latestRecordingChunk}
+                        pushedChunks={
+                          pushedChunksByPresenter[shareParticipantId] ??
+                          pushedChunksByPresenter['__default__']
+                        }
                         onUnlockLiveKitPlayback={() => {
                           setLivekitScreenAudioBlocked(false);
                           screenEngineRef.current?.unlockPlayback?.();

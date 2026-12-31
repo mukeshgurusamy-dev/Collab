@@ -220,6 +220,13 @@ export class RoomDO extends DurableObject<Env> {
     } catch {
       // Column already exists
     }
+    try {
+      this.sql.exec(
+        "ALTER TABLE recording_chunks ADD COLUMN presenter_id TEXT NOT NULL DEFAULT ''"
+      );
+    } catch {
+      // Column already exists
+    }
     const editRows = this.sql
       .exec<{ key: string; value: string }>("SELECT key, value FROM room_meta WHERE key LIKE 'doc_edit:%'")
       .toArray();
@@ -742,13 +749,14 @@ export class RoomDO extends DurableObject<Env> {
       .one();
     const assignedChunkIndex = (maxRow.max_idx ?? -1) + 1;
     this.sql.exec(
-      `INSERT INTO recording_chunks (chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO recording_chunks (chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       assignedChunkIndex,
       params.r2Key,
       seq,
       params.durationMs,
-      Date.now()
+      Date.now(),
+      params.participantId
     );
     // Push chunk immediately over WebSocket so viewers' MSE DVR buffer updates with zero polling lag!
     this.broadcastAdmitted({
@@ -1005,13 +1013,13 @@ export class RoomDO extends DurableObject<Env> {
       row.left_chunk_index !== null
         ? this.sql
             .exec(
-              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at FROM recording_chunks WHERE chunk_index <= ? ORDER BY chunk_index ASC',
+              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id FROM recording_chunks WHERE chunk_index <= ? ORDER BY chunk_index ASC',
               row.left_chunk_index
             )
             .toArray()
         : this.sql
             .exec(
-              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at FROM recording_chunks ORDER BY chunk_index ASC'
+              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id FROM recording_chunks ORDER BY chunk_index ASC'
             )
             .toArray();
 

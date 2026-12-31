@@ -610,7 +610,12 @@ const routes = app
     if (!statusRow || statusRow.status !== 'admitted') {
       return c.json({ error: 'Forbidden' }, 403);
     }
-    if (kind !== 'attachment' && !statusRow.can_edit) {
+    if (kind === 'recording_chunk') {
+      const canShare = await stub.canParticipantScreenShare(participant.sub);
+      if (!canShare) {
+        return c.json({ error: 'Screen share permission required' }, 403);
+      }
+    } else if (kind !== 'attachment' && !statusRow.can_edit) {
       return c.json({ error: 'Editing permission required' }, 403);
     }
 

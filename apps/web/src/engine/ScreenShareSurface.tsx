@@ -31,6 +31,7 @@ interface ScreenShareSurfaceProps {
   livekitAudioBlocked?: boolean;
   startChunkIndex?: number;
   latestPushedChunk?: PushedRecordingChunk | null;
+  pushedChunks?: PushedRecordingChunk[];
   onUnlockLiveKitPlayback?: () => void;
   /** True when the current local user is the one publishing THIS screen share */
   isCreator: boolean;
@@ -56,6 +57,8 @@ interface RawServerChunk {
   durationMs?: number;
   mime_type?: string;
   mimeType?: string;
+  presenter_id?: string;
+  presenterId?: string;
 }
 
 function formatClock(sec: number): string {
@@ -85,6 +88,7 @@ export default function ScreenShareSurface({
   livekitAudioBlocked = false,
   startChunkIndex = 0,
   latestPushedChunk = null,
+  pushedChunks,
   onUnlockLiveKitPlayback,
   isCreator,
   presenterId,
@@ -127,7 +131,7 @@ export default function ScreenShareSurface({
   const sourceBufferRef = useRef<SourceBuffer | null>(null);
   const pendingBuffersRef = useRef<ArrayBuffer[]>([]);
   const knownChunksRef = useRef<Map<number, ServerChunk>>(new Map());
-  const nextAppendIdxRef = useRef<number>(startChunkIndex);
+  const appendedChunkIndicesRef = useRef<Set<number>>(new Set());
   const fetchingChunksRef = useRef<boolean>(false);
   const fallbackBlobUrlRef = useRef<string | null>(null);
   const fallbackBlobsRef = useRef<Blob[]>([]);
@@ -414,8 +418,16 @@ export default function ScreenShareSurface({
     if (fetchingChunksRef.current) return;
     fetchingChunksRef.current = true;
     try {
-      while (knownChunksRef.current.has(nextAppendIdxRef.current)) {
-        const chunk = knownChunksRef.current.get(nextAppendIdxRef.current)!;
+      // Drain all un-appended chunks for THIS presenter in strict ascending chunk_index order!
+      // Because server chunk_index is shared across multiple concurrent presenters, indices for one presenter
+      // may be non-contiguous (e.g. 1, 3, 5) — sorting prevents any +1 gap deadlock!
+      while (true) {
+        const pendingKeys = Array.from(knownChunksRef.current.keys())
+          .filter((idx) => !appendedChunkIndicesRef.current.has(idx))
+          .sort((a, b) => a - b);
+        if (pendingKeys.length === 0) break;
+        const nextIdx = pendingKeys[0];
+        const chunk = knownChunksRef.current.get(nextIdx)!;
         try {
           const res = await fetch(
             `/api/rooms/${roomId}/media?key=${encodeURIComponent(chunk.r2Key)}`,
@@ -423,7 +435,7 @@ export default function ScreenShareSurface({
           );
           if (!res.ok) break;
           const buf = await res.arrayBuffer();
-          nextAppendIdxRef.current += 1;
+          appendedChunkIndicesRef.current.add(nextIdx);
 
           if (mseSupportedRef.current && mseRef.current?.readyState === 'open') {
             if (ensureSourceBufferForMime(chunk.mimeType)) {
@@ -449,12 +461,12 @@ export default function ScreenShareSurface({
     }
   };
 
-  // Initialize fresh MediaSource for each new Screen Share session (`startChunkIndex`)
+  // Initialize fresh MediaSource for each new Screen Share session (`startChunkIndex` + `presenterId`)
   useEffect(() => {
     knownChunksRef.current.clear();
+    appendedChunkIndicesRef.current.clear();
     pendingBuffersRef.current = [];
     fallbackBlobsRef.current = [];
-    nextAppendIdxRef.current = startChunkIndex;
     sourceBufferRef.current = null;
     setDvrStartSec(0);
     setDvrEndSec(0);
@@ -497,6 +509,8 @@ export default function ScreenShareSurface({
         for (const c of raw) {
           const idx = Number(c.chunk_index ?? c.chunkIndex ?? -1);
           const r2Key = String(c.r2_key ?? c.r2Key ?? '');
+          const chunkPresenter = String(c.presenter_id ?? c.presenterId ?? '');
+          if (presenterId && chunkPresenter && chunkPresenter !== presenterId) continue;
           if (idx >= startChunkIndex && r2Key) {
             knownChunksRef.current.set(idx, {
               chunkIndex: idx,
@@ -526,24 +540,36 @@ export default function ScreenShareSurface({
       sourceBufferRef.current = null;
       pendingBuffersRef.current = [];
     };
-  }, [roomId, startChunkIndex]);
+  }, [roomId, startChunkIndex, presenterId]);
 
   // Instant WebSocket push (`RECORDING_CHUNK_ADDED`) -> append straight to MSE SourceBuffer with zero polling!
   useEffect(() => {
-    if (!latestPushedChunk) return;
-    if (latestPushedChunk.chunk_index < startChunkIndex) return;
-    // In multi-user screen share, only append chunks belonging to THIS presenter's stream
-    if (presenterId && latestPushedChunk.presenter_id && latestPushedChunk.presenter_id !== presenterId) {
-      return;
+    const incoming: PushedRecordingChunk[] = [];
+    if (Array.isArray(pushedChunks) && pushedChunks.length > 0) {
+      incoming.push(...pushedChunks);
+    } else if (latestPushedChunk) {
+      incoming.push(latestPushedChunk);
     }
-    knownChunksRef.current.set(latestPushedChunk.chunk_index, {
-      chunkIndex: latestPushedChunk.chunk_index,
-      r2Key: latestPushedChunk.r2_key,
-      durationMs: latestPushedChunk.duration_ms || 2500,
-      mimeType: latestPushedChunk.mime_type,
-    });
-    void drainKnownChunksInOrder();
-  }, [latestPushedChunk, startChunkIndex, presenterId]);
+    if (incoming.length === 0) return;
+
+    let added = false;
+    for (const ch of incoming) {
+      if (ch.chunk_index < startChunkIndex) continue;
+      if (presenterId && ch.presenter_id && ch.presenter_id !== presenterId) continue;
+      if (!knownChunksRef.current.has(ch.chunk_index)) {
+        knownChunksRef.current.set(ch.chunk_index, {
+          chunkIndex: ch.chunk_index,
+          r2Key: ch.r2_key,
+          durationMs: ch.duration_ms || 2500,
+          mimeType: ch.mime_type,
+        });
+        added = true;
+      }
+    }
+    if (added) {
+      void drainKnownChunksInOrder();
+    }
+  }, [latestPushedChunk, pushedChunks, startChunkIndex, presenterId]);
 
   // Instant 0ms Seek into Continuous MSE Buffer!
   const seekDvrInstant = (targetSec: number) => {

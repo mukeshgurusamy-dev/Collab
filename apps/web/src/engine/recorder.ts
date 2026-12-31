@@ -1,6 +1,6 @@
 import { ROOM_LIMITS } from '@studytogether/shared';
 
-const SEGMENT_MS = 30_000;
+const SEGMENT_MS = 8_000;
 
 function pickSupportedMimeType(): string {
   // Prefer hardware-friendly VP8/H.264 before heavy software VP9 so older laptops stay smooth!

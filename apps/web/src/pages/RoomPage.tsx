@@ -264,6 +264,25 @@ export default function RoomPage() {
   const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
   const [voiceMicAvailable, setVoiceMicAvailable] = useState(true);
   const [livekitScreenTracks, setLivekitScreenTracks] = useState<LiveKitScreenTracks | null>(null);
+  const [remoteScreenTracksMap, setRemoteScreenTracksMap] = useState<
+    Record<string, LiveKitScreenTracks>
+  >({});
+  const [activeScreenShares, setActiveScreenShares] = useState<
+    Array<{
+      participantId: string;
+      displayName: string;
+      role: string;
+      transport: 'livekit' | 'p2p';
+      startChunkIndex: number;
+      startedAt: number;
+    }>
+  >([]);
+  const [approvedScreenSharers, setApprovedScreenSharers] = useState<string[]>([]);
+  const [screenShareRequest, setScreenShareRequest] = useState<{
+    participantId: string;
+    displayName: string;
+  } | null>(null);
+  const [zenMode, setZenMode] = useState(false);
   const [livekitScreenAudioBlocked, setLivekitScreenAudioBlocked] = useState(false);
   const [livekitScreenStatus, setLivekitScreenStatus] = useState<string | null>(null);
   const [screenTransportMode, setScreenTransportMode] = useState<'idle' | 'livekit' | 'p2p'>('idle');
@@ -286,8 +305,9 @@ export default function RoomPage() {
     }>
   >([]);
   const voiceEngineRef = useRef<VoiceEngineHandle | null>(null);
-  const presenterScreenRef = useRef<{ destroy: () => void; unlockPlayback?: () => void } | null>(null);
-  const viewerScreenRef = useRef<{ destroy: () => void; unlockPlayback?: () => void } | null>(null);
+  const screenEngineRef = useRef<
+    import('../engine/livekit-screen-share').LiveKitScreenShareEngine | null
+  >(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
   const screenCleanupRef = useRef<(() => void) | null>(null);
   const lastSeenSeqRef = useRef<number>(0);
@@ -295,6 +315,12 @@ export default function RoomPage() {
 
   const isCreator = store.me?.role === 'creator';
   const canEdit = Boolean(store.me?.can_edit);
+  const canIScreenShare = Boolean(
+    isCreator || canEdit || (store.me && approvedScreenSharers.includes(store.me.id))
+  );
+  const isMyScreenSharing = Boolean(
+    store.me && activeScreenShares.some((s) => s.participantId === store.me?.id)
+  );
   const activeDoc =
     store.documents.find((d) => d.id === store.activeDocId) ??
     store.documents[0] ?? {
@@ -387,6 +413,13 @@ export default function RoomPage() {
             );
             if (typeof msg.state.screenShare?.startChunkIndex === 'number') {
               setScreenShareStartChunkIndex(msg.state.screenShare.startChunkIndex);
+            }
+            if (Array.isArray(msg.state.screenShares)) {
+              setActiveScreenShares(msg.state.screenShares);
+              setIsScreenShareActive(msg.state.screenShares.length > 0);
+            }
+            if (Array.isArray(msg.state.approvedScreenSharers)) {
+              setApprovedScreenSharers(msg.state.approvedScreenSharers);
             }
             if (msg.state.timer) {
               setTimerState(msg.state.timer);
@@ -754,20 +787,71 @@ export default function RoomPage() {
               },
             }));
             break;
-          case 'SCREEN_SHARE_UPDATED':
-            setIsScreenShareActive(msg.active);
+          case 'SCREEN_SHARE_UPDATED': {
+            const nextShares = Array.isArray(msg.shares) ? msg.shares : [];
+            setActiveScreenShares(nextShares);
+            setIsScreenShareActive(nextShares.length > 0 || Boolean(msg.active));
             setPresenterScreenTransport(
-              msg.active ? (msg.transport === 'p2p' ? 'p2p' : 'livekit') : null
+              nextShares.length > 0 || msg.active
+                ? msg.transport === 'p2p'
+                  ? 'p2p'
+                  : 'livekit'
+                : null
             );
             if (typeof msg.startChunkIndex === 'number') {
               setScreenShareStartChunkIndex(msg.startChunkIndex);
             }
-            if (!msg.active) {
+            if (msg.actorActive && msg.actorId && msg.actorId !== s.me?.id) {
+              const shareDocId = `__screen_share__:${msg.actorId}`;
+              pushToast(
+                {
+                  kind: 'info',
+                  title: `${msg.actorName || 'Member'} started Screen Share`,
+                  body: 'Open in any grid (1–4) to watch simultaneously.',
+                  actionDocId: shareDocId,
+                  actionPage: 1,
+                  actionLabel: `Watch ${msg.actorName || 'Screen'} →`,
+                },
+                'normal'
+              );
+            }
+            if (nextShares.length === 0 && !msg.active) {
               setScreenStream(null);
               peersRef.current.forEach((pc) => pc.close());
               peersRef.current.clear();
             }
             break;
+          }
+          case 'SCREEN_SHARE_REQUESTED': {
+            setScreenShareRequest({
+              participantId: msg.participantId,
+              displayName: msg.displayName || 'Student',
+            });
+            pushToast(
+              {
+                kind: 'waiting',
+                title: `${msg.displayName || 'Student'} wants to share their screen`,
+                body: 'Approve or decline in the top bar.',
+              },
+              'waiting_knock'
+            );
+            break;
+          }
+          case 'SCREEN_SHARE_PERMISSIONS_UPDATED': {
+            const list = Array.isArray(msg.approvedScreenSharers) ? msg.approvedScreenSharers : [];
+            setApprovedScreenSharers(list);
+            if (msg.targetParticipantId === s.me?.id) {
+              s.setBannerNotice(
+                msg.approved
+                  ? 'Creator approved your Screen Share! Click "Screen Share" to start.'
+                  : 'Creator declined your Screen Share request.'
+              );
+              if (msg.approved && !notifMutedRef.current) {
+                playNotificationChime('turn_change');
+              }
+            }
+            break;
+          }
           case 'RECORDING_CHUNK_ADDED':
             if (msg.chunk && typeof msg.chunk.chunk_index === 'number' && msg.chunk.r2_key) {
               setLatestRecordingChunk(msg.chunk);
@@ -1102,13 +1186,38 @@ export default function RoomPage() {
       }
 
       if (e.key === 'Escape') {
-        setShowDraftPushModal(false);
-        setSwitchToLiveAfterModal(false);
-        setShowStyleMenu(false);
-        setShowHostMenu(false);
-        setShowAddMenu(false);
-        setShowTimerMenu(false);
-        setShowInviteMenu(false);
+        const hadOpenOverlay =
+          showDraftPushModal ||
+          showStyleMenu ||
+          showHostMenu ||
+          showAddMenu ||
+          showTimerMenu ||
+          showInviteMenu ||
+          Boolean(drawerTab) ||
+          Boolean(confirmLeaveKind);
+        if (hadOpenOverlay) {
+          setShowDraftPushModal(false);
+          setSwitchToLiveAfterModal(false);
+          setShowStyleMenu(false);
+          setShowHostMenu(false);
+          setShowAddMenu(false);
+          setShowTimerMenu(false);
+          setShowInviteMenu(false);
+          setDrawerTab(null);
+          setConfirmLeaveKind(null);
+          return;
+        }
+        // Desktop & Tablet Zen Mode shortcut: Esc toggles distraction-free Zen Mode!
+        const activeEl = document.activeElement as HTMLElement | null;
+        const isTyping =
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.tagName === 'SELECT' ||
+            activeEl.isContentEditable);
+        if (!isTyping || zenMode) {
+          setZenMode((z) => !z);
+        }
         return;
       }
 
@@ -1164,7 +1273,18 @@ export default function RoomPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sendWs]);
+  }, [
+    sendWs,
+    zenMode,
+    showDraftPushModal,
+    showStyleMenu,
+    showHostMenu,
+    showAddMenu,
+    showTimerMenu,
+    showInviteMenu,
+    drawerTab,
+    confirmLeaveKind,
+  ]);
 
   const handleAddPrivateFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -2029,38 +2149,42 @@ export default function RoomPage() {
     sendWs,
   ]);
 
-  // Viewer: auto-subscribe to Open-Source LiveKit SFU Screen Share (matches presenter's exact transport!)
+  // Unified Multi-Presenter LiveKit Screen Share Watcher:
+  // Connects ONE LiveKit room (`collab-${roomId}-screen`) whenever ANY remote participant is sharing,
+  // so every user can watch MULTIPLE simultaneous screen shares AND publish their own 1 screen share
+  // with ZERO `DUPLICATE_IDENTITY` conflicts!
+  const hasRemoteActiveShare = useMemo(
+    () => activeScreenShares.some((s) => s.participantId !== store.me?.id),
+    [activeScreenShares, store.me?.id]
+  );
+
   useEffect(() => {
-    // CRITICAL: Never touch the Creator's presenter engine when isScreenShareActive toggles!
-    if (isCreator) return;
-    if (!isScreenShareActive || !store.me) {
-      viewerScreenRef.current?.destroy();
-      viewerScreenRef.current = null;
-      setLivekitScreenTracks(null);
+    if (!store.me) return;
+    // If nobody is sharing (neither me nor anyone remote), tear down cleanly
+    if (!hasRemoteActiveShare && !isMyScreenSharing) {
+      screenEngineRef.current?.destroy();
+      screenEngineRef.current = null;
+      setRemoteScreenTracksMap({});
       setLivekitScreenStatus(null);
       setScreenTransportMode('idle');
       return;
     }
-    if (presenterScreenTransport === 'p2p') {
-      viewerScreenRef.current?.destroy();
-      viewerScreenRef.current = null;
-      setLivekitScreenTracks(null);
+    // If only I am sharing, startScreenShare already owns the engine
+    if (!hasRemoteActiveShare) return;
+    if (presenterScreenTransport === 'p2p' && !isMyScreenSharing) {
       setScreenTransportMode('p2p');
       setLivekitScreenStatus('Connecting via P2P...');
       return;
     }
+
     let cancelled = false;
-    setLivekitScreenStatus('Requesting LiveKit token...');
     (async () => {
       try {
         const res = await fetch(`/api/rooms/${roomId}/voice-token?scope=screen`, {
           method: 'POST',
           credentials: 'include',
         });
-        if (!res.ok || cancelled) {
-          if (!cancelled) setScreenTransportMode('p2p');
-          return;
-        }
+        if (!res.ok || cancelled) return;
         const data = (await res.json()) as
           | { mode: 'livekit'; url: string; token: string }
           | { mode: 'p2p' };
@@ -2071,15 +2195,16 @@ export default function RoomPage() {
           return;
         }
         setScreenTransportMode('livekit');
-        const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
-        if (cancelled) return;
-        const engine = new LiveKitScreenShareEngine();
-        viewerScreenRef.current = engine;
-        await engine.startViewer({
+        if (!screenEngineRef.current) {
+          const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
+          if (cancelled) return;
+          screenEngineRef.current = new LiveKitScreenShareEngine();
+        }
+        await screenEngineRef.current.startWatching({
           url: data.url,
           token: data.token,
-          onTracks: (tracks) => {
-            if (!cancelled) setLivekitScreenTracks(tracks);
+          onRemoteTracks: (tracksMap) => {
+            if (!cancelled) setRemoteScreenTracksMap(tracksMap);
           },
           onAutoplayBlocked: (blocked) => {
             if (!cancelled) setLivekitScreenAudioBlocked(blocked);
@@ -2089,56 +2214,71 @@ export default function RoomPage() {
           },
         });
       } catch (err) {
-        console.error('[Collab LiveKit Screen Viewer] Failed, falling back to P2P:', err);
+        console.error('[Collab LiveKit Screen Watcher] Failed:', err);
         if (!cancelled) {
           setLivekitScreenStatus('LiveKit failed, retrying P2P...');
           setScreenTransportMode('p2p');
         }
       }
     })();
+
     return () => {
       cancelled = true;
-      viewerScreenRef.current?.destroy();
-      viewerScreenRef.current = null;
-      setLivekitScreenTracks(null);
-      setLivekitScreenStatus(null);
     };
-  }, [isScreenShareActive, presenterScreenTransport, isCreator, roomId, store.me?.id]);
+  }, [hasRemoteActiveShare, isMyScreenSharing, presenterScreenTransport, roomId, store.me?.id]);
+
+  // Clean up unified screen share engine on unmount
+  useEffect(() => {
+    return () => {
+      screenEngineRef.current?.destroy();
+      screenEngineRef.current = null;
+    };
+  }, []);
 
   const startScreenShare = async () => {
+    if (!canIScreenShare) {
+      sendWs({ type: 'REQUEST_SCREEN_SHARE' });
+      store.setBannerNotice('Screen Share request sent to the Creator for approval.');
+      return;
+    }
+    // Rule: 1 active screen share per user
+    if (isMyScreenSharing) return;
+
     try {
       let recordingStream: MediaStream | null = null;
       let usingLiveKitScreen = false;
 
       try {
-        const tokenRes = await fetch(`/api/rooms/${roomId}/voice-token?scope=screen`, {
-          method: 'POST',
-          credentials: 'include',
-        });
-        if (tokenRes.ok) {
-          const tokenData = (await tokenRes.json()) as
-            | { mode: 'livekit'; url: string; token: string }
-            | { mode: 'p2p' };
-          if (tokenData.mode === 'livekit' && tokenData.url && tokenData.token && store.me) {
-            const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
-            const engine = new LiveKitScreenShareEngine();
-            const res = await engine.startPresenter({
-              url: tokenData.url,
-              token: tokenData.token,
-              onEnded: () => stopScreenShare(),
-              onStatus: (status) => setLivekitScreenStatus(status),
-            });
-            recordingStream = res.recordingStream;
-            setLivekitScreenTracks(res.tracks);
-            presenterScreenRef.current = engine;
-            usingLiveKitScreen = true;
-            usingLiveKitScreenRef.current = true;
-            setScreenTransportMode('livekit');
-          }
+        if (!screenEngineRef.current) {
+          const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
+          screenEngineRef.current = new LiveKitScreenShareEngine();
         }
+        const res = await screenEngineRef.current.publishLocalScreen({
+          getToken: async () => {
+            const tokenRes = await fetch(`/api/rooms/${roomId}/voice-token?scope=screen`, {
+              method: 'POST',
+              credentials: 'include',
+            });
+            if (!tokenRes.ok) throw new Error('Could not get LiveKit screen token');
+            const tokenData = (await tokenRes.json()) as
+              | { mode: 'livekit'; url: string; token: string }
+              | { mode: 'p2p' };
+            if (tokenData.mode !== 'livekit' || !tokenData.url || !tokenData.token) {
+              throw new Error('LiveKit unavailable');
+            }
+            return { url: tokenData.url, token: tokenData.token };
+          },
+          onEnded: () => void stopScreenShare(),
+          onRemoteTracks: (tracksMap) => setRemoteScreenTracksMap(tracksMap),
+          onAutoplayBlocked: (blocked) => setLivekitScreenAudioBlocked(blocked),
+          onStatus: (status) => setLivekitScreenStatus(status),
+        });
+        recordingStream = res.recordingStream;
+        setLivekitScreenTracks(res.tracks);
+        usingLiveKitScreen = true;
+        usingLiveKitScreenRef.current = true;
+        setScreenTransportMode('livekit');
       } catch (lkErr) {
-        presenterScreenRef.current?.destroy();
-        presenterScreenRef.current = null;
         setLivekitScreenTracks(null);
         usingLiveKitScreenRef.current = false;
         const fallback = (lkErr as { fallbackStream?: MediaStream })?.fallbackStream;
@@ -2146,7 +2286,7 @@ export default function RoomPage() {
         if (fallback) {
           store.setBannerNotice(`LiveKit Screen Share issue (${errMsg}) — using P2P backup.`);
           recordingStream = fallback;
-          recordingStream.getVideoTracks()[0]?.addEventListener('ended', () => stopScreenShare(), {
+          recordingStream.getVideoTracks()[0]?.addEventListener('ended', () => void stopScreenShare(), {
             once: true,
           });
         } else {
@@ -2163,10 +2303,10 @@ export default function RoomPage() {
         });
         screenCleanupRef.current = cleanup;
         recordingStream = combinedStream;
-        recordingStream.getVideoTracks()[0].onended = () => stopScreenShare();
+        recordingStream.getVideoTracks()[0].onended = () => void stopScreenShare();
       }
 
-      // ONLY expose P2P screenStream when NOT using LiveKit (prevents Creator from encoding P2P + LiveKit twice!)
+      // ONLY expose P2P screenStream when NOT using LiveKit (prevents encoding P2P + LiveKit twice!)
       if (!usingLiveKitScreen) {
         setScreenTransportMode('p2p');
         screenStreamRef.current = recordingStream;
@@ -2198,7 +2338,7 @@ export default function RoomPage() {
         transport: usingLiveKitScreen ? 'livekit' : 'p2p',
       });
 
-      // Automatically record the cloned screen stream (1.5 Mbps continuous warm WebM) for MSE DVR & Step-by-Step Replay
+      // Automatically record the cloned screen stream (1.5 Mbps continuous warm WebM) for MSE DVR, Download Pack & Replay
       if (!recorderRef.current) {
         recorderRef.current = new SessionRecorder(
           roomId,
@@ -2219,22 +2359,22 @@ export default function RoomPage() {
     }
   };
 
-  const stopScreenShare = () => {
+  const stopScreenShare = async () => {
     recorderRef.current?.stop();
-    presenterScreenRef.current?.destroy();
-    presenterScreenRef.current = null;
-    viewerScreenRef.current?.destroy();
-    viewerScreenRef.current = null;
+    await screenEngineRef.current?.stopLocalScreen();
     usingLiveKitScreenRef.current = false;
     setLivekitScreenTracks(null);
-    setLivekitScreenStatus(null);
-    setScreenTransportMode('idle');
+    if (!hasRemoteActiveShare) {
+      screenEngineRef.current?.destroy();
+      screenEngineRef.current = null;
+      setLivekitScreenStatus(null);
+      setScreenTransportMode('idle');
+    }
     screenCleanupRef.current?.();
     screenCleanupRef.current = null;
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenStreamRef.current = null;
     setScreenStream(null);
-    setIsScreenShareActive(false);
     peersRef.current.forEach((pc) => pc.close());
     peersRef.current.clear();
     sendWs({ type: 'SCREEN_SHARE_STATE', active: false });
@@ -2318,52 +2458,84 @@ export default function RoomPage() {
     });
   }, [activeDoc?.id, store.activePage, canEdit, store.me?.id, sendWs]);
 
-  // Auto-place Live Screen Share into Grid 1 (p1) when active, and restore previous file when stopped
+  // Auto-place Creator's Live Screen Share (or my own started share) into a grid, and clean up stopped shares!
   useEffect(() => {
     const s = useRoomStore.getState();
-    const p1 = s.panels.find((p) => p.panelId === 'p1') ?? s.panels[0];
-    if (isScreenShareActive) {
-      if (p1 && p1.docId !== '__screen_share__') {
-        prevP1DocBeforeScreenRef.current = { docId: p1.docId, page: p1.page };
-        s.setLayout({
-          panelCount: s.panelCount,
-          panels: s.panels.map((p) =>
-            p.panelId === p1.panelId ? { ...p, docId: '__screen_share__', page: 1 } : p
-          ),
-        });
-      }
-    } else if (s.panels.some((p) => p.docId === '__screen_share__')) {
+    const activeDocIds = new Set(activeScreenShares.map((sh) => `__screen_share__:${sh.participantId}`));
+
+    // 1. Clean up any grid still pointing to a screen share that stopped
+    const hasStaleSharePanel = s.panels.some(
+      (p) =>
+        (p.docId === '__screen_share__' || p.docId.startsWith('__screen_share__:')) &&
+        !activeDocIds.has(p.docId)
+    );
+    if (hasStaleSharePanel) {
       const fallbackDocId =
         prevP1DocBeforeScreenRef.current?.docId ?? s.documents[0]?.id ?? 'wb-default';
       const fallbackPage = prevP1DocBeforeScreenRef.current?.page ?? 1;
-      prevP1DocBeforeScreenRef.current = null;
+      if (activeScreenShares.length === 0) {
+        prevP1DocBeforeScreenRef.current = null;
+      }
       s.setLayout({
         panelCount: s.panelCount,
         panels: s.panels.map((p) =>
-          p.docId === '__screen_share__'
+          (p.docId === '__screen_share__' || p.docId.startsWith('__screen_share__:')) &&
+          !activeDocIds.has(p.docId)
             ? { ...p, docId: fallbackDocId, page: fallbackPage }
             : p
         ),
       });
     }
-  }, [isScreenShareActive]);
 
+    // 2. Auto-place Creator's live share into Grid 1 (p1) if following, OR my own share into an open grid!
+    const creatorShare = activeScreenShares.find((sh) => sh.role === 'creator');
+    const myShare = store.me
+      ? activeScreenShares.find((sh) => sh.participantId === store.me?.id)
+      : undefined;
+    const priorityShare = myShare ?? creatorShare;
+    if (priorityShare) {
+      const targetDocId = `__screen_share__:${priorityShare.participantId}`;
+      const latest = useRoomStore.getState();
+      const alreadyShown = latest.panels.some((p) => p.docId === targetDocId);
+      if (!alreadyShown) {
+        const p1 = latest.panels.find((p) => p.panelId === 'p1') ?? latest.panels[0];
+        if (p1) {
+          // If Grid 1 already has someone else's active screen share and we have > 1 grid, place in Grid 2 instead!
+          const p1HasOtherShare =
+            p1.docId.startsWith('__screen_share__:') && activeDocIds.has(p1.docId);
+          const targetPanel =
+            p1HasOtherShare && latest.panelCount > 1
+              ? latest.panels.find((p) => p.panelId !== p1.panelId && !p.docId.startsWith('__screen_share__:')) ?? p1
+              : p1;
+          if (targetPanel.panelId === p1.panelId && !p1.docId.startsWith('__screen_share__:')) {
+            prevP1DocBeforeScreenRef.current = { docId: p1.docId, page: p1.page };
+          }
+          latest.setLayout({
+            panelCount: latest.panelCount,
+            panels: latest.panels.map((p) =>
+              p.panelId === targetPanel.panelId ? { ...p, docId: targetDocId, page: 1 } : p
+            ),
+          });
+        }
+      }
+    }
+  }, [activeScreenShares, store.me?.id]);
+
+  // Expose EVERY active screen share as a selectable document so anyone can watch multiple screen shares in Grids 1-4!
   const panelDocuments = useMemo(() => {
-    if (!isScreenShareActive) return store.documents;
-    return [
-      {
-        id: '__screen_share__',
-        kind: 'video' as const,
-        slot_index: 0,
-        version: 1,
-        title: 'Live Screen Share',
-        r2_key: null,
-        page_count: 1,
-        is_active: 1,
-      },
-      ...store.documents,
-    ];
-  }, [isScreenShareActive, store.documents]);
+    if (activeScreenShares.length === 0) return store.documents;
+    const shareDocs = activeScreenShares.map((sh, i) => ({
+      id: `__screen_share__:${sh.participantId}`,
+      kind: 'video' as const,
+      slot_index: i,
+      version: 1,
+      title: `${sh.displayName}'s Screen`,
+      r2_key: null,
+      page_count: 1,
+      is_active: 1,
+    }));
+    return [...shareDocs, ...store.documents];
+  }, [activeScreenShares, store.documents]);
 
   const handleSetPanelCount = (count: number) => {
     const existing = store.panels;
@@ -2492,7 +2664,59 @@ export default function RoomPage() {
         isDarkUi ? 'dark bg-[#0F0F12] text-zinc-100' : 'bg-[#F8F7F4] text-[#18181B]'
       }`}
     >
-      {/* Clean, Uncluttered 2-Row Studio Header */}
+      {/* Zen Mode Minimal Top Bar (Collab Logo + Grid Switcher + Exit Zen ONLY) vs Full 2-Row Studio Header */}
+      {zenMode ? (
+        <header
+          className={`flex h-10 shrink-0 items-center justify-between border-b px-3 transition-colors safe-top safe-x ${
+            isDarkUi ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
+          }`}
+        >
+          <BrandLogo size="sm" />
+          <div className="flex items-center gap-2">
+            <div
+              title="Switch 1–4 grids"
+              className={`inline-flex h-7 items-center gap-0.5 rounded-lg border px-1 text-xs ${
+                isDarkUi ? 'border-zinc-800 bg-zinc-900' : 'border-[#E2DFD7] bg-[#F8F7F4]'
+              }`}
+            >
+              {[1, 2, 3, 4].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => handleSetPanelCount(n)}
+                  className={`h-5 w-5 cursor-pointer rounded text-[11px] font-semibold transition ${
+                    store.panelCount === n
+                      ? isDarkUi
+                        ? 'bg-zinc-100 text-[#18181B]'
+                        : 'bg-[#18181B] text-white'
+                      : isDarkUi
+                      ? 'text-zinc-400 hover:bg-zinc-800'
+                      : 'text-[#52525B] hover:bg-[#E2DFD7]/60'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setZenMode(false)}
+              title="Exit Zen Mode (Esc)"
+              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition ${
+                isDarkUi
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-100 hover:bg-zinc-800'
+                  : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#18181B] hover:bg-[#E2DFD7]'
+              }`}
+            >
+              <X className="h-3 w-3" />
+              <span>Exit Zen</span>
+              <span className="hidden md:inline rounded bg-black/10 px-1 py-0.5 font-mono text-[9px] dark:bg-white/10">
+                Esc
+              </span>
+            </button>
+          </div>
+        </header>
+      ) : (
       <header
         className={`shrink-0 border-b transition-colors safe-top safe-x ${
           isDarkUi ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
@@ -2722,6 +2946,27 @@ export default function RoomPage() {
             )}
 
             <button
+              type="button"
+              onClick={() => {
+                setDrawerTab(null);
+                setShowHostMenu(false);
+                setShowAddMenu(false);
+                setShowInviteMenu(false);
+                setShowTimerMenu(false);
+                setZenMode(true);
+              }}
+              className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2 text-xs font-semibold transition ${
+                isDarkUi
+                  ? 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                  : 'border-[#E2DFD7] bg-white text-[#52525B] hover:bg-[#F1EFEA]'
+              }`}
+              title="Zen Mode — Hide all tools & focus on grids only (Shortcut: Esc)"
+            >
+              <Eye className="h-3.5 w-3.5 text-[#2563EB]" />
+              <span className="hidden xl:inline">Zen</span>
+            </button>
+
+            <button
               onClick={() => store.setBoardTheme(isDarkUi ? 'paper' : 'dark')}
               className={`hidden sm:inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border transition ${
                 isDarkUi
@@ -2841,55 +3086,37 @@ export default function RoomPage() {
                     </button>
                   )}
 
+                  {supportsScreenShare && (
+                    <button
+                      onClick={() => {
+                        if (isMyScreenSharing) void stopScreenShare();
+                        else void startScreenShare();
+                        setShowHostMenu(false);
+                      }}
+                      className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 ${
+                        isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Monitor className="h-3.5 w-3.5 text-[#2563EB]" />
+                        {canIScreenShare ? 'Screen Share' : 'Request Screen Share'}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          isMyScreenSharing ? 'text-[#B91C1C]' : 'text-[#2563EB]'
+                        }`}
+                      >
+                        {isMyScreenSharing ? 'Stop' : canIScreenShare ? 'Start' : 'Ask'}
+                      </span>
+                    </button>
+                  )}
+
                   {isCreator && (
                     <>
                       <div className={`my-1 h-px ${isDarkUi ? 'bg-zinc-800' : 'bg-[#E2DFD7]'}`} />
                       <p className="px-2 pt-0.5 text-[10px] font-semibold uppercase tracking-wider opacity-60">
                         Host Studio
                       </p>
-                      <div className="flex lg:hidden items-center justify-between px-2.5 py-1.5">
-                        <span className="opacity-80">Grid Panels</span>
-                        <div className="flex gap-1">
-                          {[1, 2, 3, 4].map((n) => (
-                            <button
-                              key={n}
-                              onClick={() => {
-                                handleSetPanelCount(n);
-                                setShowHostMenu(false);
-                              }}
-                              className={`h-6 w-6 cursor-pointer rounded font-semibold ${
-                                store.panelCount === n
-                                  ? 'bg-[#2563EB] text-white'
-                                  : isDarkUi
-                                  ? 'bg-zinc-800 text-zinc-200'
-                                  : 'bg-[#F1EFEA]'
-                              }`}
-                            >
-                              {n}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      {supportsScreenShare && (
-                        <button
-                          onClick={() => {
-                            if (isScreenShareActive) stopScreenShare();
-                            else void startScreenShare();
-                            setShowHostMenu(false);
-                          }}
-                          className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 ${
-                            isDarkUi ? 'hover:bg-zinc-800' : 'hover:bg-[#F1EFEA]'
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <Monitor className="h-3.5 w-3.5" />
-                            Screen Share
-                          </span>
-                          <span className={`font-semibold ${isScreenShareActive ? 'text-[#B91C1C]' : ''}`}>
-                            {isScreenShareActive ? 'Stop' : ''}
-                          </span>
-                        </button>
-                      )}
                       <button
                         onClick={() => {
                           setShowHostMenu(false);
@@ -3155,8 +3382,46 @@ export default function RoomPage() {
           )}
         </div>
       </header>
+      )}
 
-      {deleteDocRequest && isCreator && (
+      {!zenMode && screenShareRequest && isCreator && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-[#EFF6FF] px-4 py-2 text-xs text-[#18181B] dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-zinc-100">
+          <span>
+            <strong>{screenShareRequest.displayName}</strong> wants to share their screen.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                sendWs({
+                  type: 'DECIDE_SCREEN_SHARE',
+                  participantId: screenShareRequest.participantId,
+                  approve: true,
+                });
+                setScreenShareRequest(null);
+              }}
+              className="cursor-pointer rounded-md bg-[#2563EB] px-2.5 py-1 font-semibold text-white hover:bg-[#1D4ED8]"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sendWs({
+                  type: 'DECIDE_SCREEN_SHARE',
+                  participantId: screenShareRequest.participantId,
+                  approve: false,
+                });
+                setScreenShareRequest(null);
+              }}
+              className="cursor-pointer rounded-md border border-[#E2DFD7] bg-white px-2.5 py-1 font-medium text-[#52525B] hover:text-[#18181B] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+            >
+              Decline
+            </button>
+          </div>
+        </div>
+      )}
+      {!zenMode && deleteDocRequest && isCreator && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-[#18181B] dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-zinc-100">
           <span>
             <strong>{deleteDocRequest.requesterName}</strong> made a deletion request for{' '}
@@ -3278,8 +3543,8 @@ export default function RoomPage() {
             isDarkUi ? 'bg-[#0F0F12]' : 'bg-[#F8F7F4]'
           }`}
         >
-          {/* Adaptive Studio Toolbar: Top Floating Bar on Tablet/Desktop (>=768px), Thumb-Zone Bottom Dock on Mobile (<768px) */}
-          {(canEdit || Boolean(openPrivateFile)) && (
+          {/* Adaptive Studio Toolbar: Top Floating Bar on Tablet/Desktop (>=768px), Thumb-Zone Bottom Dock on Mobile (<768px) — Hidden in Zen Mode */}
+          {!zenMode && (canEdit || Boolean(openPrivateFile)) && (
             <div className="relative z-20 order-last mx-auto mt-1.5 flex w-full max-w-full shrink-0 items-center justify-center safe-bottom lg:order-first lg:mb-2 lg:mt-0 lg:w-auto lg:pb-0">
               <div
                 className={`no-scrollbar flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto rounded-xl border px-1.5 py-1 shadow-xs lg:flex-wrap lg:justify-center lg:overflow-visible ${
@@ -3877,8 +4142,19 @@ export default function RoomPage() {
                   });
                 }}
                 renderMediaPanel={(_panel, doc) => {
-                  if (doc.id === '__screen_share__') {
-                    if (lowDataMode && !isCreator) {
+                  if (doc.id === '__screen_share__' || doc.id.startsWith('__screen_share__:')) {
+                    const shareParticipantId = doc.id.startsWith('__screen_share__:')
+                      ? doc.id.slice('__screen_share__:'.length)
+                      : activeScreenShares[0]?.participantId ?? '';
+                    const shareMeta = activeScreenShares.find(
+                      (sh) => sh.participantId === shareParticipantId
+                    );
+                    const isSelfShare = Boolean(store.me && shareParticipantId === store.me.id);
+                    const tracksForShare = isSelfShare
+                      ? livekitScreenTracks
+                      : remoteScreenTracksMap[shareParticipantId] ?? null;
+
+                    if (lowDataMode && !isSelfShare) {
                       return (
                         <div className="flex h-full w-full items-center justify-center p-4">
                           <div className="max-w-md rounded-xl border border-[#15803D]/30 bg-[#F0FDF4] p-4 text-xs text-[#15803D]">
@@ -3898,20 +4174,21 @@ export default function RoomPage() {
                     return (
                       <ScreenShareSurface
                         roomId={roomId}
-                        stream={screenStream}
-                        livekitTracks={livekitScreenTracks}
+                        stream={isSelfShare || !tracksForShare ? screenStream : null}
+                        livekitTracks={tracksForShare}
                         livekitStatus={livekitScreenStatus}
                         livekitAudioBlocked={livekitScreenAudioBlocked}
-                        startChunkIndex={screenShareStartChunkIndex}
+                        startChunkIndex={shareMeta?.startChunkIndex ?? screenShareStartChunkIndex}
                         latestPushedChunk={latestRecordingChunk}
                         onUnlockLiveKitPlayback={() => {
                           setLivekitScreenAudioBlocked(false);
-                          viewerScreenRef.current?.unlockPlayback?.();
-                          presenterScreenRef.current?.unlockPlayback?.();
+                          screenEngineRef.current?.unlockPlayback?.();
                         }}
-                        isCreator={isCreator}
-                        isRecording={isRecording}
-                        onStopShare={isCreator ? stopScreenShare : undefined}
+                        isCreator={isSelfShare}
+                        presenterId={shareParticipantId}
+                        presenterName={shareMeta?.displayName}
+                        isRecording={isSelfShare ? isRecording : false}
+                        onStopShare={isSelfShare ? () => void stopScreenShare() : undefined}
                       />
                     );
                   }
@@ -3948,8 +4225,8 @@ export default function RoomPage() {
           </div>
         </main>
 
-        {/* Responsive Drawer: Slide-Up Bottom Sheet on Mobile (<768px), Right Dock on Tablet/Desktop/4K (>=768px) */}
-        {drawerTab && (
+        {/* Responsive Drawer: Slide-Up Bottom Sheet on Mobile (<768px), Right Dock on Tablet/Desktop/4K (>=768px) — Hidden in Zen Mode */}
+        {!zenMode && drawerTab && (
           <>
             <div
               onClick={() => setDrawerTab(null)}
@@ -4393,7 +4670,8 @@ export default function RoomPage() {
           </>
         )}
 
-        {/* Dedicated Non-Overlapping Right Activity Rail (Desktop & Tablet >= 768px) — NEVER collides with grids */}
+        {/* Dedicated Non-Overlapping Right Activity Rail (Desktop & Tablet >= 768px) — NEVER collides with grids, hidden in Zen Mode */}
+        {!zenMode && (
         <nav
           aria-label="Classroom tools"
           className={`hidden md:flex w-12 shrink-0 flex-col items-center justify-between border-l py-2.5 transition-colors ${
@@ -4525,9 +4803,11 @@ export default function RoomPage() {
             </button>
           </div>
         </nav>
+        )}
       </div>
 
-      {/* Dedicated Non-Overlapping Mobile Bottom Action Bar (< 768px) — NEVER floats over grids */}
+      {/* Dedicated Non-Overlapping Mobile Bottom Action Bar (< 768px) — NEVER floats over grids, hidden in Zen Mode */}
+      {!zenMode && (
       <nav
         aria-label="Mobile classroom tools"
         className={`flex md:hidden shrink-0 items-center justify-around border-t px-1 py-1.5 text-[10px] font-medium safe-bottom ${
@@ -4629,6 +4909,7 @@ export default function RoomPage() {
           <span>Pack</span>
         </button>
       </nav>
+      )}
 
       {/* Live Q&A / Reply / Lobby / File Toast Notifications */}
       <NotificationToasts
@@ -4637,16 +4918,40 @@ export default function RoomPage() {
         onSelect={(toast) => {
           setToasts((prev) => prev.filter((t) => t.id !== toast.id));
           if (toast.actionDocId) {
-            const targetDoc = useRoomStore
-              .getState()
-              .documents.find((d) => d.id === toast.actionDocId);
-            if (targetDoc) {
+            if (toast.actionDocId.startsWith('__screen_share__:')) {
               handleClosePrivateFile();
-              handleChangePanelDoc(
-                useRoomStore.getState().panels[0]?.panelId ?? 'p1',
-                targetDoc.id,
-                toast.actionPage ?? 1
-              );
+              const liveState = useRoomStore.getState();
+              const existingPanel = liveState.panels.find((p) => p.docId === toast.actionDocId);
+              if (!existingPanel) {
+                const p1 = liveState.panels[0];
+                const p1HasOtherShare = Boolean(p1?.docId.startsWith('__screen_share__:'));
+                if (p1HasOtherShare && liveState.panelCount === 1) {
+                  // Auto-expand to 2 grids so user watches BOTH screen shares side-by-side!
+                  handleSetPanelCount(2);
+                  window.setTimeout(() => {
+                    handleChangePanelDoc('p2', toast.actionDocId!, 1);
+                  }, 0);
+                } else {
+                  const targetPanel =
+                    liveState.panels.find((p) => !p.docId.startsWith('__screen_share__:')) ??
+                    liveState.panels[0];
+                  if (targetPanel) {
+                    handleChangePanelDoc(targetPanel.panelId, toast.actionDocId, 1);
+                  }
+                }
+              }
+            } else {
+              const targetDoc = useRoomStore
+                .getState()
+                .documents.find((d) => d.id === toast.actionDocId);
+              if (targetDoc) {
+                handleClosePrivateFile();
+                handleChangePanelDoc(
+                  useRoomStore.getState().panels[0]?.panelId ?? 'p1',
+                  targetDoc.id,
+                  toast.actionPage ?? 1
+                );
+              }
             }
           }
           if (toast.actionType === 'join_voice') {

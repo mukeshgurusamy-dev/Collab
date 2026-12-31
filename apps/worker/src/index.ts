@@ -1042,7 +1042,10 @@ const routes = app
     // Separate LiveKit rooms for Voice vs Screen Share so one participant joining both
     // never triggers a DUPLICATE_IDENTITY kick, and only the Creator can publish screen tracks!
     const roomName = scope === 'screen' ? `collab-${roomId}-screen` : `collab-${roomId}`;
-    const canPublish = scope === 'screen' ? statusRow.role === 'creator' : true;
+    const canPublish =
+      scope === 'screen'
+        ? await stub.canParticipantScreenShare(auth.participant.sub)
+        : true;
 
     const token = await createLiveKitAccessToken({
       apiKey: lkKey,

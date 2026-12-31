@@ -611,8 +611,8 @@ function PanelGrid({
                         value={d.id}
                         className={isDark ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-[#18181B]'}
                       >
-                        {d.id === '__screen_share__'
-                          ? 'Live Screen Share'
+                        {d.id === '__screen_share__' || d.id.startsWith('__screen_share__:')
+                          ? `Live: ${d.title}`
                           : d.kind === 'whiteboard'
                           ? 'Whiteboard'
                           : `${d.kind.toUpperCase()} ${d.slot_index}: ${d.title}`}

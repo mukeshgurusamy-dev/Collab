@@ -687,6 +687,43 @@ export class RoomDO extends DurableObject<Env> {
     return { ok: true as const, document: doc };
   }
 
+  async canParticipantScreenShare(participantId: string): Promise<boolean> {
+    const p = await this.getParticipantStatus(participantId);
+    if (!p || p.status !== 'admitted') return false;
+    if (p.role === 'creator' || p.can_edit === 1) return true;
+    const approved = this.getApprovedScreenSharers();
+    return approved.includes(participantId);
+  }
+
+  private getApprovedScreenSharers(): string[] {
+    const raw = this.getMeta('approvedScreenSharers');
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private getActiveScreenShares(): Array<{
+    participantId: string;
+    displayName: string;
+    role: string;
+    transport: 'livekit' | 'p2p';
+    startChunkIndex: number;
+    startedAt: number;
+  }> {
+    const raw = this.getMeta('screenShares');
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
   async registerRecordingChunk(params: {
     participantId: string;
     chunkIndex: number;
@@ -694,15 +731,20 @@ export class RoomDO extends DurableObject<Env> {
     durationMs: number;
     mimeType?: string;
   }) {
-    const p = await this.getParticipantStatus(params.participantId);
-    if (!p || p.role !== 'creator') {
-      return { ok: false as const, error: 'Creator only' };
+    const allowed = await this.canParticipantScreenShare(params.participantId);
+    if (!allowed) {
+      return { ok: false as const, error: 'Screen share recording requires creator, editor, or approved student access' };
     }
     const seq = this.getCurrentSeq();
+    // Server-monotonic chunk_index guarantees ZERO collisions when multiple users screen share & record simultaneously!
+    const maxRow = this.sql
+      .exec<{ max_idx: number | null }>('SELECT MAX(chunk_index) as max_idx FROM recording_chunks')
+      .one();
+    const assignedChunkIndex = (maxRow.max_idx ?? -1) + 1;
     this.sql.exec(
-      `INSERT OR REPLACE INTO recording_chunks (chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at)
+      `INSERT INTO recording_chunks (chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at)
        VALUES (?, ?, ?, ?, ?)`,
-      params.chunkIndex,
+      assignedChunkIndex,
       params.r2Key,
       seq,
       params.durationMs,
@@ -712,13 +754,14 @@ export class RoomDO extends DurableObject<Env> {
     this.broadcastAdmitted({
       type: 'RECORDING_CHUNK_ADDED',
       chunk: {
-        chunk_index: params.chunkIndex,
+        chunk_index: assignedChunkIndex,
         r2_key: params.r2Key,
         duration_ms: params.durationMs,
         mime_type: params.mimeType || 'video/webm;codecs=vp8,opus',
+        presenter_id: params.participantId,
       },
     });
-    return { ok: true as const };
+    return { ok: true as const, chunkIndex: assignedChunkIndex };
   }
 
   async getExportSnapshot(participantId: string) {
@@ -1104,6 +1147,8 @@ export class RoomDO extends DurableObject<Env> {
       presenter: presenterRaw ? JSON.parse(presenterRaw) : null,
       presenterScrolls: this.presenterScrollsMap,
       screenShare: screenShareRaw ? JSON.parse(screenShareRaw) : { active: false },
+      screenShares: this.getActiveScreenShares(),
+      approvedScreenSharers: this.getApprovedScreenSharers(),
       timer: timerRaw
         ? JSON.parse(timerRaw)
         : { mode: 'focus', running: false, remainingSec: 25 * 60, durationSec: 25 * 60, updatedAt: Date.now() },
@@ -2025,25 +2070,108 @@ export class RoomDO extends DurableObject<Env> {
         break;
       }
       case 'SCREEN_SHARE_STATE': {
-        if (sender.role !== 'creator') return;
+        const canShare = await this.canParticipantScreenShare(sender.id);
+        if (!canShare) {
+          ws.send(
+            JSON.stringify({
+              type: 'ERROR',
+              message: 'Ask the creator to approve your screen share first.',
+            })
+          );
+          return;
+        }
         const transport = msg.transport ?? 'livekit';
         const maxChunkRow = this.sql
           .exec<{ max_idx: number | null }>('SELECT MAX(chunk_index) as max_idx FROM recording_chunks')
           .one();
         const startChunkIndex = msg.active ? (maxChunkRow.max_idx ?? -1) + 1 : 0;
+
+        // Enforce 1 active screen share per participant, while allowing multiple participants to share simultaneously!
+        const currentShares = this.getActiveScreenShares().filter(
+          (s) => s.participantId !== sender.id
+        );
+        if (msg.active) {
+          currentShares.push({
+            participantId: sender.id,
+            displayName: attachment.displayName || sender.display_name || 'Participant',
+            role: sender.role,
+            transport,
+            startChunkIndex,
+            startedAt: Date.now(),
+          });
+        }
+        this.setMeta('screenShares', JSON.stringify(currentShares));
+
+        // Maintain backward-compatible `screenShare` meta pointing to Creator's share (or first active share)
+        const primaryShare =
+          currentShares.find((s) => s.role === 'creator') ?? currentShares[0] ?? null;
         this.setMeta(
           'screenShare',
-          JSON.stringify({ active: msg.active, creatorId: sender.id, transport, startChunkIndex })
+          JSON.stringify(
+            primaryShare
+              ? {
+                  active: true,
+                  creatorId: primaryShare.participantId,
+                  transport: primaryShare.transport,
+                  startChunkIndex: primaryShare.startChunkIndex,
+                }
+              : { active: false, creatorId: sender.id, transport, startChunkIndex: 0 }
+          )
         );
+
         this.broadcastAdmitted({
           type: 'SCREEN_SHARE_UPDATED',
-          active: msg.active,
-          creatorId: sender.id,
+          active: currentShares.length > 0,
+          creatorId: primaryShare?.participantId ?? sender.id,
+          actorId: sender.id,
+          actorName: attachment.displayName || sender.display_name || 'Participant',
+          actorActive: msg.active,
           transport,
           startChunkIndex,
+          shares: currentShares,
         });
-        this.recordReplayEvent('screen_share', '__screen_share__', 1, attachment.displayName, {
-          active: msg.active,
+        this.recordReplayEvent(
+          'screen_share',
+          `__screen_share__:${sender.id}`,
+          1,
+          attachment.displayName,
+          {
+            active: msg.active,
+            participantId: sender.id,
+            displayName: attachment.displayName,
+          }
+        );
+        break;
+      }
+      case 'REQUEST_SCREEN_SHARE': {
+        if (sender.role === 'creator' || sender.can_edit === 1) {
+          return;
+        }
+        const creatorId = this.getMeta('creatorId');
+        if (creatorId) {
+          this.sendToParticipant(creatorId, {
+            type: 'SCREEN_SHARE_REQUESTED',
+            participantId: sender.id,
+            displayName: attachment.displayName || sender.display_name || 'Student',
+          });
+        }
+        break;
+      }
+      case 'DECIDE_SCREEN_SHARE': {
+        if (sender.role !== 'creator') return;
+        const current = new Set(this.getApprovedScreenSharers());
+        if (msg.approve) {
+          current.add(msg.participantId);
+        } else {
+          current.delete(msg.participantId);
+        }
+        const nextList = Array.from(current);
+        this.setMeta('approvedScreenSharers', JSON.stringify(nextList));
+        this.broadcastAdmitted({
+          type: 'SCREEN_SHARE_PERMISSIONS_UPDATED',
+          approvedScreenSharers: nextList,
+          targetParticipantId: msg.participantId,
+          approved: msg.approve,
         });
         break;
       }

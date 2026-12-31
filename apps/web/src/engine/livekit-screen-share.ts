@@ -17,31 +17,209 @@ export interface LiveKitScreenTracks {
 }
 
 /**
- * Open-Source LiveKit SFU Screen Share Engine (`livekit-client`).
- * - GESTURE-SAFE CAPTURE: Acquires `getDisplayMedia` BEFORE `room.connect()` so browser user-activation never expires.
- * - ISOLATED RECORDING STREAM: Clones the captured tracks for `SessionRecorder` so 30s MediaRecorder segments
- *   NEVER stall, pause, or interfere with LiveKit's live published `LocalVideoTrack`!
- * - ZERO-BLACK-SCREEN VIEWER: Disables `adaptiveStream` & `dynacast` so LiveKit SFU NEVER pauses frames on flex mount,
- *   explicitly subscribes on `TrackPublished`, and surfaces live status/errors instead of failing silently.
+ * Open-Source LiveKit SFU Multi-Presenter Screen Share Engine (`livekit-client`).
+ * - ONE unified LiveKit Room (`collab-${roomId}-screen`) per participant so a user can BOTH
+ *   publish their own 1 screen share AND watch multiple remote screen shares simultaneously
+ *   with ZERO `DUPLICATE_IDENTITY` conflicts!
+ * - GESTURE-SAFE CAPTURE: Acquires `getDisplayMedia` BEFORE connecting/publishing.
+ * - ISOLATED RECORDING STREAM: Clones captured tracks for `SessionRecorder` so continuous DVR
+ *   recording never stalls or interferes with LiveKit's live published `LocalVideoTrack`.
+ * - ZERO-BLACK-SCREEN VIEWING: Disables `adaptiveStream` & `dynacast`, explicitly subscribes
+ *   to every remote participant's screen video + stereo cinema audio tracks keyed by `participant.identity`.
  */
 export class LiveKitScreenShareEngine {
   private room: Room | null = null;
   private localVideoTrack: LocalVideoTrack | null = null;
   private localAudioTrack: LocalAudioTrack | null = null;
-  private remoteVideoTrack: RemoteVideoTrack | null = null;
-  private remoteAudioTrack: RemoteAudioTrack | null = null;
+  private remoteTracksMap = new Map<string, LiveKitScreenTracks>();
   private clonedRecordingTracks: MediaStreamTrack[] = [];
+  private connectedUrl: string | null = null;
+  private connectedWithPublish = false;
 
-  async startPresenter(params: {
+  private onRemoteTracksCb?: (tracksByParticipant: Record<string, LiveKitScreenTracks>) => void;
+  private onAutoplayBlockedCb?: (blocked: boolean) => void;
+  private onStatusCb?: (status: string) => void;
+
+  private emitRemoteTracks(): void {
+    const out: Record<string, LiveKitScreenTracks> = {};
+    for (const [pid, tracks] of this.remoteTracksMap.entries()) {
+      if (tracks.videoTrack || tracks.audioTrack) {
+        out[pid] = { ...tracks };
+      }
+    }
+    this.onRemoteTracksCb?.(out);
+  }
+
+  private scanRemoteTracks(): void {
+    const room = this.room;
+    if (!room) return;
+    this.remoteTracksMap.clear();
+    let anyVideo = false;
+    for (const participant of room.remoteParticipants.values()) {
+      const pid = participant.identity;
+      let vTrack: RemoteVideoTrack | null = null;
+      let aTrack: RemoteAudioTrack | null = null;
+      for (const pub of participant.videoTrackPublications.values()) {
+        if (!pub.isSubscribed) pub.setSubscribed(true);
+        if (pub.track && pub.track instanceof RemoteVideoTrack) {
+          vTrack = pub.track;
+          anyVideo = true;
+        }
+      }
+      for (const pub of participant.audioTrackPublications.values()) {
+        if (!pub.isSubscribed) pub.setSubscribed(true);
+        if (pub.track && pub.track instanceof RemoteAudioTrack) {
+          aTrack = pub.track;
+        }
+      }
+      if (vTrack || aTrack) {
+        this.remoteTracksMap.set(pid, { videoTrack: vTrack, audioTrack: aTrack });
+      }
+    }
+    if (anyVideo) {
+      this.onStatusCb?.('Live on LiveKit HD');
+    }
+    this.emitRemoteTracks();
+  }
+
+  private async ensureRoomConnected(params: {
     url: string;
     token: string;
+    requirePublish: boolean;
+  }): Promise<Room> {
+    if (
+      this.room &&
+      this.connectedUrl === params.url &&
+      (!params.requirePublish || this.connectedWithPublish)
+    ) {
+      return this.room;
+    }
+
+    // Reconnect with upgraded publish token if we previously connected subscribe-only
+    if (this.room) {
+      try {
+        await this.room.disconnect();
+      } catch {
+        // ignore
+      }
+      this.room = null;
+      this.remoteTracksMap.clear();
+    }
+
+    setLogLevel(LogLevel.warn);
+    const room = new Room({
+      adaptiveStream: false,
+      dynacast: false,
+      publishDefaults: {
+        videoCodec: 'vp8',
+        simulcast: false,
+        degradationPreference: 'maintain-resolution',
+      },
+    });
+    this.room = room;
+
+    room.on(RoomEvent.TrackPublished, (pub) => {
+      if (!pub.isSubscribed) {
+        pub.setSubscribed(true);
+      }
+    });
+
+    room.on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
+      const pid = participant.identity;
+      const cur = this.remoteTracksMap.get(pid) ?? { videoTrack: null, audioTrack: null };
+      if (track.kind === Track.Kind.Video && track instanceof RemoteVideoTrack) {
+        cur.videoTrack = track;
+        this.onStatusCb?.('Live on LiveKit HD');
+      } else if (track.kind === Track.Kind.Audio && track instanceof RemoteAudioTrack) {
+        cur.audioTrack = track;
+      }
+      this.remoteTracksMap.set(pid, cur);
+      this.emitRemoteTracks();
+    });
+
+    room.on(RoomEvent.TrackUnsubscribed, (track, _pub, participant) => {
+      const pid = participant.identity;
+      const cur = this.remoteTracksMap.get(pid);
+      if (!cur) return;
+      if (track.kind === Track.Kind.Video && cur.videoTrack === track) {
+        cur.videoTrack = null;
+      } else if (track.kind === Track.Kind.Audio && cur.audioTrack === track) {
+        cur.audioTrack = null;
+      }
+      if (!cur.videoTrack && !cur.audioTrack) {
+        this.remoteTracksMap.delete(pid);
+      } else {
+        this.remoteTracksMap.set(pid, cur);
+      }
+      this.emitRemoteTracks();
+    });
+
+    room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+      this.remoteTracksMap.delete(participant.identity);
+      this.emitRemoteTracks();
+    });
+
+    room.on(RoomEvent.Reconnected, () => {
+      this.scanRemoteTracks();
+      this.unlockPlayback();
+    });
+
+    room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      this.onAutoplayBlockedCb?.(!room.canPlaybackAudio);
+    });
+
+    await room.connect(params.url, params.token, { autoSubscribe: true });
+    this.connectedUrl = params.url;
+    this.connectedWithPublish = params.requirePublish;
+    void room.startAudio().catch(() => {});
+    void room.startVideo().catch(() => {});
+    this.scanRemoteTracks();
+    return room;
+  }
+
+  /**
+   * Connect to the room's LiveKit screen-share channel to watch all remote screen shares.
+   */
+  async startWatching(params: {
+    url: string;
+    token: string;
+    onRemoteTracks: (tracksByParticipant: Record<string, LiveKitScreenTracks>) => void;
+    onAutoplayBlocked?: (blocked: boolean) => void;
+    onStatus?: (status: string) => void;
+  }): Promise<void> {
+    this.onRemoteTracksCb = params.onRemoteTracks;
+    this.onAutoplayBlockedCb = params.onAutoplayBlocked;
+    this.onStatusCb = params.onStatus;
+    params.onStatus?.('Connecting to LiveKit...');
+    await this.ensureRoomConnected({
+      url: params.url,
+      token: params.token,
+      requirePublish: false,
+    });
+    params.onStatus?.(this.remoteTracksMap.size > 0 ? 'Live on LiveKit HD' : 'Waiting for screen...');
+  }
+
+  /**
+   * Capture local screen + stereo system/tab audio FIRST (gesture-safe), then publish on the
+   * unified LiveKit screen-share room without interrupting any watched remote screen shares!
+   */
+  async publishLocalScreen(params: {
+    getToken: () => Promise<{ url: string; token: string }>;
     onEnded?: () => void;
+    onRemoteTracks?: (tracksByParticipant: Record<string, LiveKitScreenTracks>) => void;
+    onAutoplayBlocked?: (blocked: boolean) => void;
     onStatus?: (status: string) => void;
   }): Promise<{ recordingStream: MediaStream; tracks: LiveKitScreenTracks }> {
+    if (params.onRemoteTracks) this.onRemoteTracksCb = params.onRemoteTracks;
+    if (params.onAutoplayBlocked) this.onAutoplayBlockedCb = params.onAutoplayBlocked;
+    if (params.onStatus) this.onStatusCb = params.onStatus;
+
+    // Stop any previous local share first (strict 1 share per user)
+    await this.stopLocalScreen();
+
     setLogLevel(LogLevel.warn);
     params.onStatus?.('Choosing screen...');
 
-    // 1. Capture screen + system/tab audio FIRST inside the fresh user-click gesture!
     let capturedTracks;
     try {
       capturedTracks = await createLocalScreenTracks({
@@ -72,7 +250,7 @@ export class LiveKitScreenShareEngine {
     }
 
     if (!this.localVideoTrack) {
-      this.destroy();
+      await this.stopLocalScreen();
       throw new Error('No screen video track selected.');
     }
 
@@ -83,19 +261,13 @@ export class LiveKitScreenShareEngine {
     }
 
     params.onStatus?.('Connecting to LiveKit...');
-    const room = new Room({
-      adaptiveStream: false,
-      dynacast: false,
-      publishDefaults: {
-        videoCodec: 'vp8',
-        simulcast: false,
-        degradationPreference: 'maintain-resolution',
-      },
-    });
-    this.room = room;
-
     try {
-      await room.connect(params.url, params.token, { autoSubscribe: false });
+      const { url, token } = await params.getToken();
+      const room = await this.ensureRoomConnected({
+        url,
+        token,
+        requirePublish: true,
+      });
       params.onStatus?.('Publishing screen...');
 
       await room.localParticipant.publishTrack(this.localVideoTrack, {
@@ -106,7 +278,6 @@ export class LiveKitScreenShareEngine {
       });
 
       if (this.localAudioTrack) {
-        // Disable speech filters (AEC/NS/AGC) on screen/movie audio so VLC/YouTube/music plays pure stereo cinema sound!
         try {
           await this.localAudioTrack.mediaStreamTrack.applyConstraints({
             echoCancellation: false,
@@ -114,7 +285,7 @@ export class LiveKitScreenShareEngine {
             autoGainControl: false,
           });
         } catch {
-          // Some browsers ignore post-capture display audio constraints
+          // Ignore browser constraint rejection
         }
         await room.localParticipant.publishTrack(this.localAudioTrack, {
           source: Track.Source.ScreenShareAudio,
@@ -125,7 +296,6 @@ export class LiveKitScreenShareEngine {
         });
       }
 
-      // Clone tracks for SessionRecorder so 30s MediaRecorder segment restarts NEVER touch LiveKit's live stream!
       const recordingStream = new MediaStream();
       const vClone = this.localVideoTrack.mediaStreamTrack.clone();
       this.clonedRecordingTracks.push(vClone);
@@ -137,7 +307,6 @@ export class LiveKitScreenShareEngine {
       }
 
       params.onStatus?.('Live on LiveKit HD');
-
       return {
         recordingStream,
         tracks: {
@@ -147,137 +316,26 @@ export class LiveKitScreenShareEngine {
       };
     } catch (err) {
       console.error('[Collab LiveKit Screen Presenter] Error:', err);
-      if (this.room) {
-        void this.room.disconnect().catch(() => {});
-        this.room = null;
-      }
+      const fallbackStream = new MediaStream();
       if (this.localVideoTrack) {
-        const fallbackStream = new MediaStream();
         fallbackStream.addTrack(this.localVideoTrack.mediaStreamTrack);
-        if (this.localAudioTrack) {
-          fallbackStream.addTrack(this.localAudioTrack.mediaStreamTrack);
-        }
-        const wrappedErr = Object.assign(
-          err instanceof Error ? err : new Error('LiveKit screen share connect failed'),
-          { fallbackStream }
-        );
-        this.localVideoTrack = null;
-        this.localAudioTrack = null;
-        throw wrappedErr;
       }
-      this.destroy();
-      throw err;
+      if (this.localAudioTrack) {
+        fallbackStream.addTrack(this.localAudioTrack.mediaStreamTrack);
+      }
+      this.localVideoTrack = null;
+      this.localAudioTrack = null;
+      throw Object.assign(
+        err instanceof Error ? err : new Error('LiveKit screen share connect failed'),
+        { fallbackStream: fallbackStream.getTracks().length > 0 ? fallbackStream : undefined }
+      );
     }
   }
 
-  async startViewer(params: {
-    url: string;
-    token: string;
-    onTracks: (tracks: LiveKitScreenTracks) => void;
-    onAutoplayBlocked?: (blocked: boolean) => void;
-    onStatus?: (status: string) => void;
-  }): Promise<void> {
-    setLogLevel(LogLevel.warn);
-    params.onStatus?.('Connecting to LiveKit...');
-    const room = new Room({
-      adaptiveStream: false,
-      dynacast: false,
-    });
-    this.room = room;
-
-    const emit = () => {
-      params.onTracks({
-        videoTrack: this.remoteVideoTrack,
-        audioTrack: this.remoteAudioTrack,
-      });
-    };
-
-    const scanRemoteTracks = () => {
-      let foundVideo: RemoteVideoTrack | null = null;
-      let foundAudio: RemoteAudioTrack | null = null;
-      for (const participant of room.remoteParticipants.values()) {
-        for (const pub of participant.videoTrackPublications.values()) {
-          if (!pub.isSubscribed) pub.setSubscribed(true);
-          if (pub.track && pub.track instanceof RemoteVideoTrack) {
-            foundVideo = pub.track;
-          }
-        }
-        for (const pub of participant.audioTrackPublications.values()) {
-          if (!pub.isSubscribed) pub.setSubscribed(true);
-          if (pub.track && pub.track instanceof RemoteAudioTrack) {
-            foundAudio = pub.track;
-          }
-        }
-      }
-      this.remoteVideoTrack = foundVideo;
-      this.remoteAudioTrack = foundAudio;
-      if (foundVideo) {
-        params.onStatus?.('Live on LiveKit HD');
-      }
-      emit();
-    };
-
-    room.on(RoomEvent.TrackPublished, (pub) => {
-      if (!pub.isSubscribed) {
-        pub.setSubscribed(true);
-      }
-    });
-
-    room.on(RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind === Track.Kind.Video && track instanceof RemoteVideoTrack) {
-        this.remoteVideoTrack = track;
-        params.onStatus?.('Live on LiveKit HD');
-        emit();
-      } else if (track.kind === Track.Kind.Audio && track instanceof RemoteAudioTrack) {
-        this.remoteAudioTrack = track;
-        emit();
-      }
-    });
-
-    room.on(RoomEvent.TrackUnsubscribed, (track) => {
-      if (track.kind === Track.Kind.Video && this.remoteVideoTrack === track) {
-        this.remoteVideoTrack = null;
-        params.onStatus?.('Waiting for presenter screen...');
-        emit();
-      } else if (track.kind === Track.Kind.Audio && this.remoteAudioTrack === track) {
-        this.remoteAudioTrack = null;
-        emit();
-      }
-    });
-
-    room.on(RoomEvent.ParticipantDisconnected, () => {
-      scanRemoteTracks();
-    });
-
-    room.on(RoomEvent.Reconnected, () => {
-      scanRemoteTracks();
-      this.unlockPlayback();
-    });
-
-    room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
-      params.onAutoplayBlocked?.(!room.canPlaybackAudio);
-    });
-
-    try {
-      await room.connect(params.url, params.token, { autoSubscribe: true });
-      params.onStatus?.('Waiting for presenter screen...');
-      void room.startAudio().catch(() => {});
-      void room.startVideo().catch(() => {});
-      scanRemoteTracks();
-    } catch (err) {
-      console.error('[Collab LiveKit Screen Viewer] Error:', err);
-      this.destroy();
-      throw err;
-    }
-  }
-
-  unlockPlayback(): void {
-    if (!this.room) return;
-    void this.room.startAudio().catch(() => {});
-    void this.room.startVideo().catch(() => {});
-  }
-
-  destroy(): void {
+  /**
+   * Unpublish and stop ONLY the local user's screen share while keeping remote screen shares alive!
+   */
+  async stopLocalScreen(): Promise<void> {
     for (const t of this.clonedRecordingTracks) {
       try {
         t.stop();
@@ -286,6 +344,21 @@ export class LiveKitScreenShareEngine {
       }
     }
     this.clonedRecordingTracks = [];
+
+    if (this.room && this.localVideoTrack) {
+      try {
+        await this.room.localParticipant.unpublishTrack(this.localVideoTrack);
+      } catch {
+        // ignore
+      }
+    }
+    if (this.room && this.localAudioTrack) {
+      try {
+        await this.room.localParticipant.unpublishTrack(this.localAudioTrack);
+      } catch {
+        // ignore
+      }
+    }
     try {
       this.localVideoTrack?.stop();
     } catch {
@@ -296,19 +369,32 @@ export class LiveKitScreenShareEngine {
     } catch {
       // ignore
     }
-    try {
-      this.remoteVideoTrack?.detach();
-      this.remoteAudioTrack?.detach();
-    } catch {
-      // ignore
-    }
     this.localVideoTrack = null;
     this.localAudioTrack = null;
-    this.remoteVideoTrack = null;
-    this.remoteAudioTrack = null;
+  }
+
+  unlockPlayback(): void {
+    if (!this.room) return;
+    void this.room.startAudio().catch(() => {});
+    void this.room.startVideo().catch(() => {});
+  }
+
+  destroy(): void {
+    void this.stopLocalScreen();
+    for (const tracks of this.remoteTracksMap.values()) {
+      try {
+        tracks.videoTrack?.detach();
+        tracks.audioTrack?.detach();
+      } catch {
+        // ignore
+      }
+    }
+    this.remoteTracksMap.clear();
     if (this.room) {
       void this.room.disconnect().catch(() => {});
       this.room = null;
     }
+    this.connectedUrl = null;
+    this.connectedWithPublish = false;
   }
 }

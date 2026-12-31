@@ -103,6 +103,14 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     transport: z.enum(['livekit', 'p2p']).optional(),
   }),
   z.object({
+    type: z.literal('REQUEST_SCREEN_SHARE'),
+  }),
+  z.object({
+    type: z.literal('DECIDE_SCREEN_SHARE'),
+    participantId: z.string().min(1),
+    approve: z.boolean(),
+  }),
+  z.object({
     type: z.literal('RTC_SIGNAL'),
     targetParticipantId: z.string().min(1),
     signalType: z.enum(['offer', 'answer', 'ice', 'request']),

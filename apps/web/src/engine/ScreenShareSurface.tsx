@@ -20,6 +20,7 @@ export interface PushedRecordingChunk {
   r2_key: string;
   duration_ms: number;
   mime_type?: string;
+  presenter_id?: string;
 }
 
 interface ScreenShareSurfaceProps {
@@ -31,7 +32,10 @@ interface ScreenShareSurfaceProps {
   startChunkIndex?: number;
   latestPushedChunk?: PushedRecordingChunk | null;
   onUnlockLiveKitPlayback?: () => void;
+  /** True when the current local user is the one publishing THIS screen share */
   isCreator: boolean;
+  presenterId?: string;
+  presenterName?: string;
   isRecording?: boolean;
   onStopShare?: () => void;
 }
@@ -83,6 +87,8 @@ export default function ScreenShareSurface({
   latestPushedChunk = null,
   onUnlockLiveKitPlayback,
   isCreator,
+  presenterId,
+  presenterName,
   isRecording = false,
   onStopShare,
 }: ScreenShareSurfaceProps) {
@@ -134,6 +140,8 @@ export default function ScreenShareSurface({
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const isLiveModeRef = useRef(true);
   isLiveModeRef.current = isLiveMode;
+  // Critical: track explicit user Pause so the LiveKit/P2P recovery watchdog NEVER auto-resumes a paused viewer!
+  const userPausedRef = useRef(false);
 
   const hasLiveKitVideo = Boolean(livekitTracks?.videoTrack);
   const hasScreenAudio = Boolean(
@@ -191,13 +199,14 @@ export default function ScreenShareSurface({
     vid.playsInline = true;
     vid.autoplay = true;
     vTrack.attach(vid);
+    userPausedRef.current = false;
     setIsPlaying(true);
 
     const syncDimsAndPlay = () => {
       if (vid.videoWidth > 0 && vid.videoHeight > 0) {
         setVideoDims({ w: vid.videoWidth, h: vid.videoHeight });
       }
-      if (vid.paused && isLiveModeRef.current) {
+      if (vid.paused && isLiveModeRef.current && !userPausedRef.current) {
         void vid.play().catch(() => {});
       }
     };
@@ -229,16 +238,19 @@ export default function ScreenShareSurface({
     if (!aud || !aTrack || isCreator) return;
 
     aTrack.attach(aud);
+    const shouldSilence = isMuted || !isLiveMode || !isPlaying;
     if (aTrack instanceof RemoteAudioTrack) {
-      aTrack.setVolume(isMuted || !isLiveMode ? 0 : volume);
+      aTrack.setVolume(shouldSilence ? 0 : volume);
     }
-    aud.muted = isMuted || !isLiveMode;
+    aud.muted = shouldSilence;
     aud.volume = volume;
-    if (!isMuted && isLiveMode) {
+    if (!shouldSilence) {
       void aud
         .play()
         .then(() => setAutoplayBlocked(false))
         .catch(() => setAutoplayBlocked(true));
+    } else {
+      aud.pause();
     }
 
     return () => {
@@ -248,7 +260,7 @@ export default function ScreenShareSurface({
         // ignore
       }
     };
-  }, [livekitTracks?.audioTrack, isCreator, isMuted, isLiveMode, volume]);
+  }, [livekitTracks?.audioTrack, isCreator, isMuted, isLiveMode, isPlaying, volume]);
 
   // 3. Fallback Native P2P <video> rendering
   useEffect(() => {
@@ -286,23 +298,27 @@ export default function ScreenShareSurface({
   }, [stream, isCreator, hasLiveKitVideo]);
 
   useEffect(() => {
+    const silenceLive = isCreator || isMuted || !isLiveMode || !isPlaying;
     if (!hasLiveKitVideo && liveVideoRef.current) {
-      liveVideoRef.current.muted = isCreator || isMuted || !isLiveMode;
+      liveVideoRef.current.muted = silenceLive;
       liveVideoRef.current.volume = volume;
     }
     if (remoteAudioRef.current) {
-      remoteAudioRef.current.muted = isCreator || isMuted || !isLiveMode;
+      remoteAudioRef.current.muted = silenceLive;
       remoteAudioRef.current.volume = volume;
+      if (silenceLive) {
+        remoteAudioRef.current.pause();
+      }
     }
     if (livekitTracks?.audioTrack instanceof RemoteAudioTrack) {
-      livekitTracks.audioTrack.setVolume(isCreator || isMuted || !isLiveMode ? 0 : volume);
+      livekitTracks.audioTrack.setVolume(silenceLive ? 0 : volume);
     }
     if (dvrVideoRef.current) {
       dvrVideoRef.current.muted = isCreator || isMuted;
       dvrVideoRef.current.volume = volume;
       dvrVideoRef.current.playbackRate = playbackRate;
     }
-  }, [isCreator, isMuted, isLiveMode, volume, playbackRate, hasLiveKitVideo, livekitTracks?.audioTrack]);
+  }, [isCreator, isMuted, isLiveMode, isPlaying, volume, playbackRate, hasLiveKitVideo, livekitTracks?.audioTrack]);
 
   // 4. Continuous MediaSource Extensions (MSE) DVR Pipeline (exact buffered timestamps + 0ms seeking!)
   const updateBufferedRange = () => {
@@ -516,6 +532,10 @@ export default function ScreenShareSurface({
   useEffect(() => {
     if (!latestPushedChunk) return;
     if (latestPushedChunk.chunk_index < startChunkIndex) return;
+    // In multi-user screen share, only append chunks belonging to THIS presenter's stream
+    if (presenterId && latestPushedChunk.presenter_id && latestPushedChunk.presenter_id !== presenterId) {
+      return;
+    }
     knownChunksRef.current.set(latestPushedChunk.chunk_index, {
       chunkIndex: latestPushedChunk.chunk_index,
       r2Key: latestPushedChunk.r2_key,
@@ -523,7 +543,7 @@ export default function ScreenShareSurface({
       mimeType: latestPushedChunk.mime_type,
     });
     void drainKnownChunksInOrder();
-  }, [latestPushedChunk, startChunkIndex]);
+  }, [latestPushedChunk, startChunkIndex, presenterId]);
 
   // Instant 0ms Seek into Continuous MSE Buffer!
   const seekDvrInstant = (targetSec: number) => {
@@ -538,6 +558,7 @@ export default function ScreenShareSurface({
         return;
       }
       const clamped = Math.max(start, Math.min(end - 0.3, targetSec));
+      userPausedRef.current = false;
       setDvrNotice(null);
       setIsLiveMode(false);
       setIsPlaying(true);
@@ -593,6 +614,7 @@ export default function ScreenShareSurface({
   };
 
   const jumpToLive = () => {
+    userPausedRef.current = false;
     setIsLiveMode(true);
     setIsPlaying(true);
     setPlaybackRate(1);
@@ -606,6 +628,9 @@ export default function ScreenShareSurface({
     if (remoteAudioRef.current && !isCreator && !isMuted) {
       remoteAudioRef.current.muted = false;
       void remoteAudioRef.current.play().catch(() => {});
+    }
+    if (livekitTracks?.audioTrack instanceof RemoteAudioTrack && !isCreator && !isMuted) {
+      livekitTracks.audioTrack.setVolume(volume);
     }
     revealControls(2200);
   };
@@ -636,9 +661,11 @@ export default function ScreenShareSurface({
     revealControls(2800);
     if (!isLiveMode && dvrVideoRef.current) {
       if (dvrVideoRef.current.paused) {
+        userPausedRef.current = false;
         void dvrVideoRef.current.play().catch(() => {});
         setIsPlaying(true);
       } else {
+        userPausedRef.current = true;
         dvrVideoRef.current.pause();
         setIsPlaying(false);
       }
@@ -646,16 +673,26 @@ export default function ScreenShareSurface({
     }
     const vid = liveVideoRef.current;
     if (!vid) return;
-    if (vid.paused) {
+    if (vid.paused || userPausedRef.current) {
+      userPausedRef.current = false;
       void vid.play().catch(() => {});
       if (remoteAudioRef.current && !isCreator && !isMuted) {
+        remoteAudioRef.current.muted = false;
         void remoteAudioRef.current.play().catch(() => {});
+      }
+      if (livekitTracks?.audioTrack instanceof RemoteAudioTrack && !isCreator && !isMuted) {
+        livekitTracks.audioTrack.setVolume(volume);
       }
       setIsPlaying(true);
     } else {
+      userPausedRef.current = true;
       vid.pause();
       if (remoteAudioRef.current && !isCreator) {
+        remoteAudioRef.current.muted = true;
         remoteAudioRef.current.pause();
+      }
+      if (livekitTracks?.audioTrack instanceof RemoteAudioTrack && !isCreator) {
+        livekitTracks.audioTrack.setVolume(0);
       }
       setIsPlaying(false);
     }
@@ -912,14 +949,20 @@ export default function ScreenShareSurface({
             type="button"
             onClick={jumpToLive}
             className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
-              isLiveMode
+              isLiveMode && isPlaying
                 ? 'bg-red-600/90 text-white'
                 : 'bg-white/15 text-white backdrop-blur-sm hover:bg-red-600'
             }`}
           >
-            <Radio className={`h-3 w-3 ${isLiveMode ? 'animate-pulse' : ''}`} />
-            {isLiveMode ? 'LIVE' : 'Jump to LIVE'}
+            <Radio className={`h-3 w-3 ${isLiveMode && isPlaying ? 'animate-pulse' : ''}`} />
+            {isLiveMode ? (isPlaying ? 'LIVE' : 'PAUSED') : 'Jump to LIVE'}
           </button>
+
+          {presenterName && (
+            <span className="inline-flex items-center rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+              {presenterName}&apos;s Screen
+            </span>
+          )}
 
           {videoDims && (
             <span className="hidden sm:inline-flex items-center rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-medium text-zinc-200 backdrop-blur-sm">

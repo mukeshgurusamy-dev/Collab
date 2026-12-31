@@ -2380,7 +2380,11 @@ export default function RoomPage() {
       );
     });
     store.setLayout({ panelCount: count, panels: nextPanels });
-    sendWs({ type: 'LAYOUT_UPDATE', panelCount: count, panels: nextPanels });
+    // Only the Creator broadcasts LAYOUT_UPDATE as the room's presenter layout;
+    // Editors & Students keep their own personal 1-4 multi-grid layout locally!
+    if (isCreator) {
+      sendWs({ type: 'LAYOUT_UPDATE', panelCount: count, panels: nextPanels });
+    }
   };
 
   const handleChangePanelDoc = (panelId: string, docId: string, page = 1) => {
@@ -2395,7 +2399,7 @@ export default function RoomPage() {
     );
     store.setLayout({ panelCount: store.panelCount, panels: nextPanels });
     const isPrimaryLiveGrid = panelId === 'p1';
-    if (isPrimaryLiveGrid || !isCreator) {
+    if (isPrimaryLiveGrid) {
       store.setActiveView(docId, page);
     }
     if (isCreator) {
@@ -2406,7 +2410,9 @@ export default function RoomPage() {
     } else if (isPrimaryLiveGrid && isSameDocPageTurn && isTurnHolderOnThisDoc) {
       // Turn holder can navigate pages on THIS file only and broadcast to everyone (including Creator)
       sendWs({ type: 'PRESENTER_NAVIGATE', docId, page });
-    } else if (store.followPresenter) {
+    } else if (isPrimaryLiveGrid && store.followPresenter) {
+      // Only break Follow Live if the user manually changes Grid 1 (p1).
+      // Changing personal Grids 2-4 keeps Grid 1 following the Creator live!
       store.setFollowPresenter(false);
     }
   };
@@ -2540,34 +2546,33 @@ export default function RoomPage() {
 
           {/* Right Controls: Clean, spacious, zero crowding */}
           <div className="relative flex shrink-0 items-center gap-1.5">
-            {/* Compact Grid Selector (Creator Desktop) */}
-            {isCreator && (
-              <div
-                title="Number of workspace panels (Grid 1 is always the Shared Live Board)"
-                className={`hidden lg:inline-flex h-8 items-center gap-0.5 rounded-lg border px-1 text-xs ${
-                  isDarkUi ? 'border-zinc-800 bg-zinc-900' : 'border-[#E2DFD7] bg-[#F8F7F4]'
-                }`}
-              >
-                <LayoutGrid className={`mx-1 h-3.5 w-3.5 ${isDarkUi ? 'text-zinc-400' : 'text-[#52525B]'}`} />
-                {[1, 2, 3, 4].map((n) => (
-                  <button
-                    key={n}
-                    onClick={() => handleSetPanelCount(n)}
-                    className={`h-6 w-6 cursor-pointer rounded-md text-xs font-semibold transition ${
-                      store.panelCount === n
-                        ? isDarkUi
-                          ? 'bg-zinc-100 text-[#18181B]'
-                          : 'bg-[#18181B] text-white'
-                        : isDarkUi
-                        ? 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-                        : 'text-[#52525B] hover:bg-[#E2DFD7]/60'
-                    }`}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-            )}
+            {/* Compact 1-4 Grid Selector — Available to ALL Roles (Creator, Editors & Students) on Desktop, Tablet & Mobile */}
+            <div
+              title="Choose 1–4 resizable grids (Grid 1 is the Live Board; Grids 2–4 are your personal multitasking grids)"
+              className={`inline-flex h-8 items-center gap-0.5 rounded-lg border px-1 text-xs ${
+                isDarkUi ? 'border-zinc-800 bg-zinc-900' : 'border-[#E2DFD7] bg-[#F8F7F4]'
+              }`}
+            >
+              <LayoutGrid className={`mx-0.5 hidden h-3.5 w-3.5 sm:block ${isDarkUi ? 'text-zinc-400' : 'text-[#52525B]'}`} />
+              {[1, 2, 3, 4].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => handleSetPanelCount(n)}
+                  className={`h-6 w-5 sm:w-6 cursor-pointer rounded-md text-[11px] sm:text-xs font-semibold transition ${
+                    store.panelCount === n
+                      ? isDarkUi
+                        ? 'bg-zinc-100 text-[#18181B]'
+                        : 'bg-[#18181B] text-white'
+                      : isDarkUi
+                      ? 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                      : 'text-[#52525B] hover:bg-[#E2DFD7]/60'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
 
             {/* Follow Live / Following (Always visible, 1-click for Editors & Students) */}
             {!isCreator && (

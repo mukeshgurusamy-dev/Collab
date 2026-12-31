@@ -254,12 +254,22 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         videoTime: 0,
         isPlaying: false,
       };
+      const syncedLead: PanelConfig = {
+        ...lead,
+        panelId: 'p1',
+        docId: state.presenterDocId,
+        page: state.presenterPage,
+      };
+      // Hybrid Coupled Multi-Viewport: re-sync ONLY Grid 1 (p1) to Live Board while preserving
+      // the user's personal Grids 2-4 (p2..p4) and panelCount!
+      const preservedPanels =
+        state.panels.length > 0
+          ? state.panels.map((p, i) => (i === 0 ? syncedLead : p))
+          : [syncedLead];
       return {
         followPresenter: true,
-        panelCount: isCreatorRole ? state.presenterPanelCount : 1,
-        panels: isCreatorRole
-          ? state.presenterPanels.map((p) => ({ ...p }))
-          : [{ ...lead, panelId: 'p1', docId: state.presenterDocId, page: state.presenterPage }],
+        panelCount: isCreatorRole ? state.presenterPanelCount : Math.max(1, state.panelCount),
+        panels: isCreatorRole ? state.presenterPanels.map((p) => ({ ...p })) : preservedPanels,
         activeDocId: state.presenterDocId,
         activePage: state.presenterPage,
       };
@@ -293,6 +303,18 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         docId: pDocId,
         page: pPage,
       };
+      // Preserve an editor/student's existing personal multi-grid layout on reconnect/re-hydration
+      const hasExistingPersonalMultiGrid = !isCreatorRole && Boolean(prev.me) && prev.panelCount > 1;
+      const nextPanelCount = isCreatorRole
+        ? pCount
+        : hasExistingPersonalMultiGrid
+        ? prev.panelCount
+        : 1;
+      const nextPanels: PanelConfig[] = isCreatorRole
+        ? pPanels
+        : hasExistingPersonalMultiGrid
+        ? prev.panels.map((p, i) => (i === 0 && prev.followPresenter ? leadPanel : p))
+        : [leadPanel];
       return {
         me: s.me,
         draftMode: nextDraftMode,
@@ -300,8 +322,8 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         documents: s.documents ?? [],
         docEdits: s.docEdits ?? {},
         docCollab: s.docCollab ?? {},
-        panelCount: isCreatorRole ? pCount : 1,
-        panels: isCreatorRole ? pPanels : [leadPanel],
+        panelCount: nextPanelCount,
+        panels: nextPanels,
         activeDocId: pDocId,
         activePage: pPage,
         presenterPanelCount: pCount,
@@ -598,13 +620,18 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         docId: nextDocId,
         page: nextPage,
       };
+      // Hybrid Coupled Multi-Viewport: update ONLY Grid 1 (p1) for followers; NEVER destroy their personal Grids 2-4!
+      const followerPanels =
+        state.panels.length > 0
+          ? state.panels.map((p, i) => (i === 0 ? followerLead : p))
+          : [followerLead];
       return {
         presenterPanelCount: layout.panelCount,
         presenterPanels: nextPresenterPanels,
         presenterDocId: nextDocId,
         presenterPage: nextPage,
-        panelCount: isCreatorRole ? layout.panelCount : 1,
-        panels: isCreatorRole ? nextPresenterPanels.map((p) => ({ ...p })) : [followerLead],
+        panelCount: isCreatorRole ? layout.panelCount : Math.max(1, state.panelCount),
+        panels: isCreatorRole ? nextPresenterPanels.map((p) => ({ ...p })) : followerPanels,
         activeDocId: nextDocId,
         activePage: nextPage,
       };

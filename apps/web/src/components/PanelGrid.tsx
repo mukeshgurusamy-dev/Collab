@@ -489,6 +489,7 @@ function PanelGrid({
           isPrimaryLiveGrid &&
           (collab.holderId ? collab.holderId === myParticipantId : isCreator);
         const shouldFollowScroll =
+          isPrimaryLiveGrid &&
           !isConcurrentMode &&
           !isScrollLeader &&
           (followPresenter || (isCreator && Boolean(collab.holderId && collab.holderId !== myParticipantId)));
@@ -573,10 +574,24 @@ function PanelGrid({
                       Grid {idx + 1}
                     </span>
                   )
-                ) : followPresenter ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                ) : isPrimaryLiveGrid && followPresenter ? (
+                  <span
+                    title="Grid 1 is following the Creator's Live Board"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                  >
                     <Radio className="h-2.5 w-2.5" />
                     Live
+                  </span>
+                ) : !isPrimaryLiveGrid ? (
+                  <span
+                    title="Personal multitasking grid — open any file here without leaving Live Follow on Grid 1"
+                    className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      isDark
+                        ? 'border-zinc-700 bg-zinc-800 text-zinc-300'
+                        : 'border-[#E2DFD7] bg-white text-[#52525B]'
+                    }`}
+                  >
+                    Grid {idx + 1}
                   </span>
                 ) : null}
 

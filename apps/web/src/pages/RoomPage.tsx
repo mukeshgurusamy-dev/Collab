@@ -284,7 +284,8 @@ export default function RoomPage() {
     }>
   >([]);
   const voiceEngineRef = useRef<VoiceEngineHandle | null>(null);
-  const livekitScreenRef = useRef<{ destroy: () => void; unlockPlayback?: () => void } | null>(null);
+  const presenterScreenRef = useRef<{ destroy: () => void; unlockPlayback?: () => void } | null>(null);
+  const viewerScreenRef = useRef<{ destroy: () => void; unlockPlayback?: () => void } | null>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
   const screenCleanupRef = useRef<(() => void) | null>(null);
   const lastSeenSeqRef = useRef<number>(0);
@@ -2018,17 +2019,19 @@ export default function RoomPage() {
 
   // Viewer: auto-subscribe to Open-Source LiveKit SFU Screen Share (matches presenter's exact transport!)
   useEffect(() => {
-    if (!isScreenShareActive || isCreator || !store.me) {
-      livekitScreenRef.current?.destroy();
-      livekitScreenRef.current = null;
+    // CRITICAL: Never touch the Creator's presenter engine when isScreenShareActive toggles!
+    if (isCreator) return;
+    if (!isScreenShareActive || !store.me) {
+      viewerScreenRef.current?.destroy();
+      viewerScreenRef.current = null;
       setLivekitScreenTracks(null);
       setLivekitScreenStatus(null);
       setScreenTransportMode('idle');
       return;
     }
     if (presenterScreenTransport === 'p2p') {
-      livekitScreenRef.current?.destroy();
-      livekitScreenRef.current = null;
+      viewerScreenRef.current?.destroy();
+      viewerScreenRef.current = null;
       setLivekitScreenTracks(null);
       setScreenTransportMode('p2p');
       setLivekitScreenStatus('Connecting via P2P...');
@@ -2059,7 +2062,7 @@ export default function RoomPage() {
         const { LiveKitScreenShareEngine } = await import('../engine/livekit-screen-share');
         if (cancelled) return;
         const engine = new LiveKitScreenShareEngine();
-        livekitScreenRef.current = engine;
+        viewerScreenRef.current = engine;
         await engine.startViewer({
           url: data.url,
           token: data.token,
@@ -2083,8 +2086,8 @@ export default function RoomPage() {
     })();
     return () => {
       cancelled = true;
-      livekitScreenRef.current?.destroy();
-      livekitScreenRef.current = null;
+      viewerScreenRef.current?.destroy();
+      viewerScreenRef.current = null;
       setLivekitScreenTracks(null);
       setLivekitScreenStatus(null);
     };
@@ -2115,15 +2118,15 @@ export default function RoomPage() {
             });
             recordingStream = res.recordingStream;
             setLivekitScreenTracks(res.tracks);
-            livekitScreenRef.current = engine;
+            presenterScreenRef.current = engine;
             usingLiveKitScreen = true;
             usingLiveKitScreenRef.current = true;
             setScreenTransportMode('livekit');
           }
         }
       } catch (lkErr) {
-        livekitScreenRef.current?.destroy();
-        livekitScreenRef.current = null;
+        presenterScreenRef.current?.destroy();
+        presenterScreenRef.current = null;
         setLivekitScreenTracks(null);
         usingLiveKitScreenRef.current = false;
         const fallback = (lkErr as { fallbackStream?: MediaStream })?.fallbackStream;
@@ -2191,8 +2194,10 @@ export default function RoomPage() {
 
   const stopScreenShare = () => {
     recorderRef.current?.stop();
-    livekitScreenRef.current?.destroy();
-    livekitScreenRef.current = null;
+    presenterScreenRef.current?.destroy();
+    presenterScreenRef.current = null;
+    viewerScreenRef.current?.destroy();
+    viewerScreenRef.current = null;
     usingLiveKitScreenRef.current = false;
     setLivekitScreenTracks(null);
     setLivekitScreenStatus(null);
@@ -3610,7 +3615,8 @@ export default function RoomPage() {
                   livekitAudioBlocked={livekitScreenAudioBlocked}
                   onUnlockLiveKitPlayback={() => {
                     setLivekitScreenAudioBlocked(false);
-                    livekitScreenRef.current?.unlockPlayback?.();
+                    viewerScreenRef.current?.unlockPlayback?.();
+                    presenterScreenRef.current?.unlockPlayback?.();
                   }}
                   isCreator={isCreator}
                   isRecording={isRecording}

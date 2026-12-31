@@ -1,13 +1,17 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  GripHorizontal,
+  GripVertical,
   Lock,
   Maximize2,
   Minimize2,
   MoreHorizontal,
+  Move,
   Play,
   Radio,
+  RotateCcw,
   ScanText,
   Square,
   Users,
@@ -333,20 +337,129 @@ function PanelGrid({
     ? panels.filter((p) => p.panelId === focusedPanelId)
     : panels.slice(0, panelCount);
 
-  const gridClass =
-    focusedPanelId || visiblePanels.length === 1
-      ? 'grid-cols-1 grid-rows-1'
-      : visiblePanels.length === 2
-      ? 'grid-cols-1 md:grid-cols-2 grid-rows-1'
-      : visiblePanels.length === 4
-      ? 'grid-cols-1 md:grid-cols-2 md:grid-rows-2 5xl:grid-cols-4 5xl:grid-rows-1'
-      : 'grid-cols-1 md:grid-cols-2 md:grid-rows-2';
-
   const isDark = boardTheme === 'dark';
 
-  return (
-    <div className={`grid h-full min-h-0 flex-1 gap-3 ${gridClass}`}>
-      {visiblePanels.map((panel, idx) => {
+  // --- 2D Resizable Grid State (Horizontal + Vertical + 2D Center + Smart Vertical Scroll) ---
+  const gridContainerRef = useRef<HTMLDivElement>(null);
+  const [isDesktopGrid, setIsDesktopGrid] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [colRatio, setColRatio] = useState<number>(0.5);
+  // Custom pixel heights per row (desktop: [row0, row1]; mobile: per-panel index)
+  const [rowHeights, setRowHeights] = useState<Record<number, number>>({});
+  const [activeDrag, setActiveDrag] = useState<'col' | 'row0' | 'row1' | 'both' | `mobile-${number}` | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const sync = () => setIsDesktopGrid(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+    };
+  }, []);
+
+  // Clamp helpers: zero horizontal overflow (22%-78%) & comfortable vertical height (280px..1400px)
+  const clampColRatio = (ratio: number) => Math.min(0.78, Math.max(0.22, Math.round(ratio * 1000) / 1000));
+  const clampRowHeight = (px: number) => {
+    const maxPx = typeof window !== 'undefined' ? Math.max(640, Math.round(window.innerHeight * 1.15)) : 960;
+    return Math.min(maxPx, Math.max(280, Math.round(px)));
+  };
+
+  // Default comfortable row height for multi-row grids (3-4 panels) so rows NEVER get crushed into 100vh
+  const getDefaultMultiRowHeight = useCallback(() => {
+    const containerH = gridContainerRef.current?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight - 130 : 680);
+    return Math.max(380, Math.round(containerH * 0.62));
+  }, []);
+
+  const isMultiRowDesktop = isDesktopGrid && !focusedPanelId && visiblePanels.length >= 3;
+  const hasCustomLayout = Math.abs(colRatio - 0.5) > 0.005 || Object.keys(rowHeights).length > 0;
+
+  const resetGridLayout = useCallback(() => {
+    setColRatio(0.5);
+    setRowHeights({});
+  }, []);
+
+  const startResizeDrag = useCallback(
+    (
+      mode: 'col' | 'row0' | 'row1' | 'both' | `mobile-${number}`,
+      e: React.PointerEvent<HTMLDivElement>,
+      initialRowPx?: number
+    ) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const target = e.currentTarget;
+      try {
+        target.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failures on synthetic events
+      }
+      setActiveDrag(mode);
+
+      const containerEl = gridContainerRef.current;
+      const startY = e.clientY;
+      const baseRowPx =
+        initialRowPx ??
+        (mode === 'row0' || mode === 'both'
+          ? rowHeights[0] ?? (isMultiRowDesktop ? getDefaultMultiRowHeight() : containerEl?.clientHeight || 520)
+          : mode === 'row1'
+          ? rowHeights[1] ?? getDefaultMultiRowHeight()
+          : 420);
+
+      const onMove = (ev: PointerEvent) => {
+        if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          if ((mode === 'col' || mode === 'both') && containerEl) {
+            const rect = containerEl.getBoundingClientRect();
+            if (rect.width > 120) {
+              const nextRatio = clampColRatio((ev.clientX - rect.left) / rect.width);
+              setColRatio(nextRatio);
+            }
+          }
+          if (mode === 'row0' || mode === 'both') {
+            const nextH = clampRowHeight(baseRowPx + (ev.clientY - startY));
+            setRowHeights((prev) => (prev[0] === nextH ? prev : { ...prev, 0: nextH }));
+          } else if (mode === 'row1') {
+            const nextH = clampRowHeight(baseRowPx + (ev.clientY - startY));
+            setRowHeights((prev) => (prev[1] === nextH ? prev : { ...prev, 1: nextH }));
+          } else if (mode.startsWith('mobile-')) {
+            const idx = Number(mode.replace('mobile-', ''));
+            const nextH = clampRowHeight(baseRowPx + (ev.clientY - startY));
+            setRowHeights((prev) => (prev[idx] === nextH ? prev : { ...prev, [idx]: nextH }));
+          }
+        });
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        try {
+          if (target.hasPointerCapture(e.pointerId)) {
+            target.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore
+        }
+        setActiveDrag(null);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [rowHeights, isMultiRowDesktop, getDefaultMultiRowHeight]
+  );
+
+  // Render a single panel card (shared across 1, 2, 3, 4 desktop & mobile layouts)
+  const renderPanelCard = (panel: PanelConfig, idx: number, style?: React.CSSProperties) => {
         const doc = documents.find((d) => d.id === panel.docId) ?? documents[0];
         if (!doc) return null;
         const isMediaViewOnly = doc.kind === 'video';
@@ -380,8 +493,6 @@ function PanelGrid({
           !isScrollLeader &&
           (followPresenter || (isCreator && Boolean(collab.holderId && collab.holderId !== myParticipantId)));
         const isFocused = focusedPanelId === panel.panelId;
-        // On mobile (<768px), enforce Single-Focus Stage to prevent split-attention overload
-        const mobileVisibilityClass = !focusedPanelId && idx > 0 ? 'hidden md:flex' : 'flex';
         const isInnerScrollDoc = doc.kind === 'other' && Boolean(doc.r2_key);
         const scrollSyncKey = isInnerScrollDoc ? `${panel.panelId}:inner` : panel.panelId;
         const syncedPanelScroll = presenterScrolls[scrollSyncKey] ?? presenterScrolls[panel.panelId];
@@ -417,7 +528,8 @@ function PanelGrid({
         return (
           <div
             key={panel.panelId}
-            className={`${mobileVisibilityClass} study-panel @container h-full min-h-0 flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow ${
+            style={style}
+            className={`study-panel @container flex h-full min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow ${
               isCreator && isPrimaryLiveGrid
                 ? isDark
                   ? 'border-emerald-500/80 bg-[#141417] text-zinc-100 ring-2 ring-emerald-500/35'
@@ -1014,7 +1126,290 @@ function PanelGrid({
             </PanelBodyScrollContainer>
           </div>
         );
-      })}
+  };
+
+  // Subtle Reset Layout bar (shown only when user customized column/row sizes)
+  const resetBanner = hasCustomLayout && (
+    <div className="mb-1.5 flex shrink-0 items-center justify-end gap-2 px-0.5 text-[11px]">
+      <span className={isDark ? 'text-zinc-400' : 'text-[#71717A]'}>
+        Custom grid size ({Math.round(colRatio * 100)}% / {Math.round((1 - colRatio) * 100)}%)
+      </span>
+      <button
+        type="button"
+        onClick={resetGridLayout}
+        title="Reset all grid columns and heights to default"
+        className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition ${
+          isDark
+            ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+            : 'border-[#E2DFD7] bg-white text-[#18181B] hover:bg-[#F1EFEA]'
+        }`}
+      >
+        <RotateCcw className="h-3 w-3" />
+        Reset Grid
+      </button>
+    </div>
+  );
+
+  // Shared tactile horizontal resize bar (changes row height & lets outer container scroll vertically)
+  const renderHorizontalResizer = (
+    mode: 'row0' | 'row1' | `mobile-${number}`,
+    label: string,
+    gridAreaStyle?: React.CSSProperties,
+    initialRowPx?: number
+  ) => (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={label}
+      title={`${label} (double-click to reset height)`}
+      onPointerDown={(e) => startResizeDrag(mode, e, initialRowPx)}
+      onDoubleClick={() => {
+        if (mode === 'row0') {
+          setRowHeights((prev) => {
+            const next = { ...prev };
+            delete next[0];
+            return next;
+          });
+        } else if (mode === 'row1') {
+          setRowHeights((prev) => {
+            const next = { ...prev };
+            delete next[1];
+            return next;
+          });
+        } else if (mode.startsWith('mobile-')) {
+          const idx = Number(mode.replace('mobile-', ''));
+          setRowHeights((prev) => {
+            const next = { ...prev };
+            delete next[idx];
+            return next;
+          });
+        }
+      }}
+      style={gridAreaStyle}
+      className={`group flex h-2.5 w-full shrink-0 touch-none cursor-row-resize items-center justify-center rounded-md transition-colors ${
+        activeDrag === mode
+          ? 'bg-blue-500/25'
+          : isDark
+          ? 'hover:bg-zinc-800/80'
+          : 'hover:bg-blue-500/10'
+      }`}
+    >
+      <div
+        className={`flex h-1 w-14 items-center justify-center rounded-full transition-all ${
+          activeDrag === mode
+            ? 'w-20 bg-blue-500'
+            : isDark
+            ? 'bg-zinc-700 group-hover:w-20 group-hover:bg-blue-400'
+            : 'bg-[#D4D0C7] group-hover:w-20 group-hover:bg-blue-500'
+        }`}
+      >
+        <GripHorizontal className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover:opacity-80" />
+      </div>
+    </div>
+  );
+
+  // Shared tactile vertical column splitter (resizes left & right columns proportionally with ZERO horizontal overflow)
+  const renderVerticalResizer = (gridAreaStyle?: React.CSSProperties) => (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize columns horizontally"
+      title="Drag left/right to resize columns (double-click to reset 50/50)"
+      onPointerDown={(e) => startResizeDrag('col', e)}
+      onDoubleClick={() => setColRatio(0.5)}
+      style={gridAreaStyle}
+      className={`group flex h-full w-2.5 shrink-0 touch-none cursor-col-resize items-center justify-center rounded-md transition-colors ${
+        activeDrag === 'col' || activeDrag === 'both'
+          ? 'bg-blue-500/25'
+          : isDark
+          ? 'hover:bg-zinc-800/80'
+          : 'hover:bg-blue-500/10'
+      }`}
+    >
+      <div
+        className={`flex h-12 w-1 items-center justify-center rounded-full transition-all ${
+          activeDrag === 'col' || activeDrag === 'both'
+            ? 'h-20 bg-blue-500'
+            : isDark
+            ? 'bg-zinc-700 group-hover:h-20 group-hover:bg-blue-400'
+            : 'bg-[#D4D0C7] group-hover:h-20 group-hover:bg-blue-500'
+        }`}
+      >
+        <GripVertical className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover:opacity-80" />
+      </div>
+    </div>
+  );
+
+  // --- Layout 1: Single Panel (or Focused Panel) ---
+  if (focusedPanelId || visiblePanels.length <= 1) {
+    const singlePanel = visiblePanels[0];
+    const customH = rowHeights[0];
+    return (
+      <div
+        ref={gridContainerRef}
+        className={`flex h-full min-h-0 w-full max-w-full flex-1 flex-col overflow-y-auto overflow-x-hidden ${
+          activeDrag ? 'select-none' : ''
+        }`}
+      >
+        {resetBanner}
+        {singlePanel && (
+          <div
+            className="min-w-0 w-full shrink-0"
+            style={
+              customH
+                ? { height: `${customH}px` }
+                : { height: '100%', minHeight: '360px', flex: '1 1 auto' }
+            }
+          >
+            {renderPanelCard(singlePanel, 0)}
+          </div>
+        )}
+        {singlePanel &&
+          renderHorizontalResizer('row0', 'Drag vertically to resize panel height')}
+      </div>
+    );
+  }
+
+  // --- Layout 2: Mobile Stacked Multi-Grid (< 768px) — Zero Horizontal Scroll + Smooth Vertical Scroll + Per-Panel Height Resize ---
+  if (!isDesktopGrid) {
+    const defaultMobileH =
+      typeof window !== 'undefined'
+        ? Math.max(360, Math.round((window.innerHeight - 140) * 0.68))
+        : 460;
+    return (
+      <div
+        ref={gridContainerRef}
+        className={`flex h-full min-h-0 w-full max-w-full flex-1 flex-col overflow-y-auto overflow-x-hidden pb-3 ${
+          activeDrag ? 'select-none' : ''
+        }`}
+      >
+        {resetBanner}
+        <div className="flex w-full min-w-0 flex-col gap-1">
+          {visiblePanels.map((panel, idx) => {
+            const h = rowHeights[idx] ?? defaultMobileH;
+            return (
+              <div key={panel.panelId} className="flex w-full min-w-0 flex-col">
+                <div className="w-full min-w-0" style={{ height: `${h}px` }}>
+                  {renderPanelCard(panel, idx)}
+                </div>
+                {renderHorizontalResizer(
+                  `mobile-${idx}`,
+                  `Resize Grid ${idx + 1} height`,
+                  undefined,
+                  h
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // --- Layout 3: Desktop 2-Panel Side-by-Side (Horizontal Column Resize + Vertical Height Resize, Zero Horizontal Scroll) ---
+  if (visiblePanels.length === 2) {
+    const customRow0H = rowHeights[0];
+    return (
+      <div
+        ref={gridContainerRef}
+        className={`flex h-full min-h-0 w-full max-w-full flex-1 flex-col overflow-y-auto overflow-x-hidden ${
+          activeDrag ? 'select-none' : ''
+        }`}
+      >
+        {resetBanner}
+        <div
+          className="grid w-full min-w-0 max-w-full shrink-0"
+          style={{
+            gridTemplateColumns: `minmax(0, ${colRatio}fr) 10px minmax(0, ${1 - colRatio}fr)`,
+            ...(customRow0H
+              ? { height: `${customRow0H}px` }
+              : { height: '100%', minHeight: '400px', flex: '1 1 auto' }),
+          }}
+        >
+          {renderPanelCard(visiblePanels[0], 0)}
+          {renderVerticalResizer()}
+          {renderPanelCard(visiblePanels[1], 1)}
+        </div>
+        {renderHorizontalResizer('row0', 'Drag vertically to resize grid height')}
+      </div>
+    );
+  }
+
+  // --- Layout 4: Desktop 3-Panel or 4-Panel 2D Resizable Grid with Comfortable Row Heights & Smart Vertical Scroll ---
+  // Notice: Rows are NEVER crammed into 100vh! Default height is ~62% of workspace (min 380px) so Row 1 is comfortable
+  // and Row 2 is cleanly accessible via smooth vertical scrolling — with ZERO horizontal scrollbar.
+  const row0Height = rowHeights[0] ?? getDefaultMultiRowHeight();
+  const row1Height = rowHeights[1] ?? getDefaultMultiRowHeight();
+  const isFourGrid = visiblePanels.length >= 4;
+
+  return (
+    <div
+      ref={gridContainerRef}
+      className={`flex h-full min-h-0 w-full max-w-full flex-1 flex-col overflow-y-auto overflow-x-hidden pb-3 ${
+        activeDrag ? 'select-none' : ''
+      }`}
+    >
+      {resetBanner}
+      <div
+        className="grid w-full min-w-0 max-w-full shrink-0"
+        style={{
+          gridTemplateColumns: `minmax(0, ${colRatio}fr) 10px minmax(0, ${1 - colRatio}fr)`,
+          gridTemplateRows: `${row0Height}px 12px ${row1Height}px`,
+        }}
+      >
+        {/* Row 1: Left & Right Panels + Column Resizer */}
+        {renderPanelCard(visiblePanels[0], 0, { gridColumn: '1 / 2', gridRow: '1 / 2' })}
+        {renderVerticalResizer({ gridColumn: '2 / 3', gridRow: '1 / 2' })}
+        {renderPanelCard(visiblePanels[1], 1, { gridColumn: '3 / 4', gridRow: '1 / 2' })}
+
+        {/* Row Splitter (Left & Right segments + 2D Center Crosshair Handle in 4-grid mode) */}
+        {renderHorizontalResizer('row0', 'Drag vertically to resize top row height', {
+          gridColumn: '1 / 2',
+          gridRow: '2 / 3',
+        })}
+        {isFourGrid ? (
+          <div
+            role="separator"
+            aria-label="Resize both columns and rows"
+            title="Drag in any direction to resize width & height together (double-click to reset)"
+            onPointerDown={(e) => startResizeDrag('both', e)}
+            onDoubleClick={resetGridLayout}
+            style={{ gridColumn: '2 / 3', gridRow: '2 / 3' }}
+            className={`group flex h-full w-full touch-none cursor-move items-center justify-center rounded-full transition-colors ${
+              activeDrag === 'both'
+                ? 'bg-blue-500 text-white shadow-sm'
+                : isDark
+                ? 'bg-zinc-800 text-zinc-400 hover:bg-blue-500 hover:text-white'
+                : 'bg-[#E2DFD7] text-[#52525B] hover:bg-blue-500 hover:text-white'
+            }`}
+          >
+            <Move className="h-2.5 w-2.5" />
+          </div>
+        ) : (
+          renderHorizontalResizer('row0', 'Drag vertically to resize top row height', {
+            gridColumn: '2 / 3',
+            gridRow: '2 / 3',
+          })
+        )}
+        {renderHorizontalResizer('row0', 'Drag vertically to resize top row height', {
+          gridColumn: '3 / 4',
+          gridRow: '2 / 3',
+        })}
+
+        {/* Row 2: Panel 3 (full-width in 3-grid mode, or left + resizer + Panel 4 in 4-grid mode) */}
+        {isFourGrid ? (
+          <>
+            {renderPanelCard(visiblePanels[2], 2, { gridColumn: '1 / 2', gridRow: '3 / 4' })}
+            {renderVerticalResizer({ gridColumn: '2 / 3', gridRow: '3 / 4' })}
+            {renderPanelCard(visiblePanels[3], 3, { gridColumn: '3 / 4', gridRow: '3 / 4' })}
+          </>
+        ) : (
+          renderPanelCard(visiblePanels[2], 2, { gridColumn: '1 / 4', gridRow: '3 / 4' })
+        )}
+      </div>
+
+      {/* Bottom Edge Resizer for Row 2 */}
+      {renderHorizontalResizer('row1', 'Drag vertically to resize bottom row height')}
     </div>
   );
 }

@@ -265,6 +265,7 @@ export default function RoomPage() {
   const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
   const [voiceMicAvailable, setVoiceMicAvailable] = useState(true);
   const [livekitScreenTracks, setLivekitScreenTracks] = useState<LiveKitScreenTracks | null>(null);
+  const [livekitScreenAudioBlocked, setLivekitScreenAudioBlocked] = useState(false);
   const [confirmLeaveKind, setConfirmLeaveKind] = useState<'leave' | 'end' | null>(null);
   const leavingIntentionallyRef = useRef(false);
   const [fileActivity, setFileActivity] = useState<
@@ -1640,6 +1641,8 @@ export default function RoomPage() {
         },
       };
 
+      const startMuted = voicePttMode;
+
       // Fetch Voice SFU config from Cloudflare Worker (Open-Source LiveKit SFU primary, Listen-Only P2P fallback)
       let engine: VoiceEngineHandle | null = null;
       let usingLiveKit = false;
@@ -1660,7 +1663,8 @@ export default function RoomPage() {
               store.me.id,
               store.me.role,
               callbacks,
-              engineOptions
+              engineOptions,
+              startMuted
             );
             try {
               await lkEngine.start();
@@ -1681,13 +1685,14 @@ export default function RoomPage() {
         engine = new SelectiveVoiceEngine(store.me.id, store.me.role, callbacks, engineOptions);
         await engine.start();
       }
-      const startMuted = voicePttMode;
       engine.setAudioPreferences({
         spatialEnabled: voiceSpatial,
         priorityDuckingEnabled: voiceDucking,
       });
       engine.setTarget(initialMode, voiceTargetIds);
-      engine.setMuted(startMuted);
+      if (!usingLiveKit) {
+        engine.setMuted(startMuted);
+      }
       voiceEngineRef.current = engine;
 
       setVoiceTargetMode(initialMode);
@@ -2008,6 +2013,9 @@ export default function RoomPage() {
           token: data.token,
           onTracks: (tracks) => {
             if (!cancelled) setLivekitScreenTracks(tracks);
+          },
+          onAutoplayBlocked: (blocked) => {
+            if (!cancelled) setLivekitScreenAudioBlocked(blocked);
           },
         });
       } catch {
@@ -3515,7 +3523,11 @@ export default function RoomPage() {
                 <ScreenShareSurface
                   stream={screenStream}
                   livekitTracks={livekitScreenTracks}
-                  onUnlockLiveKitPlayback={() => livekitScreenRef.current?.unlockPlayback?.()}
+                  livekitAudioBlocked={livekitScreenAudioBlocked}
+                  onUnlockLiveKitPlayback={() => {
+                    setLivekitScreenAudioBlocked(false);
+                    livekitScreenRef.current?.unlockPlayback?.();
+                  }}
                   isCreator={isCreator}
                   isRecording={isRecording}
                   onStopShare={isCreator ? stopScreenShare : undefined}

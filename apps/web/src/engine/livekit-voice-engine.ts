@@ -63,7 +63,8 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     myId: string,
     myRole: 'creator' | 'editor' | 'viewer',
     callbacks: VoiceEngineCallbacks,
-    options: VoiceEngineOptions = {}
+    options: VoiceEngineOptions = {},
+    initialMuted = false
   ) {
     this.url = url;
     this.token = token;
@@ -71,6 +72,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     this.myRole = myRole;
     this.callbacks = callbacks;
     this.options = options;
+    this.isMuted = initialMuted;
   }
 
   async start(): Promise<void> {
@@ -89,7 +91,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       },
       publishDefaults: {
         audioPreset: AudioPresets.speech,
-        dtx: true,
+        dtx: false,
         red: true,
         stopMicTrackOnMute: false,
       },
@@ -174,13 +176,28 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
 
   private attachRemoteAudioTrack(uid: string, remoteTrack: RemoteAudioTrack) {
     this.removeRemoteTrack(uid);
-    const el = remoteTrack.attach();
+    // Append visible-to-media-pipeline <audio> to DOM FIRST (never display:none, which mobile browsers suspend!)
+    const el = document.createElement('audio');
     el.autoplay = true;
+    el.muted = false;
+    el.volume = 1.0;
     el.setAttribute('playsinline', 'true');
-    el.style.display = 'none';
+    el.style.cssText = 'position:fixed;width:0;height:0;opacity:0;pointer-events:none;';
     document.body.appendChild(el);
+    remoteTrack.attach(el);
+    remoteTrack.setVolume(1.0);
     this.remoteTracks.set(uid, { track: remoteTrack, el });
     this.applySelectiveVolumesAndDucking();
+    void el
+      .play()
+      .then(() => {
+        if (this.room?.canPlaybackAudio) {
+          this.options.onAutoplayBlocked?.(false);
+        }
+      })
+      .catch(() => {
+        this.options.onAutoplayBlocked?.(true);
+      });
   }
 
   private removeRemoteTrack(uid: string) {
@@ -276,14 +293,17 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     }
 
     this.localTrack = track;
+    track.mediaStreamTrack.enabled = !this.isMuted;
     await this.room.localParticipant.publishTrack(track, {
       source: Track.Source.Microphone,
       audioPreset: AudioPresets.speech,
-      dtx: true,
+      dtx: false,
       red: true,
     });
     if (this.isMuted) {
       await track.mute();
+    } else {
+      await track.unmute();
     }
     this.options.onMicStateChange?.({ available: true, error: null });
     return true;
@@ -301,6 +321,10 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         this.options.onAutoplayBlocked?.(!this.room?.canPlaybackAudio);
       })
       .catch(() => {});
+    for (const entry of this.remoteTracks.values()) {
+      entry.el.muted = false;
+      void entry.el.play().catch(() => {});
+    }
   }
 
   setMuted(muted: boolean): void {

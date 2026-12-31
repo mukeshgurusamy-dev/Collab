@@ -42,15 +42,11 @@ export class LiveKitScreenShareEngine {
     setLogLevel(LogLevel.warn);
 
     // 1. Capture screen + system/tab audio FIRST inside the fresh user-click gesture!
+    // Use standard `audio: true` + `systemAudio: 'include'` so Chrome/Edge always show the "Share system/tab audio" toggle.
     let capturedTracks;
     try {
       capturedTracks = await createLocalScreenTracks({
-        audio: {
-          restrictOwnAudio: true,
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
+        audio: true,
         systemAudio: 'include',
         surfaceSwitching: 'include',
         selfBrowserSurface: 'exclude',
@@ -62,11 +58,10 @@ export class LiveKitScreenShareEngine {
       if (/cancel|permission|notallowed|denied|abort/i.test(msg)) {
         throw err;
       }
-      // Fallback for older browsers that reject advanced display constraints
+      // Fallback for older browsers that reject display hints
       capturedTracks = await createLocalScreenTracks({
         audio: true,
-        resolution: { width: 1280, height: 720, frameRate: 20 },
-        contentHint: 'detail',
+        resolution: { width: 1280, height: 720, frameRate: 15 },
       });
     }
 

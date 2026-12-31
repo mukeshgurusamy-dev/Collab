@@ -32,6 +32,15 @@ interface ServerChunk {
   durationMs: number;
 }
 
+interface RawServerChunk {
+  chunk_index?: number;
+  chunkIndex?: number;
+  r2_key?: string;
+  r2Key?: string;
+  duration_ms?: number;
+  durationMs?: number;
+}
+
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const total = Math.floor(sec);
@@ -76,6 +85,7 @@ export default function ScreenShareSurface({
   // Server-chunk DVR state (polled in background every 8s — zero live video interference!)
   const [dvrChunks, setDvrChunks] = useState<ServerChunk[]>([]);
   const dvrChunksRef = useRef<ServerChunk[]>([]);
+  const chunkBlobCacheRef = useRef<Map<string, string>>(new Map());
   const [dvrChunkIdx, setDvrChunkIdx] = useState(0);
   const dvrChunkIdxRef = useRef(0);
   const [dvrCurrentSec, setDvrCurrentSec] = useState(0);
@@ -83,6 +93,15 @@ export default function ScreenShareSurface({
   const [dvrNotice, setDvrNotice] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const startMsRef = useRef<number>(Date.now());
+
+  useEffect(() => {
+    return () => {
+      for (const u of chunkBlobCacheRef.current.values()) {
+        URL.revokeObjectURL(u);
+      }
+      chunkBlobCacheRef.current.clear();
+    };
+  }, []);
 
   const hasLiveKitVideo = Boolean(livekitTracks?.videoTrack);
   const hasScreenAudio = Boolean(
@@ -233,13 +252,20 @@ export default function ScreenShareSurface({
     }
   }, [isCreator, isMuted, isLiveMode, volume, playbackRate, hasLiveKitVideo, livekitTracks?.audioTrack]);
 
-  // Helper: fetch latest server-saved screen chunks for YouTube-style rewind!
+  // Helper: fetch latest server-saved screen chunks (normalize SQLite snake_case -> camelCase!)
   const fetchServerChunks = async (): Promise<ServerChunk[]> => {
     try {
       const res = await fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' });
       if (!res.ok) return dvrChunksRef.current;
-      const data = (await res.json()) as { recordingChunks?: ServerChunk[] };
-      const list = Array.isArray(data.recordingChunks) ? data.recordingChunks : [];
+      const data = (await res.json()) as { recordingChunks?: RawServerChunk[] };
+      const raw = Array.isArray(data.recordingChunks) ? data.recordingChunks : [];
+      const list: ServerChunk[] = raw
+        .map((c, idx) => ({
+          chunkIndex: Number(c.chunk_index ?? c.chunkIndex ?? idx),
+          r2Key: String(c.r2_key ?? c.r2Key ?? ''),
+          durationMs: Number(c.duration_ms ?? c.durationMs ?? 8000),
+        }))
+        .filter((c) => Boolean(c.r2Key));
       list.sort((a, b) => a.chunkIndex - b.chunkIndex);
       dvrChunksRef.current = list;
       setDvrChunks(list);
@@ -294,8 +320,7 @@ export default function ScreenShareSurface({
     const dvrVid = dvrVideoRef.current;
     if (!dvrVid) return;
 
-    const desiredUrl = `/api/rooms/${roomId}/media?key=${encodeURIComponent(chunk.r2Key)}`;
-    const alreadySameChunk = !isLiveMode && dvrChunkIdxRef.current === targetIdx && dvrVid.src.includes(encodeURIComponent(chunk.r2Key));
+    const alreadySameChunk = !isLiveMode && dvrChunkIdxRef.current === targetIdx && Boolean(dvrVid.src);
 
     dvrChunkIdxRef.current = targetIdx;
     setDvrChunkIdx(targetIdx);
@@ -317,17 +342,53 @@ export default function ScreenShareSurface({
       return;
     }
 
-    dvrVid.src = desiredUrl;
-    const seekAndPlay = () => {
+    // Load 8s chunk as a cached local Blob URL so Chrome's indexless MediaRecorder WebM seeks cleanly with ZERO 206 stalls!
+    let blobUrl = chunkBlobCacheRef.current.get(chunk.r2Key);
+    if (!blobUrl) {
+      setDvrLoading(true);
       try {
-        dvrVid.currentTime = offsetInChunk;
-        dvrVid.playbackRate = playbackRate;
+        const mediaRes = await fetch(
+          `/api/rooms/${roomId}/media?key=${encodeURIComponent(chunk.r2Key)}`,
+          { credentials: 'include' }
+        );
+        if (!mediaRes.ok) {
+          setDvrLoading(false);
+          setDvrNotice('Could not load rewind clip — jumping back to Live.');
+          jumpToLive();
+          return;
+        }
+        const blob = await mediaRes.blob();
+        blobUrl = URL.createObjectURL(blob);
+        chunkBlobCacheRef.current.set(chunk.r2Key, blobUrl);
       } catch {
-        // ignore
+        setDvrLoading(false);
+        setDvrNotice('Network issue loading rewind clip.');
+        return;
       }
-      void dvrVid.play().catch(() => {});
+      setDvrLoading(false);
+    }
+
+    dvrVid.src = blobUrl;
+    const playAndSeek = () => {
+      dvrVid.playbackRate = playbackRate;
+      void dvrVid
+        .play()
+        .then(() => {
+          if (offsetInChunk >= 0.75) {
+            try {
+              dvrVid.currentTime = offsetInChunk;
+            } catch {
+              // ignore
+            }
+          }
+        })
+        .catch(() => {
+          // If unmuted autoplay blocked, start muted and show unlock prompt
+          dvrVid.muted = true;
+          void dvrVid.play().catch(() => {});
+        });
     };
-    dvrVid.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+    dvrVid.addEventListener('loadeddata', playAndSeek, { once: true });
     dvrVid.load();
   };
 

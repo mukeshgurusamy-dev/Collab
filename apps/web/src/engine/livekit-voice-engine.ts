@@ -412,6 +412,11 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
   syncRoomState(peers: VoicePeerSnapshot[], allowStudentsAll: boolean): void {
     this.peers = peers;
     this.allowStudentsAll = allowStudentsAll;
+    // Live-sync myRole when Creator promotes/demotes me between Editor and Student mid-call!
+    const myPeer = peers.find((p) => p.participantId === this.myId);
+    if (myPeer && myPeer.role !== this.myRole) {
+      this.myRole = myPeer.role;
+    }
     this.applySelectiveVolumesAndDucking();
   }
 

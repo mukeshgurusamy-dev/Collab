@@ -442,6 +442,20 @@ export default function RoomPage() {
               ) {
                 // Purge stale zombie voice entry left behind by a rapid page refresh/reconnect
                 ws.send(JSON.stringify({ type: 'VOICE_LEAVE' }));
+              } else if (
+                voiceEngineRef.current &&
+                msg.state.me?.id &&
+                !vPeers.some((p) => p.participantId === msg.state.me.id)
+              ) {
+                // Auto-restore voice presence if WebSocket briefly reconnected during an active call!
+                ws.send(
+                  JSON.stringify({
+                    type: 'VOICE_JOIN',
+                    targetMode: voiceTargetMode,
+                    targetIds: voiceTargetIds,
+                    isMuted: micMuted,
+                  })
+                );
               }
               voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
             }
@@ -1818,23 +1832,35 @@ export default function RoomPage() {
             | { mode: 'p2p' };
           if (tokenData.mode === 'livekit' && tokenData.url && tokenData.token) {
             const { LiveKitVoiceEngine } = await import('../engine/livekit-voice-engine');
-            const lkEngine = new LiveKitVoiceEngine(
-              tokenData.url,
-              tokenData.token,
-              store.me.id,
-              store.me.role,
-              callbacks,
-              engineOptions,
-              startMuted
-            );
-            try {
-              await lkEngine.start();
-              engine = lkEngine;
-              usingLiveKit = true;
-            } catch (lkErr) {
-              console.error('[Collab LiveKit Voice] Falling back to P2P:', lkErr);
-              lkEngine.destroy();
-              // Seamlessly fall back to Join-First P2P WebRTC if LiveKit SFU is unreachable
+            // Retry LiveKit once on transient connect blip instead of falling back to P2P split-brain!
+            let lastLkErr: unknown = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+              const lkEngine = new LiveKitVoiceEngine(
+                tokenData.url,
+                tokenData.token,
+                store.me.id,
+                store.me.role,
+                callbacks,
+                engineOptions,
+                startMuted
+              );
+              try {
+                await lkEngine.start();
+                engine = lkEngine;
+                usingLiveKit = true;
+                lastLkErr = null;
+                break;
+              } catch (lkErr) {
+                lastLkErr = lkErr;
+                console.warn(`[Collab LiveKit Voice] Attempt ${attempt + 1} failed:`, lkErr);
+                lkEngine.destroy();
+                if (attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 600));
+                }
+              }
+            }
+            if (lastLkErr && !engine) {
+              throw lastLkErr;
             }
           }
         }

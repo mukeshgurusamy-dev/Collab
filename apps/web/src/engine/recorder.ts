@@ -95,6 +95,7 @@ export class SessionRecorder {
   private ownsStream = false;
   private cleanupFn: (() => void) | null = null;
   private recorder: MediaRecorder | null = null;
+  private fmp4StopFn: (() => void) | null = null;
   private chunkIndex = 0;
   private active = false;
   private maxTimer: number | undefined;
@@ -144,6 +145,151 @@ export class SessionRecorder {
       ROOM_LIMITS.MAX_RECORDING_MINUTES * 60_000
     );
 
+    // Phase 2: Prefer WebCodecs + Mediabunny fMP4 (deterministic 2s IDR keyframes + native iOS Safari ManagedMediaSource DVR!),
+    // with automatic zero-interruption fallback to continuous warm MediaRecorder WebM.
+    const canTryWebCodecsFmp4 =
+      typeof window !== 'undefined' &&
+      typeof VideoEncoder !== 'undefined' &&
+      typeof (window as unknown as { MediaStreamTrackProcessor?: unknown }).MediaStreamTrackProcessor !==
+        'undefined';
+
+    if (canTryWebCodecsFmp4) {
+      void this.startWebCodecsFmp4(stream).then((ok) => {
+        if (!ok && this.active) {
+          this.startMediaRecorderWebm(stream);
+        }
+      });
+      return;
+    }
+
+    this.startMediaRecorderWebm(stream);
+  }
+
+  private async startWebCodecsFmp4(stream: MediaStream): Promise<boolean> {
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) return false;
+    const audioTrack = stream.getAudioTracks()[0] ?? null;
+
+    try {
+      const mb = await import('mediabunny');
+      if (!this.active) return true;
+
+      const hasAudio = Boolean(audioTrack && typeof AudioEncoder !== 'undefined');
+      const resolvedMime = hasAudio
+        ? 'video/mp4; codecs="avc1.42001f, mp4a.40.2"'
+        : 'video/mp4; codecs="avc1.42001f"';
+
+      // Accumulate small writes until we have a meaningful fragment (~2s or >= 48 KB) or timer flushes
+      let pendingParts: Uint8Array[] = [];
+      let pendingBytes = 0;
+      const flushPending = () => {
+        if (pendingBytes === 0) return;
+        const merged = new Uint8Array(pendingBytes);
+        let off = 0;
+        for (const p of pendingParts) {
+          merged.set(p, off);
+          off += p.length;
+        }
+        pendingParts = [];
+        pendingBytes = 0;
+        const now = Date.now();
+        const durationMs = Math.max(500, now - this.lastChunkTime);
+        this.lastChunkTime = now;
+        const idx = this.chunkIndex++;
+        const blob = new Blob([merged], { type: resolvedMime });
+        this.uploadChain = this.uploadChain.then(() =>
+          this.uploadSegment(idx, blob, durationMs, resolvedMime, 'mp4')
+        );
+      };
+
+      const flushTimer = window.setInterval(() => {
+        if (this.active) flushPending();
+      }, 2200);
+
+      const writable = new WritableStream<Uint8Array>({
+        write(chunk) {
+          if (chunk && chunk.byteLength > 0) {
+            pendingParts.push(new Uint8Array(chunk));
+            pendingBytes += chunk.byteLength;
+            // Flush immediately once a full fragment (~256 KB+) is buffered
+            if (pendingBytes >= 256 * 1024) {
+              flushPending();
+            }
+          }
+        },
+        close() {
+          flushPending();
+        },
+      });
+
+      const target = new mb.AppendOnlyStreamTarget(writable);
+      const output = new mb.Output({
+        format: new mb.Mp4OutputFormat({
+          fastStart: 'fragmented',
+          minimumFragmentDuration: 2,
+        }),
+        target,
+      });
+
+      const vSource = new mb.MediaStreamVideoTrackSource(videoTrack, {
+        codec: 'avc',
+        bitrate: ROOM_LIMITS.SCREEN_RECORDING_BPS,
+        hardwareAcceleration: 'prefer-hardware',
+        keyFrameInterval: 2,
+      });
+      output.addVideoTrack(vSource, { frameRate: 20 });
+
+      let aSource: InstanceType<typeof mb.MediaStreamAudioTrackSource> | null = null;
+      if (hasAudio && audioTrack) {
+        aSource = new mb.MediaStreamAudioTrackSource(audioTrack, {
+          codec: 'aac',
+          bitrate: 128_000,
+        });
+        output.addAudioTrack(aSource);
+      }
+
+      await output.start();
+      if (!this.active) {
+        window.clearInterval(flushTimer);
+        vSource.close();
+        aSource?.close();
+        void output.finalize().catch(() => {});
+        return true;
+      }
+
+      this.fmp4StopFn = () => {
+        window.clearInterval(flushTimer);
+        try {
+          vSource.close();
+        } catch {
+          // ignore
+        }
+        try {
+          aSource?.close();
+        } catch {
+          // ignore
+        }
+        void output
+          .finalize()
+          .then(() => flushPending())
+          .catch(() => flushPending());
+      };
+
+      // If WebCodecs encounters a runtime encoder error mid-stream, gracefully stop fMP4
+      void vSource.errorPromise.catch(() => {
+        if (this.active && this.fmp4StopFn) {
+          this.fmp4StopFn();
+          this.fmp4StopFn = null;
+        }
+      });
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private startMediaRecorderWebm(stream: MediaStream) {
     const hasAudio = stream.getAudioTracks().length > 0;
     const mimeType = pickSupportedMimeType(hasAudio);
     const recorder = mimeType
@@ -162,11 +308,12 @@ export class SessionRecorder {
       this.lastChunkTime = now;
       const idx = this.chunkIndex++;
       const blob = ev.data;
-      const resolvedMime = mimeType || blob.type || (hasAudio ? 'video/webm;codecs=vp8,opus' : 'video/webm;codecs=vp8');
+      const resolvedMime =
+        mimeType || blob.type || (hasAudio ? 'video/webm;codecs=vp8,opus' : 'video/webm;codecs=vp8');
 
       // Enqueue in strict order so MSE viewers always receive init segment (idx 0) before clusters!
       this.uploadChain = this.uploadChain.then(() =>
-        this.uploadSegment(idx, blob, durationMs, resolvedMime)
+        this.uploadSegment(idx, blob, durationMs, resolvedMime, 'webm')
       );
     };
 
@@ -181,15 +328,16 @@ export class SessionRecorder {
     chunkIndex: number,
     blob: Blob,
     durationMs: number,
-    mimeType: string
+    mimeType: string,
+    ext: 'mp4' | 'webm' = 'webm'
   ) {
     try {
       const upRes = await fetch(
-        `/api/rooms/${this.roomId}/media?kind=recording_chunk&filename=part-${chunkIndex}.webm`,
+        `/api/rooms/${this.roomId}/media?kind=recording_chunk&filename=part-${chunkIndex}.${ext}`,
         {
           method: 'PUT',
           credentials: 'include',
-          headers: { 'Content-Type': mimeType || 'video/webm' },
+          headers: { 'Content-Type': mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm') },
           body: blob,
         }
       );
@@ -211,6 +359,14 @@ export class SessionRecorder {
     if (!this.active) return;
     this.active = false;
     if (this.maxTimer) clearTimeout(this.maxTimer);
+    if (this.fmp4StopFn) {
+      try {
+        this.fmp4StopFn();
+      } catch {
+        // ignore
+      }
+      this.fmp4StopFn = null;
+    }
     if (this.recorder && this.recorder.state !== 'inactive') {
       try {
         this.recorder.stop();

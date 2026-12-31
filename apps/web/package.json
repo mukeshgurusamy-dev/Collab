@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "@studytogether/shared": "*",
     "client-zip": "^2.6.0",
     "hono": "^4.7.4",
@@ -19,6 +20,7 @@
     "livekit-client": "^2.26.3",
     "lucide-react": "^0.483.0",
     "mammoth": "^1.13.1",
+    "mediabunny": "^1.66.8",
     "mermaid": "^12.4.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^5.0.375",

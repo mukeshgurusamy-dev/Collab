@@ -443,6 +443,25 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     }
   }
 
+  async setNeuralAnc(enabled: boolean): Promise<boolean> {
+    if (!this.localTrack) return false;
+    try {
+      if (enabled) {
+        const { AiNoiseCancelProcessor } = await import('./ai-noise-processor');
+        const processor = new AiNoiseCancelProcessor();
+        await this.localTrack.setProcessor(processor);
+        return true;
+      }
+      await this.localTrack.stopProcessor();
+      return false;
+    } catch (err) {
+      this.callbacks.onError?.(
+        err instanceof Error ? err.message : 'Could not toggle AI noise cancellation'
+      );
+      return false;
+    }
+  }
+
   async handleSignal(): Promise<void> {
     // LiveKit SFU manages all WebRTC signaling natively
   }

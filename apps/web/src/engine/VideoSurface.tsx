@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { HelpCircle, Volume2 } from 'lucide-react';
+import { getServerNow } from './clock-sync';
 
 export interface VideoSyncState {
   isPlaying: boolean;
   currentTime: number;
   playbackRate?: number;
   updatedAt?: number;
+  serverTime?: number;
 }
 
 interface VideoSurfaceProps {
@@ -34,40 +36,90 @@ export default function VideoSurface({
   // In Follow Live mode, non-creators sync playback state, timestamp & playback speed (0.25x - 4x).
   const canControlLocally = isCreator || !followPresenter;
   const shouldFollowSync = !isCreator && followPresenter;
+  const syncStateRef = useRef<VideoSyncState | undefined>(syncState);
+  syncStateRef.current = syncState;
 
+  // Enable pitch preservation so smooth +/-8% drift-correction nudges never sound distorted
+  useEffect(() => {
+    const el = videoRef.current as
+      | (HTMLVideoElement & {
+          preservesPitch?: boolean;
+          webkitPreservesPitch?: boolean;
+          mozPreservesPitch?: boolean;
+        })
+      | null;
+    if (!el) return;
+    if ('preservesPitch' in el) el.preservesPitch = true;
+    if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = true;
+    if ('mozPreservesPitch' in el) el.mozPreservesPitch = true;
+  }, []);
+
+  // Phase 3: 3-tier NTP-calibrated smooth video synchronization (Deadzone -> Elastic playbackRate -> Hard Seek)
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !shouldFollowSync || !syncState) return;
+    if (!el || !shouldFollowSync) return;
 
-    const targetRate =
-      typeof syncState.playbackRate === 'number' && syncState.playbackRate >= 0.25 && syncState.playbackRate <= 4
-        ? syncState.playbackRate
-        : 1;
+    const applySync = (allowPlayToggle: boolean) => {
+      const st = syncStateRef.current;
+      if (!st) return;
 
-    if (Math.abs(el.playbackRate - targetRate) > 0.01) {
-      el.playbackRate = targetRate;
-    }
+      const targetRate =
+        typeof st.playbackRate === 'number' && st.playbackRate >= 0.25 && st.playbackRate <= 4
+          ? st.playbackRate
+          : 1;
 
-    // Account for elapsed time since last sync event when playing at 1.5x / 2x etc.
-    const elapsedSec =
-      syncState.isPlaying && syncState.updatedAt
-        ? Math.max(0, (Date.now() - syncState.updatedAt) / 1000)
-        : 0;
-    const expectedTime = syncState.currentTime + elapsedSec * targetRate;
-
-    if (Math.abs(el.currentTime - expectedTime) > 0.75) {
+      const refTimestamp =
+        typeof st.serverTime === 'number' && st.serverTime > 0 ? st.serverTime : st.updatedAt;
+      const nowRef =
+        typeof st.serverTime === 'number' && st.serverTime > 0 ? getServerNow() : Date.now();
+      const elapsedSec =
+        st.isPlaying && refTimestamp ? Math.max(0, (nowRef - refTimestamp) / 1000) : 0;
+      const expectedTime = st.currentTime + elapsedSec * targetRate;
       const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : expectedTime;
-      el.currentTime = Math.min(expectedTime, maxDur);
-    }
+      const clampedExpected = Math.max(0, Math.min(expectedTime, maxDur));
 
-    if (syncState.isPlaying && el.paused) {
-      el.play()
-        .then(() => setNeedsInteraction(false))
-        .catch(() => setNeedsInteraction(true));
-    } else if (!syncState.isPlaying) {
-      if (!el.paused) el.pause();
-      setNeedsInteraction(false);
-    }
+      const drift = el.currentTime - clampedExpected; // + ahead, - behind
+      const absDrift = Math.abs(drift);
+
+      if (!st.isPlaying) {
+        if (!el.paused) el.pause();
+        if (absDrift > 0.25) {
+          el.currentTime = clampedExpected;
+        }
+        el.playbackRate = targetRate;
+        setNeedsInteraction(false);
+        return;
+      }
+
+      // 1) Hard seek only for large jumps (> 2.0s, e.g., late joiner or manual scrub)
+      if (absDrift > 2.0) {
+        el.currentTime = clampedExpected;
+        el.playbackRate = targetRate;
+      } else if (absDrift <= 0.15) {
+        // 2) Deadzone (<= 150ms): lock to exact presenter playback rate
+        if (Math.abs(el.playbackRate - targetRate) > 0.005) {
+          el.playbackRate = targetRate;
+        }
+      } else {
+        // 3) Elastic smooth glide (0.15s - 2.0s): nudge playbackRate +/-8% with preservesPitch (zero stutter!)
+        const minRate = Math.max(0.25, targetRate * 0.92);
+        const maxRate = Math.min(4, targetRate * 1.08);
+        const nudged = Math.max(minRate, Math.min(maxRate, targetRate - drift * 0.25));
+        if (Math.abs(el.playbackRate - nudged) > 0.005) {
+          el.playbackRate = nudged;
+        }
+      }
+
+      if (allowPlayToggle && el.paused) {
+        el.play()
+          .then(() => setNeedsInteraction(false))
+          .catch(() => setNeedsInteraction(true));
+      }
+    };
+
+    applySync(true);
+    const id = window.setInterval(() => applySync(false), 1000);
+    return () => window.clearInterval(id);
   }, [syncState, shouldFollowSync]);
 
   // Explicit seek from clicking a comment video timestamp (works for Creator, Editors & Free View!)

@@ -111,8 +111,16 @@ export class LiveKitScreenShareEngine {
       adaptiveStream: false,
       dynacast: false,
       publishDefaults: {
-        videoCodec: 'vp8',
-        simulcast: false,
+        videoCodec: 'vp9',
+        scalabilityMode: 'L2T2_KEY',
+        backupCodec: {
+          codec: 'h264',
+          encoding: { maxBitrate: 1_500_000, maxFramerate: 15 },
+        },
+        screenShareEncoding: {
+          maxBitrate: 2_000_000,
+          maxFramerate: 20,
+        },
         degradationPreference: 'maintain-resolution',
       },
     });
@@ -272,10 +280,29 @@ export class LiveKitScreenShareEngine {
       });
       params.onStatus?.('Publishing screen...');
 
+      // Explicitly hint 'detail' so libwebrtc prioritizes crisp text/code edges over motion blur
+      try {
+        if ('contentHint' in this.localVideoTrack.mediaStreamTrack) {
+          this.localVideoTrack.mediaStreamTrack.contentHint = 'detail';
+        }
+      } catch {
+        // ignore
+      }
+
+      // Phase 1: VP9 SVC (L2T2_KEY) for crisp text + spatial/temporal scaling on weak networks,
+      // paired with automatic H.264 hardware backup codec for old laptops & legacy mobile GPUs!
       await room.localParticipant.publishTrack(this.localVideoTrack, {
         source: Track.Source.ScreenShare,
-        videoCodec: 'vp8',
-        simulcast: false,
+        videoCodec: 'vp9',
+        scalabilityMode: 'L2T2_KEY',
+        backupCodec: {
+          codec: 'h264',
+          encoding: { maxBitrate: 1_500_000, maxFramerate: 15 },
+        },
+        videoEncoding: {
+          maxBitrate: 2_000_000,
+          maxFramerate: 20,
+        },
         degradationPreference: 'maintain-resolution',
       });
 

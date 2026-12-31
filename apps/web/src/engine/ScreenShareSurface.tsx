@@ -376,13 +376,21 @@ export default function ScreenShareSurface({
       window.MediaSource;
     if (!MediaSourceCtor) return false;
 
-    const candidates = [
-      mimeHint,
-      'video/webm; codecs="vp8, opus"',
-      'video/webm; codecs="vp8"',
-      'video/webm; codecs="vp9, opus"',
-      'video/webm; codecs="vp9"',
-    ].filter((m): m is string => Boolean(m));
+    const isMp4Hint = Boolean(mimeHint && /mp4/i.test(mimeHint));
+    const candidates = isMp4Hint
+      ? [
+          mimeHint,
+          'video/mp4; codecs="avc1.42001f, mp4a.40.2"',
+          'video/mp4; codecs="avc1.64001f, mp4a.40.2"',
+          'video/mp4; codecs="avc1.42001f"',
+        ].filter((m): m is string => Boolean(m))
+      : [
+          mimeHint,
+          'video/webm; codecs="vp8, opus"',
+          'video/webm; codecs="vp8"',
+          'video/webm; codecs="vp9, opus"',
+          'video/webm; codecs="vp9"',
+        ].filter((m): m is string => Boolean(m));
 
     const chosen = candidates.find((m) => {
       try {

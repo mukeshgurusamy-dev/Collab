@@ -34,6 +34,8 @@ interface VoiceControlBarProps {
   allowStudentsAll: boolean;
   spatialEnabled: boolean;
   priorityDuckingEnabled: boolean;
+  aiAncEnabled?: boolean;
+  onSetAiAnc?: (enabled: boolean) => void;
   error: string | null;
   autoplayBlocked?: boolean;
   micAvailable?: boolean;
@@ -87,6 +89,8 @@ export default function VoiceControlBar({
   allowStudentsAll,
   spatialEnabled,
   priorityDuckingEnabled,
+  aiAncEnabled = false,
+  onSetAiAnc,
   error,
   autoplayBlocked = false,
   micAvailable = true,
@@ -630,6 +634,20 @@ export default function VoiceControlBar({
                 className="h-3.5 w-3.5 accent-[#2563EB]"
               />
             </label>
+            {onSetAiAnc && (
+              <label
+                title="Runs 48 kHz RNNoise WASM inside an AudioWorklet (best for noisy desktop/laptop rooms)"
+                className="flex cursor-pointer items-center justify-between text-[11px]"
+              >
+                <span className="font-medium">AI Noise Cancel (48kHz)</span>
+                <input
+                  type="checkbox"
+                  checked={aiAncEnabled}
+                  onChange={(e) => onSetAiAnc(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[#2563EB]"
+                />
+              </label>
+            )}
             {myRole === 'creator' && onToggleAllowStudentsAll && (
               <label className="flex cursor-pointer items-center justify-between text-[11px]">
                 <span className="inline-flex items-center gap-1 font-medium text-[#2563EB]">

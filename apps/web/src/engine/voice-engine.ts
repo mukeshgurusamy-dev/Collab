@@ -46,6 +46,7 @@ export interface VoiceEngineHandle {
   } | null>;
   resumePlayback?(): void;
   retryMicrophone?(): Promise<boolean>;
+  setNeuralAnc?(enabled: boolean): Promise<boolean>;
   destroy(): void;
 }
 

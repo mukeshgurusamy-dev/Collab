@@ -98,6 +98,10 @@ export const ClientWsMessageSchema = z.discriminatedUnion('type', [
     playbackRate: z.number().min(0.25).max(4).optional(),
   }),
   z.object({
+    type: z.literal('CLOCK_SYNC_PING'),
+    t0: z.number(),
+  }),
+  z.object({
     type: z.literal('SCREEN_SHARE_STATE'),
     active: z.boolean(),
     transport: z.enum(['livekit', 'p2p']).optional(),

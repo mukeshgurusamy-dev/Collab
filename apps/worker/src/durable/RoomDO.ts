@@ -2052,9 +2052,20 @@ export class RoomDO extends DurableObject<Env> {
         }
         break;
       }
+      case 'CLOCK_SYNC_PING': {
+        ws.send(
+          JSON.stringify({
+            type: 'CLOCK_SYNC_PONG',
+            t0: msg.t0,
+            serverTime: Date.now(),
+          })
+        );
+        break;
+      }
       case 'VIDEO_SYNC': {
         if (sender.role !== 'creator') return;
         const playbackRate = msg.playbackRate ?? 1;
+        const serverTime = Date.now();
         this.broadcastAdmitted(
           {
             type: 'VIDEO_SYNCED',
@@ -2062,10 +2073,11 @@ export class RoomDO extends DurableObject<Env> {
             isPlaying: msg.isPlaying,
             currentTime: msg.currentTime,
             playbackRate,
+            serverTime,
           },
           sender.id
         );
-        const now = Date.now();
+        const now = serverTime;
         const vidKey = `video:${msg.docId}`;
         if (!msg.isPlaying || now - (this.lastReplayEditAt.get(vidKey) ?? 0) >= 1200) {
           this.lastReplayEditAt.set(vidKey, now);

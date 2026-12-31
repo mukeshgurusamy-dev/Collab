@@ -1,25 +1,26 @@
+# Oracle Cloud Always-Free ARM64 (`VM.Standard.A1.Flex`: 4 OCPU / 24 GB RAM / 10 TB egress)
+# Self-Hosted LiveKit SFU + Redis Stack (Zero Code Changes in Collab)
+
 services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    network_mode: host
+    command: ["redis-server", "--bind", "127.0.0.1", "--port", "6379", "--appendonly", "no"]
+
   livekit:
     image: livekit/livekit-server:latest
-    container_name: collab-livekit-sfu
     restart: unless-stopped
     network_mode: host
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
     volumes:
       - ./livekit.yaml:/etc/livekit.yaml:ro
-    command: --config /etc/livekit.yaml
-
-  caddy:
-    image: caddy:2-alpine
-    container_name: collab-livekit-tls
-    restart: unless-stopped
-    network_mode: host
-    environment:
-      - LIVEKIT_DOMAIN=${LIVEKIT_DOMAIN:-rtc.example.com}
-    command: caddy reverse-proxy --from https://${LIVEKIT_DOMAIN:-rtc.example.com} --to localhost:7880
-    volumes:
-      - caddy_data:/data
-      - caddy_config:/config
-
-volumes:
-  caddy_data:
-  caddy_config:
+      # Uncomment after running Certbot for TURN/TLS 443:
+      # - /etc/letsencrypt/live/turn.yourdomain.com/fullchain.pem:/etc/ssl/certs/livekit-fullchain.pem:ro
+      # - /etc/letsencrypt/live/turn.yourdomain.com/privkey.pem:/etc/ssl/private/livekit-privkey.pem:ro
+    command: ["--config", "/etc/livekit.yaml"]
+    depends_on:
+      - redis

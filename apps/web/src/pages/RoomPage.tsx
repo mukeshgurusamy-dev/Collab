@@ -79,6 +79,7 @@ import {
   upsertEphemeralLiveDraw,
   upsertEphemeralScroll,
 } from '../engine/live-presence';
+import { recordClockSyncPong } from '../engine/clock-sync';
 import { createScreenShareWithMixedAudio, SessionRecorder } from '../engine/recorder';
 import ScreenShareSurface, { type PushedRecordingChunk } from '../engine/ScreenShareSurface';
 import type { LiveKitScreenTracks } from '../engine/livekit-screen-share';
@@ -229,7 +230,16 @@ export default function RoomPage() {
     !window.matchMedia('(display-mode: standalone)').matches;
   const [pendingVideoTs, setPendingVideoTs] = useState<number | null>(null);
   const [videoSyncMap, setVideoSyncMap] = useState<
-    Record<string, { isPlaying: boolean; currentTime: number; playbackRate?: number; updatedAt?: number }>
+    Record<
+      string,
+      {
+        isPlaying: boolean;
+        currentTime: number;
+        playbackRate?: number;
+        updatedAt?: number;
+        serverTime?: number;
+      }
+    >
   >({});
   const [videoSeekRequest, setVideoSeekRequest] = useState<{
     docId: string;
@@ -259,6 +269,7 @@ export default function RoomPage() {
   const [voiceAllowStudentsAll, setVoiceAllowStudentsAll] = useState(true);
   const [voiceSpatial, setVoiceSpatial] = useState(false);
   const [voiceDucking, setVoiceDucking] = useState(false);
+  const [voiceAiAnc, setVoiceAiAnc] = useState(false);
   const [voiceRecordingAudio, setVoiceRecordingAudio] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceAutoplayBlocked, setVoiceAutoplayBlocked] = useState(false);
@@ -359,6 +370,14 @@ export default function RoomPage() {
       ws.onopen = async () => {
         everOpened = true;
         useRoomStore.getState().setConnectionState('saved');
+        // Phase 3: 5-pulse NTP clock calibration for +/-15ms synchronized video playback
+        for (let i = 0; i < 5; i++) {
+          window.setTimeout(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'CLOCK_SYNC_PING', t0: Date.now() }));
+            }
+          }, i * 180);
+        }
         const drafts = await getPendingDrafts(roomId);
         for (const d of drafts) {
           if (d.kind === 'question' && d.id !== undefined) {
@@ -792,6 +811,11 @@ export default function RoomPage() {
               'normal'
             );
             break;
+          case 'CLOCK_SYNC_PONG':
+            if (typeof msg.t0 === 'number' && typeof msg.serverTime === 'number') {
+              recordClockSyncPong(msg.t0, msg.serverTime);
+            }
+            break;
           case 'VIDEO_SYNCED':
             setVideoSyncMap((prev) => ({
               ...prev,
@@ -800,6 +824,7 @@ export default function RoomPage() {
                 currentTime: msg.currentTime,
                 playbackRate: typeof msg.playbackRate === 'number' ? msg.playbackRate : 1,
                 updatedAt: Date.now(),
+                serverTime: typeof msg.serverTime === 'number' ? msg.serverTime : undefined,
               },
             }));
             break;
@@ -2928,6 +2953,13 @@ export default function RoomPage() {
                 allowStudentsAll={voiceAllowStudentsAll}
                 spatialEnabled={voiceSpatial}
                 priorityDuckingEnabled={voiceDucking}
+                aiAncEnabled={voiceAiAnc}
+                onSetAiAnc={(enabled) => {
+                  setVoiceAiAnc(enabled);
+                  void voiceEngineRef.current?.setNeuralAnc?.(enabled).then((ok) => {
+                    if (enabled && !ok) setVoiceAiAnc(false);
+                  });
+                }}
                 error={voiceError}
                 autoplayBlocked={voiceAutoplayBlocked}
                 micAvailable={voiceMicAvailable}

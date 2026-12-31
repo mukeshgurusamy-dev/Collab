@@ -15,7 +15,7 @@ export type SoundEffectKind =
   | 'timer_complete'; // 10. Focus timer complete (grand cinematic major-7th chord bloom)
 
 let sharedCtx: AudioContext | null = null;
-let unlockWired = false;
+let idleSuspendTimer: number | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -29,20 +29,17 @@ function getAudioContext(): AudioContext | null {
   return sharedCtx;
 }
 
-if (typeof window !== 'undefined' && !unlockWired) {
-  unlockWired = true;
-  const unlock = () => {
-    try {
-      const ctx = getAudioContext();
-      if (ctx && ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
-    } catch {
-      // ignore
+function scheduleIdleSuspend() {
+  if (idleSuspendTimer !== null) {
+    window.clearTimeout(idleSuspendTimer);
+  }
+  // Auto-suspend when idle so Android/Windows stay in hardware WebRTC Voice AEC3 mode during calls!
+  idleSuspendTimer = window.setTimeout(() => {
+    idleSuspendTimer = null;
+    if (sharedCtx && sharedCtx.state === 'running') {
+      void sharedCtx.suspend().catch(() => {});
     }
-  };
-  window.addEventListener('pointerdown', unlock, { passive: true });
-  window.addEventListener('keydown', unlock, { passive: true });
+  }, 2600);
 }
 
 interface ToneOptions {
@@ -160,6 +157,7 @@ export function playSoundEffect(kind: SoundEffectKind): void {
     if (!ctx) return;
 
     const trigger = () => {
+      scheduleIdleSuspend();
       const t = ctx.currentTime + 0.015;
       const bus = createShimmerBus(ctx, kind === 'voice_call_ring' || kind === 'timer_complete' ? 0.28 : 0.18);
 

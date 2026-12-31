@@ -53,10 +53,6 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
   private meterTimer: number | null = null;
   private gestureUnlockCleanup: (() => void) | null = null;
 
-  // Off-screen recording mix (ONLY created when Creator records public class audio — never connected to speakers!)
-  private recCtx: AudioContext | null = null;
-  private recDest: MediaStreamAudioDestinationNode | null = null;
-  private recRemoteNodes = new Map<string, { src: MediaStreamAudioSourceNode; gain: GainNode }>();
   private audioRecorder: MediaRecorder | null = null;
   private audioRecChunks: Blob[] = [];
   private audioRecStartedAt = 0;
@@ -84,14 +80,12 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
 
     const room = new Room({
       adaptiveStream: false,
-      dynacast: true,
+      dynacast: false,
       audioCaptureDefaults: {
         echoCancellation: true,
         noiseSuppression: this.ancEnabled,
         autoGainControl: this.ancEnabled,
-        voiceIsolation: this.ancEnabled,
         channelCount: 1,
-        sampleRate: 48000,
       },
       publishDefaults: {
         audioPreset: AudioPresets.speech,
@@ -187,7 +181,6 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     document.body.appendChild(el);
     this.remoteTracks.set(uid, { track: remoteTrack, el });
     this.applySelectiveVolumesAndDucking();
-    this.attachRemoteToRecordingMix(uid, remoteTrack);
   }
 
   private removeRemoteTrack(uid: string) {
@@ -202,16 +195,6 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         // ignore
       }
       this.remoteTracks.delete(uid);
-    }
-    const recNode = this.recRemoteNodes.get(uid);
-    if (recNode) {
-      try {
-        recNode.src.disconnect();
-        recNode.gain.disconnect();
-      } catch {
-        // ignore
-      }
-      this.recRemoteNodes.delete(uid);
     }
   }
 
@@ -260,15 +243,13 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     let track: LocalAudioTrack | null = null;
     let lastErr: unknown = null;
 
-    // Stage 1: Native LiveKit hardware-processed speech track (AEC3 + NS + AGC + OS Voice Isolation)
+    // Stage 1: Standard hardware AEC3 + NS + AGC speech track (do NOT set voiceIsolation, which disables NS on some browsers)
     try {
       track = await createLocalAudioTrack({
         echoCancellation: true,
         noiseSuppression: this.ancEnabled,
         autoGainControl: this.ancEnabled,
-        voiceIsolation: this.ancEnabled,
         channelCount: 1,
-        sampleRate: 48000,
       });
     } catch (err1) {
       lastErr = err1;
@@ -376,7 +357,6 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
             echoCancellation: true,
             noiseSuppression: this.ancEnabled,
             autoGainControl: this.ancEnabled,
-            voiceIsolation: this.ancEnabled,
           })
           .catch(() => {});
       }
@@ -414,57 +394,19 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         vol = 0.25;
       }
       entry.track.setVolume(vol);
-
-      const recNode = this.recRemoteNodes.get(uid);
-      if (recNode && this.recCtx) {
-        const isPublic = peer.targetMode === 'all' && !peer.isMuted ? 1.0 : 0.0;
-        recNode.gain.gain.setTargetAtTime(isPublic, this.recCtx.currentTime, 0.03);
-      }
     }
   }
 
-  private attachRemoteToRecordingMix(uid: string, remoteTrack: RemoteAudioTrack) {
-    if (!this.recCtx || !this.recDest || this.recRemoteNodes.has(uid)) return;
-    try {
-      const mst = remoteTrack.mediaStreamTrack;
-      if (!mst) return;
-      const src = this.recCtx.createMediaStreamSource(new MediaStream([mst]));
-      const gain = this.recCtx.createGain();
-      const peer = this.peers.find((p) => p.participantId === uid);
-      gain.gain.value = !peer || (peer.targetMode === 'all' && !peer.isMuted) ? 1.0 : 0.0;
-      src.connect(gain);
-      gain.connect(this.recDest);
-      this.recRemoteNodes.set(uid, { src, gain });
-    } catch {
-      // ignore individual remote mix failure
-    }
-  }
-
+  /**
+   * Records local voice track directly via MediaRecorder with ZERO AudioContext / createMediaStreamSource!
+   * Avoids Chromium's WebAudio-vs-WebRTC AEC3 bug that causes loud static/brrrr buzz.
+   */
   startClassAudioRecording(): boolean {
     const mst = this.localTrack?.mediaStreamTrack;
     if (!mst || this.audioRecorder) return false;
     if (typeof MediaRecorder === 'undefined') return false;
     try {
-      let recordStream: MediaStream = new MediaStream([mst]);
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        if (ctx.state === 'suspended') {
-          void ctx.resume().catch(() => {});
-        }
-        const dest = ctx.createMediaStreamDestination();
-        const localSrc = ctx.createMediaStreamSource(new MediaStream([mst]));
-        localSrc.connect(dest);
-        this.recCtx = ctx;
-        this.recDest = dest;
-        for (const [uid, entry] of this.remoteTracks.entries()) {
-          this.attachRemoteToRecordingMix(uid, entry.track);
-        }
-        recordStream = dest.stream;
-      }
-
+      const recordStream = new MediaStream([mst]);
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/webm')
@@ -472,7 +414,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         : '';
       const rec = new MediaRecorder(recordStream, {
         ...(mimeType ? { mimeType } : {}),
-        audioBitsPerSecond: 36_000,
+        audioBitsPerSecond: 32_000,
       });
       this.audioRecChunks = [];
       this.audioRecStartedAt = Date.now();
@@ -497,33 +439,15 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     this.audioRecorder = null;
     const startedAt = this.audioRecStartedAt;
     const durationMs = Math.max(500, Date.now() - startedAt);
-    const cleanupMix = () => {
-      for (const node of this.recRemoteNodes.values()) {
-        try {
-          node.src.disconnect();
-          node.gain.disconnect();
-        } catch {
-          // ignore
-        }
-      }
-      this.recRemoteNodes.clear();
-      if (this.recCtx) {
-        void this.recCtx.close().catch(() => {});
-        this.recCtx = null;
-      }
-      this.recDest = null;
-    };
     return new Promise((resolve) => {
       rec.onstop = () => {
         const blob = new Blob(this.audioRecChunks, { type: rec.mimeType || 'audio/webm' });
         this.audioRecChunks = [];
-        cleanupMix();
         resolve(blob.size > 0 ? { blob, startedAt, durationMs } : null);
       };
       try {
         rec.stop();
       } catch {
-        cleanupMix();
         resolve(null);
       }
     });
@@ -546,20 +470,6 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
       this.audioRecorder = null;
       this.audioRecChunks = [];
     }
-    for (const node of this.recRemoteNodes.values()) {
-      try {
-        node.src.disconnect();
-        node.gain.disconnect();
-      } catch {
-        // ignore
-      }
-    }
-    this.recRemoteNodes.clear();
-    if (this.recCtx) {
-      void this.recCtx.close().catch(() => {});
-      this.recCtx = null;
-    }
-    this.recDest = null;
 
     for (const uid of Array.from(this.remoteTracks.keys())) {
       this.removeRemoteTrack(uid);

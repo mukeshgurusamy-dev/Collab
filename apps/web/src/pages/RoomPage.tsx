@@ -253,7 +253,7 @@ export default function RoomPage() {
   const [micMuted, setMicMuted] = useState(true);
   const [voiceSpeaking, setVoiceSpeaking] = useState(false);
   const [voiceMicLevel, setVoiceMicLevel] = useState(0);
-  const [voicePttMode, setVoicePttMode] = useState(true);
+  const [voicePttMode, setVoicePttMode] = useState(false);
   const [voiceTargetMode, setVoiceTargetMode] = useState<VoiceTargetMode>('all');
   const [voiceTargetIds, setVoiceTargetIds] = useState<string[]>([]);
   const [voicePeers, setVoicePeers] = useState<VoicePeerSnapshot[]>([]);
@@ -1666,9 +1666,10 @@ export default function RoomPage() {
               await lkEngine.start();
               engine = lkEngine;
               usingLiveKit = true;
-            } catch {
+            } catch (lkErr) {
+              console.error('[Collab LiveKit Voice] Falling back to P2P:', lkErr);
               lkEngine.destroy();
-              // Seamlessly fall back to Join-First P2P WebRTC if self-hosted LiveKit server is offline
+              // Seamlessly fall back to Join-First P2P WebRTC if LiveKit SFU is unreachable
             }
           }
         }
@@ -1680,22 +1681,26 @@ export default function RoomPage() {
         engine = new SelectiveVoiceEngine(store.me.id, store.me.role, callbacks, engineOptions);
         await engine.start();
       }
+      const startMuted = voicePttMode;
       engine.setAudioPreferences({
         spatialEnabled: voiceSpatial,
         priorityDuckingEnabled: voiceDucking,
       });
       engine.setTarget(initialMode, voiceTargetIds);
-      engine.setMuted(true);
+      engine.setMuted(startMuted);
       voiceEngineRef.current = engine;
 
       setVoiceTargetMode(initialMode);
-      setMicMuted(true);
+      setMicMuted(startMuted);
       setVoiceJoined(true);
       sendWs({
         type: 'VOICE_JOIN',
         targetMode: initialMode,
         targetIds: voiceTargetIds,
       });
+      if (!startMuted) {
+        sendWs({ type: 'VOICE_STATE_UPDATE', isMuted: false });
+      }
       engine.syncRoomState(voicePeers, voiceAllowStudentsAll);
       if (store.me.role === 'creator') {
         const startedRec = engine.startClassAudioRecording();
@@ -1703,8 +1708,8 @@ export default function RoomPage() {
       }
       store.setBannerNotice(
         store.me.role === 'creator'
-          ? `Joined ${usingLiveKit ? 'LiveKit HD' : 'Studio'} Voice (Hold SPACE to talk · Public class audio auto-saved for Replay).`
-          : `Joined ${usingLiveKit ? 'LiveKit HD' : 'Studio'} Voice (Hold SPACE to talk or switch to Open Mic).`
+          ? `Joined ${usingLiveKit ? 'LiveKit HD' : 'Studio'} Voice (${startMuted ? 'Hold SPACE to talk' : 'Mic Live — tap Muted/Live to toggle'} · Public audio saved for Replay).`
+          : `Joined ${usingLiveKit ? 'LiveKit HD' : 'Studio'} Voice (${startMuted ? 'Hold SPACE to talk' : 'Mic Live — tap Live/Muted to toggle'}).`
       );
     } catch (err) {
       const msg =

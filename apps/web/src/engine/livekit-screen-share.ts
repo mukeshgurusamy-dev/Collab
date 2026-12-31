@@ -89,18 +89,16 @@ export class LiveKitScreenShareEngine {
       });
     }
 
+    // Disable adaptiveStream/dynacast/simulcast for single screen share so LiveKit SFU NEVER pauses
+    // frames due to 0x0 flex-mount ResizeObserver races — every viewer gets the very first VP8 keyframe immediately!
     const room = new Room({
-      adaptiveStream: true,
-      dynacast: true,
+      adaptiveStream: false,
+      dynacast: false,
       publishDefaults: {
         videoCodec: 'vp8',
-        simulcast: true,
+        simulcast: false,
         degradationPreference: 'maintain-resolution',
-        screenShareEncoding: ScreenSharePresets.h1080fps15.encoding,
-        screenShareSimulcastLayers: [
-          ScreenSharePresets.h360fps15,
-          ScreenSharePresets.h720fps15,
-        ],
+        screenShareEncoding: ScreenSharePresets.h720fps15.encoding,
       },
     });
     this.room = room;
@@ -111,13 +109,9 @@ export class LiveKitScreenShareEngine {
       await room.localParticipant.publishTrack(this.localVideoTrack, {
         source: Track.Source.ScreenShare,
         videoCodec: 'vp8',
-        simulcast: true,
+        simulcast: false,
         degradationPreference: 'maintain-resolution',
-        screenShareEncoding: ScreenSharePresets.h1080fps15.encoding,
-        screenShareSimulcastLayers: [
-          ScreenSharePresets.h360fps15,
-          ScreenSharePresets.h720fps15,
-        ],
+        screenShareEncoding: ScreenSharePresets.h720fps15.encoding,
       });
 
       if (this.localAudioTrack) {
@@ -178,8 +172,8 @@ export class LiveKitScreenShareEngine {
   }): Promise<void> {
     setLogLevel(LogLevel.warn);
     const room = new Room({
-      adaptiveStream: true,
-      dynacast: true,
+      adaptiveStream: false,
+      dynacast: false,
     });
     this.room = room;
 

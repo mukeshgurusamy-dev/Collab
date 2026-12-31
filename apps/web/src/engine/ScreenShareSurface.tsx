@@ -44,7 +44,7 @@ export default function ScreenShareSurface({
 
   const hasLiveKitVideo = Boolean(livekitTracks?.videoTrack);
 
-  // 1. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — enables AdaptiveStream & hardware VP8 decode
+  // 1. Official LiveKit video attachment (`vTrack.attach(videoEl)`) — explicit play on loadedmetadata/canplay
   useEffect(() => {
     const vid = liveVideoRef.current;
     const vTrack = livekitTracks?.videoTrack;
@@ -53,9 +53,17 @@ export default function ScreenShareSurface({
     vTrack.attach(vid);
     vid.muted = true; // Audio travels on separate <audio> track -> video autoplay can NEVER be blocked!
     setIsPlaying(true);
-    void vid.play().catch(() => {});
+
+    const tryPlay = () => {
+      void vid.play().catch(() => {});
+    };
+    tryPlay();
+    vid.addEventListener('loadedmetadata', tryPlay);
+    vid.addEventListener('canplay', tryPlay);
 
     return () => {
+      vid.removeEventListener('loadedmetadata', tryPlay);
+      vid.removeEventListener('canplay', tryPlay);
       try {
         vTrack.detach(vid);
       } catch {
@@ -218,8 +226,8 @@ export default function ScreenShareSurface({
         </div>
       </div>
 
-      {/* Main Video Viewport (explicit min-height so video player NEVER collapses to 0x0!) */}
-      <div className="relative flex min-h-[240px] w-full flex-1 items-center justify-center bg-black">
+      {/* Main Video Viewport (explicit min-height + absolute inset-0 video so player NEVER collapses to 0x0!) */}
+      <div className="relative flex min-h-[240px] w-full flex-1 items-center justify-center overflow-hidden bg-black">
         {hasLiveKitVideo || stream ? (
           <video
             ref={liveVideoRef}
@@ -227,7 +235,7 @@ export default function ScreenShareSurface({
             playsInline
             muted={hasLiveKitVideo ? true : isCreator || isMuted}
             onClick={togglePlayPause}
-            className="h-full w-full cursor-pointer object-contain"
+            className="absolute inset-0 h-full w-full cursor-pointer object-contain"
           />
         ) : (
           <div className="flex flex-col items-center gap-2 text-center text-xs text-zinc-400">

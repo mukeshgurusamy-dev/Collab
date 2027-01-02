@@ -1,13 +1,13 @@
-# All-in-One Oracle Cloud Always-Free ARM64 Stack (`VM.Standard.A1.Flex`: 4 OCPU / 24 GB RAM / 200 GB SSD / 10 TB egress)
-# Runs: LiveKit SFU + Garage S3 (200 GB SSD) + Caddy Auto-HTTPS + Redis (with 3 GB anti-idle cache)
+# All-in-One Oracle Cloud Always-Free ARM64 Stack (`VM.Standard.A1.Flex`: 2 OCPU / 12 GB RAM / 200 GB SSD / 10 TB egress)
+# Runs: LiveKit SFU + Garage S3 (200 GB SSD) + Caddy Auto-HTTPS + Redis (with 1.5 GB anti-idle cache)
 
 services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
     network_mode: host
-    # 3 GB maxmemory cache keeps RAM usage safely > 10% of 24 GB so Oracle's 7-day idle reclamation never triggers
-    command: ["redis-server", "--bind", "127.0.0.1", "--port", "6379", "--maxmemory", "3gb", "--maxmemory-policy", "allkeys-lru", "--appendonly", "no"]
+    # 1.5 GB maxmemory cache keeps RAM usage safely > 10% of 12 GB so Oracle's 7-day idle reclamation never triggers
+    command: ["redis-server", "--bind", "127.0.0.1", "--port", "6379", "--maxmemory", "1500mb", "--maxmemory-policy", "allkeys-lru", "--appendonly", "no"]
 
   livekit:
     image: livekit/livekit-server:latest

@@ -12,7 +12,11 @@ export function useVisualViewport() {
     const vv = window.visualViewport;
 
     const update = () => {
-      const h = vv ? vv.height : window.innerHeight;
+      // Skip shrinking --vvh when user is pinch-zooming (vv.scale > 1.01) so layout isn't crushed
+      const h =
+        vv && vv.scale <= 1.01
+          ? vv.height
+          : window.innerHeight;
       if (Number.isFinite(h) && h > 0) {
         root.style.setProperty('--vvh', `${Math.round(h)}px`);
       }

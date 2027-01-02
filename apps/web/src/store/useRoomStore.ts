@@ -303,18 +303,31 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         docId: pDocId,
         page: pPage,
       };
-      // Preserve an editor/student's existing personal multi-grid layout on reconnect/re-hydration
-      const hasExistingPersonalMultiGrid = !isCreatorRole && Boolean(prev.me) && prev.panelCount > 1;
+      // Preserve an editor/student's existing personal layout (1-grid Free View OR multi-grid) on reconnect
+      const hasExistingPersonalLayout =
+        !isCreatorRole && Boolean(prev.me) && (!prev.followPresenter || prev.panelCount > 1);
       const nextPanelCount = isCreatorRole
         ? pCount
-        : hasExistingPersonalMultiGrid
+        : hasExistingPersonalLayout
         ? prev.panelCount
         : 1;
       const nextPanels: PanelConfig[] = isCreatorRole
         ? pPanels
-        : hasExistingPersonalMultiGrid
+        : hasExistingPersonalLayout
         ? prev.panels.map((p, i) => (i === 0 && prev.followPresenter ? leadPanel : p))
         : [leadPanel];
+      // Preserve any client-local Private File operations (`private:*`) across WS reconnects!
+      const preservedPrivateOps = prev.operations.filter((o) => o.docId.startsWith('private:'));
+      const serverOps = (s.operations ?? []).map((o: any) => ({
+        seq: o.seq,
+        opId: o.op_id,
+        authorId: o.author_id,
+        docId: o.doc_id,
+        docVersion: o.doc_version,
+        page: o.page,
+        kind: o.kind,
+        payload: typeof o.payload_json === 'string' ? JSON.parse(o.payload_json) : o.payload,
+      }));
       return {
         me: s.me,
         draftMode: nextDraftMode,
@@ -324,24 +337,15 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
         docCollab: s.docCollab ?? {},
         panelCount: nextPanelCount,
         panels: nextPanels,
-        activeDocId: pDocId,
-        activePage: pPage,
+        activeDocId: nextPanels[0]?.docId ?? pDocId,
+        activePage: nextPanels[0]?.page ?? pPage,
         presenterPanelCount: pCount,
         presenterPanels: pPanels.map((p) => ({ ...p })),
         boardTemplate: (s.boardTemplate as BoardTemplate) ?? 'blank',
         presenterScrolls: s.presenterScrolls ?? {},
         presenterDocId: pDocId,
         presenterPage: pPage,
-        operations: (s.operations ?? []).map((o: any) => ({
-          seq: o.seq,
-          opId: o.op_id,
-          authorId: o.author_id,
-          docId: o.doc_id,
-          docVersion: o.doc_version,
-          page: o.page,
-          kind: o.kind,
-          payload: typeof o.payload_json === 'string' ? JSON.parse(o.payload_json) : o.payload,
-        })),
+        operations: [...serverOps, ...preservedPrivateOps],
         questions: s.questions ?? [],
         replies: s.replies ?? [],
         connectionState: s.status === 'ended' ? 'ended' : 'saved',
@@ -546,13 +550,22 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
     set((state) => {
       const nextDocs = state.documents.filter((d) => d.id !== docId);
       const fallbackId = nextDocs[0]?.id ?? 'wb-default';
+      const nextStagedEdits = { ...state.stagedDocEdits };
+      delete nextStagedEdits[docId];
       return {
         documents: nextDocs,
         activeDocId: state.activeDocId === docId ? fallbackId : state.activeDocId,
         activePage: state.activeDocId === docId ? 1 : state.activePage,
+        presenterDocId: state.presenterDocId === docId ? fallbackId : state.presenterDocId,
+        presenterPage: state.presenterDocId === docId ? 1 : state.presenterPage,
+        presenterPanels: state.presenterPanels.map((p) =>
+          p.docId === docId ? { ...p, docId: fallbackId, page: 1 } : p
+        ),
         panels: state.panels.map((p) =>
           p.docId === docId ? { ...p, docId: fallbackId, page: 1 } : p
         ),
+        stagedOps: state.stagedOps.filter((o) => o.docId !== docId),
+        stagedDocEdits: nextStagedEdits,
       };
     }),
 
@@ -691,6 +704,10 @@ export const useRoomStore = create<RoomStoreState>((set) => ({
   resetRoomState: () =>
     set({
       tool: 'pen',
+      color: '#18181B',
+      strokeSize: 4,
+      fontSize: 18,
+      boardTheme: 'paper',
       boardTemplate: 'blank',
       connectionState: 'connecting',
       followPresenter: true,

@@ -763,7 +763,7 @@ export default function AnnotationCanvas({
       if (!ed) return;
       const trimmed = ed.value.trim();
       if (trimmed) {
-        const { draftMode: isDraft, me } = useRoomStore.getState();
+        const { draftMode: _rawDraft, me } = useRoomStore.getState(); const isDraft = Boolean(_rawDraft && !docId.startsWith('private:'));
         if (ed.mode === 'create') {
           const opId = crypto.randomUUID();
           const payload = {
@@ -909,7 +909,7 @@ export default function AnnotationCanvas({
         if (hits.length > 0) {
           const opId = crypto.randomUUID();
           const payload = { targetOpIds: hits.map((h) => h.opId) };
-          const { draftMode: isDraft, me } = useRoomStore.getState();
+          const { draftMode: _rawDraft, me } = useRoomStore.getState(); const isDraft = Boolean(_rawDraft && !docId.startsWith('private:'));
           const newOp = {
             seq: -1,
             opId,
@@ -1016,7 +1016,7 @@ export default function AnnotationCanvas({
       const now = performance.now();
       const pt = normalize(e.clientX, e.clientY, e.pressure);
 
-      const isDraft = useRoomStore.getState().draftMode;
+      const isDraft = Boolean(useRoomStore.getState().draftMode && !docId.startsWith('private:'));
 
       if (
         (tool === 'laser' || (canEdit && !isDraft)) &&
@@ -1076,7 +1076,7 @@ export default function AnnotationCanvas({
       payload: unknown
     ) => {
       const opId = crypto.randomUUID();
-      const { draftMode: isDraft, me } = useRoomStore.getState();
+      const { draftMode: _rawDraft, me } = useRoomStore.getState(); const isDraft = Boolean(_rawDraft && !docId.startsWith('private:'));
       const newOp = {
         seq: -1,
         opId,
@@ -1110,7 +1110,7 @@ export default function AnnotationCanvas({
         return;
       }
       activePointerIdRef.current = null;
-      const isDraft = useRoomStore.getState().draftMode;
+      const isDraft = Boolean(useRoomStore.getState().draftMode && !docId.startsWith('private:'));
       if (draggingOpRef.current) {
         const { op, dx, dy } = draggingOpRef.current;
         draggingOpRef.current = null;
@@ -1284,7 +1284,7 @@ export default function AnnotationCanvas({
           const anchorY = hitBox ? hitBox.minY : 0.1;
 
           const commitStyleChange = (patch: { size?: number; fontSize?: number; color?: string }) => {
-            const { draftMode: isDraft, me } = useRoomStore.getState();
+            const { draftMode: _rawDraft, me } = useRoomStore.getState(); const isDraft = Boolean(_rawDraft && !docId.startsWith('private:'));
             const opId = crypto.randomUUID();
             const payload = { targetOpId: selOp.opId, ...patch };
             const newOp = {
@@ -1416,7 +1416,7 @@ export default function AnnotationCanvas({
             e.stopPropagation();
             const trimmed = textEditor.value.trim();
             if (trimmed) {
-              const { draftMode: isDraft, me } = useRoomStore.getState();
+              const { draftMode: _rawDraft, me } = useRoomStore.getState(); const isDraft = Boolean(_rawDraft && !docId.startsWith('private:'));
               const opId = crypto.randomUUID();
               if (textEditor.mode === 'create') {
                 const payload = {

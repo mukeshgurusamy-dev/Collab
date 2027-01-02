@@ -188,9 +188,15 @@ export default function VideoSurface({
               if (syncState) {
                 const rate = syncState.playbackRate ?? 1;
                 el.playbackRate = rate;
-                const elapsed = syncState.updatedAt
-                  ? Math.max(0, (Date.now() - syncState.updatedAt) / 1000)
-                  : 0;
+                const refTs =
+                  typeof syncState.serverTime === 'number' && syncState.serverTime > 0
+                    ? syncState.serverTime
+                    : syncState.updatedAt;
+                const nowRef =
+                  typeof syncState.serverTime === 'number' && syncState.serverTime > 0
+                    ? getServerNow()
+                    : Date.now();
+                const elapsed = refTs ? Math.max(0, (nowRef - refTs) / 1000) : 0;
                 el.currentTime = syncState.currentTime + (syncState.isPlaying ? elapsed * rate : 0);
               }
               void el

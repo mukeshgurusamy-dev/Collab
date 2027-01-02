@@ -43,8 +43,10 @@ export default function AttachmentPreview({ roomId, r2Key }: AttachmentPreviewPr
 
   return (
     <a
-      href={url}
+      href={`${url}&download=1`}
       download={displayName}
+      target="_blank"
+      rel="noopener noreferrer"
       className="mt-2 inline-flex max-w-full cursor-pointer items-center gap-2 rounded-md border border-[#E2DFD7] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181B] hover:bg-[#F1EFEA] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
     >
       <FileText className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />

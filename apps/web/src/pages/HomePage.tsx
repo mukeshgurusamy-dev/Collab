@@ -270,7 +270,7 @@ const FAQS = [
 export default function HomePage() {
   const navigate = useNavigate();
   const { promptInstall } = usePwaInstall();
-  const [hasRealVideo, setHasRealVideo] = useState(true);
+  const [hasRealVideo, setHasRealVideo] = useState(false);
   const [chapterIdx, setChapterIdx] = useState(0);
   const [isPlayingTour, setIsPlayingTour] = useState(false);
   const [chapterProgress, setChapterProgress] = useState(0);

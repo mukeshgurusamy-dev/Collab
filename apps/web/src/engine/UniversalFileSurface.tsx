@@ -296,14 +296,15 @@ export default function UniversalFileSurface({
       activeBoardTool === 'text' ||
       activeBoardTool === 'eraser' ||
       activeBoardTool === 'laser' ||
-      activeBoardTool === 'ask_pin'
+      activeBoardTool === 'ask_pin' ||
+      (activeBoardTool === 'select' && (kind === 'pdf' || kind === 'image'))
     ) {
       setDrawLayerActive(true);
       setShowInkOverlay(true);
     } else if (activeBoardTool === 'select') {
       setDrawLayerActive(false);
     }
-  }, [activeBoardTool, canAnnotate]);
+  }, [activeBoardTool, canAnnotate, kind]);
   const [busActiveLines, setBusActiveLines] = useState<
     Array<{ participantId: string; displayName: string; role: string; line: number; isMe?: boolean }>
   >(() =>
@@ -579,7 +580,9 @@ export default function UniversalFileSurface({
     setLoading(true);
     (async () => {
       try {
-        const res = await fetch(url, { credentials: 'include' });
+        const res = await fetch(url, {
+          credentials: url.startsWith('blob:') ? 'omit' : 'same-origin',
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         if (kind === 'docx') {
@@ -600,7 +603,14 @@ export default function UniversalFileSurface({
             </style></head><body>${htmlRes.value}</body></html>`;
             setDocxHtml(safeDoc);
             setOriginalText(rawRes.value);
-            setTextContent(rawRes.value);
+            const live = syncedEditRef.current ?? (docId ? getEphemeralDocEdit(docId) : undefined);
+            if (live && typeof live.textContent === 'string') {
+              hadSyncedEditRef.current = true;
+              setTextContent(live.textContent);
+              setIsDirty(live.textContent !== rawRes.value);
+            } else {
+              setTextContent(rawRes.value);
+            }
           }
         } else if (kind === 'xlsx') {
           const blob = await res.blob();
@@ -611,7 +621,14 @@ export default function UniversalFileSurface({
               r.map((cell) => (cell === null || cell === undefined ? '' : String(cell)))
             );
             setOriginalRows(normalized);
-            setTableRows(normalized.map((r) => [...r]));
+            const live = syncedEditRef.current ?? (docId ? getEphemeralDocEdit(docId) : undefined);
+            if (live && Array.isArray(live.tableRows) && live.tableRows.length > 0) {
+              hadSyncedEditRef.current = true;
+              setTableRows(live.tableRows.map((r) => [...r]));
+              setIsDirty(true);
+            } else {
+              setTableRows(normalized.map((r) => [...r]));
+            }
           }
         } else if (kind === 'csv') {
           const raw = await res.text();
@@ -619,7 +636,14 @@ export default function UniversalFileSurface({
           const parsed = parseCsvRows(raw, delimiter);
           if (!cancelled) {
             setOriginalRows(parsed);
-            setTableRows(parsed.map((r) => [...r]));
+            const live = syncedEditRef.current ?? (docId ? getEphemeralDocEdit(docId) : undefined);
+            if (live && Array.isArray(live.tableRows) && live.tableRows.length > 0) {
+              hadSyncedEditRef.current = true;
+              setTableRows(live.tableRows.map((r) => [...r]));
+              setIsDirty(true);
+            } else {
+              setTableRows(parsed.map((r) => [...r]));
+            }
           }
         } else {
           const raw = await res.text();

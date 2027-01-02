@@ -1002,7 +1002,7 @@ export async function buildStudyPackZip(
   const fetchMediaBytes = async (r2Key: string): Promise<Uint8Array | null> => {
     try {
       const res = await fetch(`/api/rooms/${roomId}/media?key=${encodeURIComponent(r2Key)}`, {
-        credentials: 'include',
+        credentials: 'same-origin',
       });
       if (!res.ok) return null;
       return new Uint8Array(await res.arrayBuffer());
@@ -1256,12 +1256,41 @@ export async function buildStudyPackZip(
 
   if (chunksToBundle.length > 0 || audioClipsToBundle.length > 0) {
     onProgress?.(92, 'Bundling selected recordings...');
-    for (const chunk of chunksToBundle) {
-      const bytes = await fetchMediaBytes(chunk.r2_key);
-      if (bytes) {
+    // Group chunks by presenter_id (preserving ascending chunk_index order) and concatenate into
+    // single, self-contained VLC-playable .mp4 / .webm files (chunks 2..N are headerless fragments!)
+    const sortedChunks = [...chunksToBundle].sort((a, b) => a.chunk_index - b.chunk_index);
+    const groups = new Map<string, typeof sortedChunks>();
+    for (const ch of sortedChunks) {
+      const pid = String((ch as { presenter_id?: string }).presenter_id || 'presenter');
+      const arr = groups.get(pid) ?? [];
+      arr.push(ch);
+      groups.set(pid, arr);
+    }
+    let sessionNum = 0;
+    for (const [, grp] of groups.entries()) {
+      sessionNum++;
+      const buffers: Uint8Array[] = [];
+      let totalLen = 0;
+      for (const chunk of grp) {
+        const bytes = await fetchMediaBytes(chunk.r2_key);
+        if (bytes && bytes.byteLength > 0) {
+          buffers.push(bytes);
+          totalLen += bytes.byteLength;
+        }
+      }
+      if (totalLen > 0) {
+        const merged = new Uint8Array(totalLen);
+        let offset = 0;
+        for (const b of buffers) {
+          merged.set(b, offset);
+          offset += b.byteLength;
+        }
+        const firstKey = grp[0]?.r2_key?.toLowerCase() ?? '';
+        const firstMime = String((grp[0] as { mime_type?: string }).mime_type ?? '').toLowerCase();
+        const ext = firstKey.endsWith('.mp4') || firstMime.includes('mp4') ? 'mp4' : 'webm';
         addUniqueEntry(
-          `3. Recordings/screenshare-part-${String(chunk.chunk_index + 1).padStart(3, '0')}.webm`,
-          bytes
+          `3. Recordings/Screen-Recording-${String(sessionNum).padStart(2, '0')}.${ext}`,
+          merged
         );
       }
     }

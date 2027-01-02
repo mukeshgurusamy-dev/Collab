@@ -462,8 +462,10 @@ function PanelGrid({
   const renderPanelCard = (panel: PanelConfig, idx: number, style?: React.CSSProperties) => {
         const doc = documents.find((d) => d.id === panel.docId) ?? documents[0];
         if (!doc) return null;
-        const isMediaViewOnly = doc.kind === 'video';
-        const isPrimaryLiveGrid = panel.panelId === 'p1' || idx === 0;
+        const isMediaViewOnly =
+          doc.kind === 'video' || doc.id.startsWith('__screen_share__:');
+        const isPrimaryLiveGrid =
+          panel.panelId === 'p1' || panels[0]?.panelId === panel.panelId;
         const collab = docCollab[doc.id] ?? {
           mode: 'turn_taking' as const,
           holderId: null,

@@ -439,7 +439,7 @@ export default function ScreenShareSurface({
         try {
           const res = await fetch(
             `/api/rooms/${roomId}/media?key=${encodeURIComponent(chunk.r2Key)}`,
-            { credentials: 'include' }
+            { credentials: 'same-origin' }
           );
           if (!res.ok) break;
           const buf = await res.arrayBuffer();
@@ -614,7 +614,8 @@ export default function ScreenShareSurface({
 
     // Fallback path for browsers without WebM MSE
     if (fallbackBlobsRef.current.length > 0) {
-      const blob = new Blob(fallbackBlobsRef.current, { type: 'video/webm' });
+      const detectedType = fallbackBlobsRef.current[0]?.type || 'video/webm';
+      const blob = new Blob(fallbackBlobsRef.current, { type: detectedType });
       const nextUrl = URL.createObjectURL(blob);
       const prev = fallbackBlobUrlRef.current;
       fallbackBlobUrlRef.current = nextUrl;

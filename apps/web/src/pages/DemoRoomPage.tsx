@@ -20,7 +20,7 @@ export default function DemoRoomPage() {
   const [demoNotes, setDemoNotes] = useState('');
   const [tab, setTab] = useState<'qa' | 'notes'>('qa');
   const [showDrawer, setShowDrawer] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth >= 768
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
   );
 
   const demoQuestions = store.questions.filter((q) => q.doc_id === 'demo-wb');

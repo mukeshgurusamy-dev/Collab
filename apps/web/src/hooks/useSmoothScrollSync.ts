@@ -124,7 +124,7 @@ export function useSmoothScrollSync({
         if (
           (maxY > 0 && Math.abs(diffY) > maxY * 0.65) ||
           (maxX > 0 && Math.abs(diffX) > maxX * 0.65) ||
-          (Math.abs(diffY) < 0.6 && Math.abs(diffX) < 0.6 && now - targetUpdatedAt > 90)
+          (Math.abs(diffY) < 1.25 && Math.abs(diffX) < 1.25 && now - targetUpdatedAt > 90)
         ) {
           el.scrollTop = targetY;
           el.scrollLeft = targetX;
@@ -132,9 +132,18 @@ export function useSmoothScrollSync({
           return;
         }
 
+        const prevTop = el.scrollTop;
+        const prevLeft = el.scrollLeft;
         const alpha = 1 - Math.exp(-48 * dt);
         el.scrollTop += diffY * alpha;
         el.scrollLeft += diffX * alpha;
+        // Stop spinning on 1x DPR monitors where sub-pixel scrollTop truncates to 0
+        if (el.scrollTop === prevTop && el.scrollLeft === prevLeft && now - targetUpdatedAt > 90) {
+          el.scrollTop = targetY;
+          el.scrollLeft = targetX;
+          rafId = 0;
+          return;
+        }
         rafId = requestAnimationFrame(step);
       };
       rafId = requestAnimationFrame(step);

@@ -50,9 +50,27 @@ export default function ExportPage() {
 
   useEffect(() => {
     if (!snapshot?.mediaExpiresAt || snapshot.mediaPurgedAt) return;
-    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    let refreshedAfterExpiry = false;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+      if (now >= snapshot.mediaExpiresAt! && !refreshedAfterExpiry) {
+        refreshedAfterExpiry = true;
+        window.setTimeout(async () => {
+          try {
+            const res = await fetch(`/api/rooms/${roomId}/export`, { credentials: 'same-origin' });
+            if (res.ok) {
+              const fresh = (await res.json()) as ExportSnapshot;
+              setSnapshot(fresh);
+            }
+          } catch {
+            // ignore
+          }
+        }, 2500);
+      }
+    }, 1000);
     return () => window.clearInterval(id);
-  }, [snapshot?.mediaExpiresAt, snapshot?.mediaPurgedAt]);
+  }, [roomId, snapshot?.mediaExpiresAt, snapshot?.mediaPurgedAt]);
 
   const handlePurgeNow = async () => {
     if (!snapshot?.isCreator || purging) return;

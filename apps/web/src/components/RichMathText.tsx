@@ -12,7 +12,8 @@ interface MathSegment {
 
 function splitMathSegments(input: string): MathSegment[] {
   const segments: MathSegment[] = [];
-  const regex = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  // Avoid matching plain currency amounts like "$15 and $20" or escaped "\$"
+  const regex = /\$\$([\s\S]+?)\$\$|(?<!\\)\$(?!\s)(?![0-9]+(?:\.[0-9]+)?(?:\s|[.,;!?)]|$))([^$\n]+?)(?<!\s)(?<!\\)\$/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 

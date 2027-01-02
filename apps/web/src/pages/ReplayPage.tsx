@@ -421,7 +421,7 @@ export default function ReplayPage() {
 
     (async () => {
       try {
-        const res = await fetch(url, { credentials: 'include' });
+        const res = await fetch(url, { credentials: 'same-origin' });
         if (!res.ok) throw new Error('fetch failed');
         if (isExcel) {
           const blob = await res.blob();
@@ -940,6 +940,7 @@ export default function ReplayPage() {
               preload="auto"
               onLoadedMetadata={(e) => {
                 const dur = e.currentTarget.duration;
+                e.currentTarget.playbackRate = speed;
                 if (Number.isFinite(dur) && dur > 0) {
                   const startOffset = activeClipRange?.startMs ?? 0;
                   setDecodedAudioMs((prev) => Math.max(prev, startOffset + Math.round(dur * 1000)));
@@ -950,6 +951,9 @@ export default function ReplayPage() {
                     );
                     pendingAudioSeekSecRef.current = null;
                   }
+                }
+                if (playing) {
+                  void e.currentTarget.play().catch(() => {});
                 }
               }}
               onEnded={() => {

@@ -265,6 +265,16 @@ export default function RoomPage() {
   const [voicePttMode, setVoicePttMode] = useState(false);
   const [voiceTargetMode, setVoiceTargetMode] = useState<VoiceTargetMode>('all');
   const [voiceTargetIds, setVoiceTargetIds] = useState<string[]>([]);
+  const voiceStateRef = useRef({
+    targetMode: voiceTargetMode,
+    targetIds: voiceTargetIds,
+    isMuted: micMuted,
+  });
+  voiceStateRef.current = {
+    targetMode: voiceTargetMode,
+    targetIds: voiceTargetIds,
+    isMuted: micMuted,
+  };
   const [voicePeers, setVoicePeers] = useState<VoicePeerSnapshot[]>([]);
   const [voiceAllowStudentsAll, setVoiceAllowStudentsAll] = useState(true);
   const [voiceSpatial, setVoiceSpatial] = useState(false);
@@ -467,17 +477,22 @@ export default function RoomPage() {
                 msg.state.me?.id &&
                 !vPeers.some((p) => p.participantId === msg.state.me.id)
               ) {
-                // Auto-restore voice presence if WebSocket briefly reconnected during an active call!
+                // Auto-restore voice presence with CURRENT whisper target & mute state (never stale mount closure!)
                 ws.send(
                   JSON.stringify({
                     type: 'VOICE_JOIN',
-                    targetMode: voiceTargetMode,
-                    targetIds: voiceTargetIds,
-                    isMuted: micMuted,
+                    targetMode: voiceStateRef.current.targetMode,
+                    targetIds: voiceStateRef.current.targetIds,
+                    isMuted: voiceStateRef.current.isMuted,
                   })
                 );
               }
               voiceEngineRef.current?.syncRoomState(vPeers, vAllow);
+            }
+            if (msg.state.lifecycle?.phase === 'warned' && msg.state.lifecycle?.autoEndAt) {
+              setRoomExpiryWarning({
+                autoEndAt: Number(msg.state.lifecycle.autoEndAt),
+              });
             }
             if (Array.isArray(msg.state.fileActivity)) {
               setFileActivity(msg.state.fileActivity);
@@ -1275,7 +1290,19 @@ export default function RoomPage() {
           setConfirmLeaveKind(null);
           return;
         }
-        // Desktop & Tablet Zen Mode shortcut: Esc toggles distraction-free Zen Mode!
+        if (e.defaultPrevented || document.fullscreenElement) return;
+        if (
+          document.querySelector(
+            '[data-panel-options-menu="true"], [data-voice-popover="true"]'
+          )
+        ) {
+          return;
+        }
+        if (focusedPanelId) {
+          setFocusedPanelId(null);
+          return;
+        }
+        // Desktop & Tablet Zen Mode shortcut: Esc toggles distraction-free Zen Mode (never while typing!)
         const activeEl = document.activeElement as HTMLElement | null;
         const isTyping =
           activeEl &&
@@ -1283,7 +1310,7 @@ export default function RoomPage() {
             activeEl.tagName === 'TEXTAREA' ||
             activeEl.tagName === 'SELECT' ||
             activeEl.isContentEditable);
-        if (!isTyping || zenMode) {
+        if (!isTyping) {
           setZenMode((z) => !z);
         }
         return;
@@ -1299,10 +1326,19 @@ export default function RoomPage() {
       ) {
         return;
       }
-      if (!s.me?.can_edit) return;
+      const viewingPrivate = Boolean(openPrivateFileRef.current);
+      if (!s.me?.can_edit && !viewingPrivate) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
+        if (viewingPrivate && openPrivateFileRef.current) {
+          const pDocId = `private:${openPrivateFileRef.current.file.id}`;
+          const lastOp = [...s.operations].reverse().find((o) => o.docId === pDocId);
+          if (lastOp) {
+            s.markOpUndone(lastOp.opId);
+          }
+          return;
+        }
         if (e.shiftKey) {
           if (!s.redoStagedOperation()) {
             sendWs({ type: 'OP_REDO', docId: s.activeDocId });
@@ -1371,12 +1407,31 @@ export default function RoomPage() {
       blob: file,
       createdAt: Date.now(),
     };
-    await savePrivateFile(record);
+    try {
+      await savePrivateFile(record);
+    } catch {
+      store.setBannerNotice('Browser local storage is full; opened private file in memory only.');
+    }
     setPrivateFiles((prev) => [record, ...prev]);
     handleOpenPrivateFile(record);
   };
 
   const handleOpenPrivateFile = (file: PrivateFileRecord) => {
+    // Hydrate any saved local private annotations from IndexedDB into store (isolated under `private:<id>`)
+    if (file.operationsJson) {
+      try {
+        const savedOps = JSON.parse(file.operationsJson);
+        if (Array.isArray(savedOps)) {
+          for (const op of savedOps) {
+            if (op && typeof op.opId === 'string') {
+              useRoomStore.getState().addOperation(op);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed local strokes
+      }
+    }
     setOpenPrivateFile((prev) => {
       if (prev) URL.revokeObjectURL(prev.objectUrl);
       return { file, objectUrl: URL.createObjectURL(file.blob) };
@@ -1456,82 +1511,156 @@ export default function RoomPage() {
       return;
     }
 
-    const CHUNK_SIZE = ROOM_LIMITS.UPLOAD_CHUNK_BYTES; // 2 MB slices keep Cloudflare Worker RAM flat!
+    const CHUNK_SIZE = ROOM_LIMITS.UPLOAD_CHUNK_BYTES; // 2 MB fallback slices keep Cloudflare Worker RAM flat!
     let r2Key = '';
+    const resolvedCt = file.type || 'application/octet-stream';
 
-    if (file.size <= CHUNK_SIZE) {
-      const uploadRes = await fetch(
-        `/api/rooms/${roomId}/media?kind=${kind}&filename=${encodeURIComponent(file.name)}`,
-        {
-          method: 'PUT',
-          credentials: 'include',
-          headers: { 'Content-Type': file.type || 'application/octet-stream' },
-          body: file,
-        }
-      );
-      if (!uploadRes.ok) {
-        const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
-        store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
-        return;
-      }
-      const data = (await uploadRes.json()) as { r2Key: string };
-      r2Key = data.r2Key;
-    } else {
-      const totalSize = file.size;
-      let offset = 0;
-      while (offset < totalSize) {
-        const end = Math.min(totalSize, offset + CHUNK_SIZE);
-        const isLast = end >= totalSize;
-        const pct = Math.min(99, Math.round((offset / totalSize) * 100));
-        store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
-
-        const qs = new URLSearchParams({
-          kind,
-          filename: file.name,
-          offset: String(offset),
-          totalSize: String(totalSize),
-          isLast: isLast ? '1' : '0',
-          ...(r2Key ? { key: r2Key } : {}),
-        });
-        const chunkRes = await fetch(`/api/rooms/${roomId}/media/chunk?${qs.toString()}`, {
+    try {
+      // 1. Primary path: Direct Browser -> Backblaze B2 / S3 Presigned PUT (0 Worker RAM, 0-100% live progress!)
+      try {
+        const preRes = await fetch(`/api/rooms/${roomId}/media/presign`, {
           method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': file.type || 'application/octet-stream' },
-          body: file.slice(offset, end),
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind,
+            filename: file.name,
+            contentType: resolvedCt,
+            sizeBytes: file.size,
+          }),
         });
-        if (!chunkRes.ok) {
-          const errData = (await chunkRes.json().catch(() => ({}))) as { error?: string };
-          store.setBannerNotice(errData.error ?? 'Chunked upload failed. Please retry.');
+        if (preRes.ok) {
+          const pre = (await preRes.json()) as
+            | { mode: 'presigned'; uploadUrl: string; r2Key: string; contentType: string }
+            | { mode: 'proxy' };
+          if (pre.mode === 'presigned' && pre.uploadUrl && pre.r2Key) {
+            store.setBannerNotice(`Uploading ${file.name} (0%)...`);
+            const directOk = await new Promise<boolean>((resolve) => {
+              const xhr = new XMLHttpRequest();
+              xhr.open('PUT', pre.uploadUrl, true);
+              xhr.withCredentials = false;
+              xhr.setRequestHeader('Content-Type', pre.contentType || resolvedCt);
+              xhr.upload.onprogress = (ev) => {
+                if (ev.lengthComputable && ev.total > 0) {
+                  const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+                  store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
+                }
+              };
+              xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300);
+              xhr.onerror = () => resolve(false);
+              xhr.onabort = () => resolve(false);
+              xhr.send(file);
+            });
+            if (directOk) {
+              r2Key = pre.r2Key;
+              store.setBannerNotice(`Uploaded ${file.name} (100%)`);
+            }
+          }
+        } else if (preRes.status === 409 || preRes.status === 413 || preRes.status === 507 || preRes.status === 403) {
+          const errData = (await preRes.json().catch(() => ({}))) as { error?: string };
+          store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
           return;
         }
-        const chunkData = (await chunkRes.json()) as { r2Key: string };
-        r2Key = chunkData.r2Key;
-        offset = end;
+      } catch {
+        // Fall through cleanly to Worker write-through upload
       }
-      store.setBannerNotice(`Uploaded ${file.name} (100%)`);
-    }
 
-    const regRes = await fetch(`/api/rooms/${roomId}/documents`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kind,
-        slotIndex,
-        title: file.name,
-        r2Key,
-        pageCount: 1,
-      }),
-    });
-    if (!regRes.ok) {
-      const errData = (await regRes.json().catch(() => ({}))) as { error?: string };
-      store.setBannerNotice(errData.error ?? 'Could not register uploaded file.');
+      // 2. Fallback path: Worker write-through (PUT /media or chunked POST /media/chunk)
+      if (!r2Key) {
+        if (file.size <= CHUNK_SIZE) {
+          store.setBannerNotice(`Uploading ${file.name} (50%)...`);
+          const uploadRes = await fetch(
+            `/api/rooms/${roomId}/media?kind=${kind}&filename=${encodeURIComponent(file.name)}`,
+            {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': resolvedCt },
+              body: file,
+            }
+          );
+          if (!uploadRes.ok) {
+            const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
+            store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
+            return;
+          }
+          const data = (await uploadRes.json()) as { r2Key: string };
+          r2Key = data.r2Key;
+          store.setBannerNotice(`Uploaded ${file.name} (100%)`);
+        } else {
+          const totalSize = file.size;
+          let offset = 0;
+          while (offset < totalSize) {
+            const end = Math.min(totalSize, offset + CHUNK_SIZE);
+            const isLast = end >= totalSize;
+            const pct = Math.min(99, Math.round((offset / totalSize) * 100));
+            store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
+
+            const qs = new URLSearchParams({
+              kind,
+              filename: file.name,
+              offset: String(offset),
+              totalSize: String(totalSize),
+              isLast: isLast ? '1' : '0',
+              ...(r2Key ? { key: r2Key } : {}),
+            });
+            const chunkRes = await fetch(`/api/rooms/${roomId}/media/chunk?${qs.toString()}`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': resolvedCt },
+              body: file.slice(offset, end),
+            });
+            if (!chunkRes.ok) {
+              const errData = (await chunkRes.json().catch(() => ({}))) as { error?: string };
+              store.setBannerNotice(errData.error ?? 'Chunked upload failed. Please retry.');
+              return;
+            }
+            const chunkData = (await chunkRes.json()) as { r2Key: string };
+            r2Key = chunkData.r2Key;
+            offset = end;
+          }
+          store.setBannerNotice(`Uploaded ${file.name} (100%)`);
+        }
+      }
+
+      let detectedPageCount = 1;
+      if (kind === 'pdf') {
+        try {
+          const pdfjsLib = await import('pdfjs-dist');
+          const buf = await file.arrayBuffer();
+          const pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+          detectedPageCount = Math.max(1, pdfDoc.numPages);
+          await pdfDoc.destroy();
+        } catch {
+          detectedPageCount = 1;
+        }
+      }
+
+      const regRes = await fetch(`/api/rooms/${roomId}/documents`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind,
+          slotIndex,
+          title: file.name,
+          r2Key,
+          pageCount: detectedPageCount,
+        }),
+      });
+      if (!regRes.ok) {
+        const errData = (await regRes.json().catch(() => ({}))) as { error?: string };
+        store.setBannerNotice(errData.error ?? 'Could not register uploaded file.');
+      }
+    } catch (err) {
+      store.setBannerNotice(
+        err instanceof Error ? `Upload failed: ${err.message}` : 'Upload failed. Please retry.'
+      );
     }
   };
 
   const handleAskQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!questionBody.trim()) return;
+    if (!questionBody.trim() && !pendingAttachmentKey) return;
     const clientTempId = crypto.randomUUID();
     myQuestionTempIdsRef.current.add(clientTempId);
     const payload = {
@@ -1543,7 +1672,7 @@ export default function RoomPage() {
       anchorX: pendingPin?.x ?? null,
       anchorY: pendingPin?.y ?? null,
       videoTimestamp: pendingVideoTs,
-      body: questionBody,
+      body: questionBody.trim() || 'Attached file',
       isAnonymous,
       attachmentR2Key: pendingAttachmentKey,
     };
@@ -1572,27 +1701,72 @@ export default function RoomPage() {
     target: 'question' | 'reply' = 'question'
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (file.size > ROOM_LIMITS.MAX_OTHER_BYTES) {
-      store.setBannerNotice('Attachment exceeds 25 MB limit.');
+      store.setBannerNotice(
+        `Attachment exceeds ${Math.round(ROOM_LIMITS.MAX_OTHER_BYTES / (1024 * 1024))} MB limit.`
+      );
       return;
     }
-    const res = await fetch(
-      `/api/rooms/${roomId}/media?kind=attachment&filename=${encodeURIComponent(file.name)}`,
-      {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
+    const resolvedCt = file.type || 'application/octet-stream';
+    try {
+      let r2Key = '';
+      try {
+        const preRes = await fetch(`/api/rooms/${roomId}/media/presign`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'attachment',
+            filename: file.name,
+            contentType: resolvedCt,
+            sizeBytes: file.size,
+          }),
+        });
+        if (preRes.ok) {
+          const pre = (await preRes.json()) as
+            | { mode: 'presigned'; uploadUrl: string; r2Key: string; contentType: string }
+            | { mode: 'proxy' };
+          if (pre.mode === 'presigned' && pre.uploadUrl && pre.r2Key) {
+            const putRes = await fetch(pre.uploadUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': pre.contentType || resolvedCt },
+              body: file,
+            });
+            if (putRes.ok) r2Key = pre.r2Key;
+          }
+        }
+      } catch {
+        // Fallback to Worker proxy
       }
-    );
-    if (res.ok) {
-      const { r2Key } = await res.json();
+
+      if (!r2Key) {
+        const res = await fetch(
+          `/api/rooms/${roomId}/media?kind=attachment&filename=${encodeURIComponent(file.name)}`,
+          {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': resolvedCt },
+            body: file,
+          }
+        );
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          store.setBannerNotice(errData.error ?? 'Could not upload attachment.');
+          return;
+        }
+        const data = (await res.json()) as { r2Key: string };
+        r2Key = data.r2Key;
+      }
+
       if (target === 'reply') {
         setReplyAttachmentKey(r2Key);
       } else {
         setPendingAttachmentKey(r2Key);
       }
+    } catch {
+      store.setBannerNotice('Attachment upload failed. Please retry.');
     }
   };
 
@@ -1639,21 +1813,26 @@ export default function RoomPage() {
   };
 
   const noteKey = editingNoteId ?? `${roomId}:${activeDoc.id}:${store.activePage}`;
+  const noteHydratedKeyRef = useRef<string>('');
 
   useEffect(() => {
     const existing = privateNoteRecords.find((n) => n.id === noteKey);
     if (existing) {
-      setMyNoteText(existing.text);
-      setNoteLinkedDocIds(
-        existing.linkedDocIds && existing.linkedDocIds.length > 0
-          ? existing.linkedDocIds
-          : [existing.docId]
-      );
-    } else {
+      if (noteHydratedKeyRef.current !== `${noteKey}:loaded`) {
+        noteHydratedKeyRef.current = `${noteKey}:loaded`;
+        setMyNoteText(existing.text);
+        setNoteLinkedDocIds(
+          existing.linkedDocIds && existing.linkedDocIds.length > 0
+            ? existing.linkedDocIds
+            : [existing.docId]
+        );
+      }
+    } else if (noteHydratedKeyRef.current !== noteKey) {
+      noteHydratedKeyRef.current = noteKey;
       setMyNoteText(privateNotesMap[noteKey] ?? '');
       setNoteLinkedDocIds([activeDoc.id]);
     }
-  }, [noteKey, activeDoc.id]);
+  }, [noteKey, activeDoc.id, privateNoteRecords]);
 
   const persistPrivateNoteRecord = async (text: string, linkedIds: string[]) => {
     const cleanLinks = linkedIds.length > 0 ? linkedIds : [activeDoc.id];
@@ -2754,6 +2933,23 @@ export default function RoomPage() {
         >
           <BrandLogo size="sm" />
           <div className="flex items-center gap-2">
+            {voiceJoined && (
+              <button
+                type="button"
+                onClick={() => void applyVoiceMute(!micMuted)}
+                title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                  micMuted
+                    ? isDarkUi
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                      : 'border-[#E2DFD7] bg-[#F8F7F4] text-[#52525B]'
+                    : 'border-emerald-500/40 bg-emerald-600 text-white'
+                }`}
+              >
+                {micMuted ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
+                <span>{micMuted ? 'Muted' : 'Mic Live'}</span>
+              </button>
+            )}
             <div
               title="Switch 1–4 grids"
               className={`inline-flex h-7 items-center gap-0.5 rounded-lg border px-1 text-xs ${
@@ -4080,13 +4276,38 @@ export default function RoomPage() {
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <a
-                      href={openPrivateFile.objectUrl}
-                      download={openPrivateFile.file.name}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pf = openPrivateFile.file;
+                        let dlUrl = openPrivateFile.objectUrl;
+                        let shouldRevoke = false;
+                        if (pf.editedText !== undefined) {
+                          dlUrl = URL.createObjectURL(
+                            new Blob([pf.editedText], { type: 'text/plain;charset=utf-8' })
+                          );
+                          shouldRevoke = true;
+                        } else if (pf.editedTableRows && pf.editedTableRows.length > 0) {
+                          const csv = pf.editedTableRows
+                            .map((row) =>
+                              row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')
+                            )
+                            .join('\n');
+                          dlUrl = URL.createObjectURL(
+                            new Blob([csv], { type: 'text/csv;charset=utf-8' })
+                          );
+                          shouldRevoke = true;
+                        }
+                        const a = document.createElement('a');
+                        a.href = dlUrl;
+                        a.download = pf.name;
+                        a.click();
+                        if (shouldRevoke) setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+                      }}
                       className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
                     >
                       <Download className="h-3 w-3" /> Download
-                    </a>
+                    </button>
                     <label className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20">
                       <Plus className="h-3 w-3" /> Add private
                       <input type="file" className="hidden" onChange={handleAddPrivateFile} />
@@ -4140,7 +4361,23 @@ export default function RoomPage() {
                         page={1}
                         canEdit={true}
                         onCommitOp={() => {
-                          // 100% private local annotations — never broadcast to room WebSocket!
+                          // Persist 100% local private annotations in IndexedDB (never broadcast over WS!)
+                          const pDocId = `private:${openPrivateFile.file.id}`;
+                          const localOps = useRoomStore
+                            .getState()
+                            .operations.filter((o) => o.docId === pDocId);
+                          const updated = {
+                            ...openPrivateFile.file,
+                            operationsJson: JSON.stringify(localOps),
+                            updatedAt: Date.now(),
+                          };
+                          setOpenPrivateFile((prev) =>
+                            prev && prev.file.id === updated.id ? { ...prev, file: updated } : prev
+                          );
+                          setPrivateFiles((prev) =>
+                            prev.map((f) => (f.id === updated.id ? updated : f))
+                          );
+                          void savePrivateFile(updated).catch(() => {});
                         }}
                         onCursorMove={() => {}}
                         onAskPin={() => {}}

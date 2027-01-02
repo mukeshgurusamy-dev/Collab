@@ -108,6 +108,9 @@ class FocusAudioEngine {
     this.source = null;
     this.filter = null;
     this.gain = null;
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
+    }
   }
 }
 

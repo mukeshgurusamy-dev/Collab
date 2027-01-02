@@ -6,7 +6,11 @@ import {
   type VoiceTargetMode,
 } from '@studytogether/shared';
 import type { Env } from '../env.js';
-import { deleteMediaObjects } from '../lib/media-store.js';
+import { deleteMediaObjects, isValidRoomMediaKey } from '../lib/media-store.js';
+import {
+  deleteLiveKitRoomsForClass,
+  removeLiveKitParticipantFromRoom,
+} from '../lib/livekit.js';
 
 const WARN_AFTER_MS = 170 * 60 * 1000; // 2h 50m (10-minute warning before 3h auto-end)
 const AUTO_END_AFTER_MS = 180 * 60 * 1000; // 3h 00m
@@ -305,8 +309,32 @@ export class RoomDO extends DurableObject<Env> {
     this.saveJsonMeta('state:voicePeers', Array.from(this.voicePeers.values()));
   }
 
+  private removeActiveScreenShare(participantId: string) {
+    const shares = this.getActiveScreenShares();
+    const next = shares.filter((s) => s.participantId !== participantId);
+    if (next.length === shares.length) return;
+    this.setMeta('screenShares', JSON.stringify(next));
+    const primary = next[0];
+    const primaryState = primary
+      ? {
+          active: true,
+          presenterId: primary.participantId,
+          presenterName: primary.displayName,
+          startedAt: primary.startedAt,
+          startChunkIndex: primary.startChunkIndex,
+        }
+      : { active: false };
+    this.setMeta('screenShare', JSON.stringify(primaryState));
+    this.broadcastAdmitted({
+      type: 'SCREEN_SHARE_UPDATED',
+      screenShare: primaryState,
+      screenShares: next,
+    });
+  }
+
   private cleanupDepartedParticipant(participantId: string, closeSockets: boolean) {
     this.releaseTurnsHeldBy(participantId);
+    this.removeActiveScreenShare(participantId);
     if (this.fileActivityMap.delete(participantId)) {
       this.broadcastAdmitted({
         type: 'FILE_ACTIVITY_UPDATED',
@@ -454,6 +482,21 @@ export class RoomDO extends DurableObject<Env> {
     try {
       this.sql.exec('ALTER TABLE documents ADD COLUMN created_seq INTEGER NOT NULL DEFAULT 0');
     } catch {
+      // column already exists
+    }
+    try {
+      this.sql.exec("ALTER TABLE recording_chunks ADD COLUMN mime_type TEXT NOT NULL DEFAULT 'video/webm;codecs=vp8,opus'");
+    } catch {
+      // column already exists
+    }
+    try {
+      this.sql.exec('ALTER TABLE participants ADD COLUMN left_at INTEGER');
+    } catch {
+      // column already exists
+    }
+    try {
+      this.sql.exec('ALTER TABLE documents ADD COLUMN created_seq_noop_guard INTEGER');
+    } catch {
       // Column already exists
     }
   }
@@ -561,6 +604,23 @@ export class RoomDO extends DurableObject<Env> {
     };
   }
 
+  async getRoomLifecycleInfo(): Promise<{
+    roomStatus: string;
+    phase: RoomLifecycleState['phase'];
+  }> {
+    const lc = this.getLifecycle();
+    return {
+      roomStatus: this.getMeta('status') ?? 'active',
+      phase: lc.phase,
+    };
+  }
+
+  async recordMediaBytes(bytes: number): Promise<void> {
+    if (!Number.isFinite(bytes) || bytes <= 0) return;
+    const prev = Number(this.getMeta('mediaBytesTotal') ?? '0') || 0;
+    this.setMeta('mediaBytesTotal', String(prev + Math.round(bytes)));
+  }
+
   private saveLifecycle(lc: RoomLifecycleState) {
     this.setMeta('lifecycle', JSON.stringify(lc));
   }
@@ -571,6 +631,11 @@ export class RoomDO extends DurableObject<Env> {
     if (lc.phase === 'ended' || lc.phase === 'purged') return;
 
     this.setMeta('status', 'ended');
+    this.setMeta('screenShares', '[]');
+    this.setMeta('screenShare', JSON.stringify({ active: false }));
+    this.voicePeers.clear();
+    this.persistVoiceRoomState();
+
     const roomId = this.getMeta('roomId');
     if (roomId) {
       try {
@@ -580,6 +645,13 @@ export class RoomDO extends DurableObject<Env> {
       } catch {
         // Ignore D1 error in isolated tests
       }
+      // Best-effort close LiveKit SFU rooms so kicked/ended calls terminate cleanly
+      void deleteLiveKitRoomsForClass({
+        livekitUrl: this.env.LIVEKIT_URL,
+        apiKey: this.env.LIVEKIT_API_KEY,
+        apiSecret: this.env.LIVEKIT_API_SECRET,
+        roomId,
+      });
     }
 
     const nextLc: RoomLifecycleState = {
@@ -596,17 +668,26 @@ export class RoomDO extends DurableObject<Env> {
       // Ignore in unit tests
     }
 
-    this.broadcastAdmitted({
+    // Broadcast ROOM_ENDED to ALL open sockets (including waiting room users so they never hang!)
+    const endPayload = JSON.stringify({
       type: 'ROOM_ENDED',
       reason,
       endedAt: nextLc.endedAt,
       mediaExpiresAt: nextLc.mediaExpiresAt,
     });
+    for (const sock of this.ctx.getWebSockets()) {
+      try {
+        sock.send(endPayload);
+      } catch {
+        // ignore closed sockets
+      }
+    }
   }
 
   /**
    * Idempotent "Delete & Reuse" cleanup:
-   * Deletes all room media objects from Oracle S3 / Cloudflare R2 and clears heavy SQLite rows.
+   * Deletes all room media objects from Backblaze B2 / Oracle S3 / Cloudflare R2,
+   * wipes DO SQLite media_chunks/media_meta, clears heavy SQLite rows, and decrements D1 storage_quota.
    */
   async purgeRoomMedia(requesterId?: string) {
     if (requesterId) {
@@ -621,32 +702,56 @@ export class RoomDO extends DurableObject<Env> {
       return { ok: true as const, alreadyPurged: true, deletedCount: 0, purgedAt: lc.mediaPurgedAt };
     }
 
+    const roomId = this.getMeta('roomId') ?? '';
     const keys: string[] = [];
+    const pushIfValid = (k: string | null | undefined) => {
+      if (roomId ? isValidRoomMediaKey(roomId, k) : typeof k === 'string' && k.length > 0) {
+        keys.push(k as string);
+      }
+    };
     try {
       for (const r of this.sql.exec<{ r2_key: string | null }>('SELECT r2_key FROM documents WHERE r2_key IS NOT NULL').toArray()) {
-        if (r.r2_key) keys.push(r.r2_key);
+        pushIfValid(r.r2_key);
       }
       for (const r of this.sql.exec<{ r2_key: string }>('SELECT r2_key FROM recording_chunks').toArray()) {
-        if (r.r2_key) keys.push(r.r2_key);
+        pushIfValid(r.r2_key);
       }
       for (const r of this.sql.exec<{ r2_key: string }>('SELECT r2_key FROM voice_audio_clips').toArray()) {
-        if (r.r2_key) keys.push(r.r2_key);
+        pushIfValid(r.r2_key);
       }
       for (const r of this.sql.exec<{ attachment_r2_key: string | null }>('SELECT attachment_r2_key FROM questions WHERE attachment_r2_key IS NOT NULL').toArray()) {
-        if (r.attachment_r2_key) keys.push(r.attachment_r2_key);
+        pushIfValid(r.attachment_r2_key);
       }
       for (const r of this.sql.exec<{ attachment_r2_key: string | null }>('SELECT attachment_r2_key FROM question_replies WHERE attachment_r2_key IS NOT NULL').toArray()) {
-        if (r.attachment_r2_key) keys.push(r.attachment_r2_key);
+        pushIfValid(r.attachment_r2_key);
       }
     } catch {
       // Ignore missing columns on legacy DOs
     }
 
     const deletedCount = await deleteMediaObjects(this.env, keys);
+    const localPurge = await this.purgeAllMedia();
+
+    const trackedBytes = Number(this.getMeta('mediaBytesTotal') ?? '0') || 0;
+    const freedBytes = Math.max(trackedBytes, localPurge.freedBytes);
+    this.setMeta('mediaBytesTotal', '0');
+    if (freedBytes > 0) {
+      try {
+        await this.env.DB.prepare(
+          "UPDATE storage_quota SET total_bytes = MAX(0, total_bytes - ?), updated_at = ? WHERE id = 'global'"
+        )
+          .bind(freedBytes, Date.now())
+          .run();
+      } catch {
+        // Ignore if table absent in tests
+      }
+    }
 
     // Clear heavy SQLite tables so RoomDO stays tiny & fast forever
     try {
       this.sql.exec('UPDATE documents SET r2_key = NULL');
+      this.sql.exec('UPDATE questions SET attachment_r2_key = NULL');
+      this.sql.exec('UPDATE question_replies SET attachment_r2_key = NULL');
       this.sql.exec('DELETE FROM recording_chunks');
       this.sql.exec('DELETE FROM voice_audio_clips');
       this.sql.exec('DELETE FROM replay_events');
@@ -682,32 +787,48 @@ export class RoomDO extends DurableObject<Env> {
    * Cloudflare Durable Object Single-Alarm State Machine:
    * - 2h 50m -> warn Creator, Editors & Students (10-min heads-up + Creator Extend +1 hr)
    * - 3h 00m -> auto-end room & start exact 20-minute Download Window
-   * - +20m 00s -> auto-wipe all room media from Oracle S3 / Cloudflare R2 (Delete & Reuse)
+   * - +20m 00s -> auto-wipe all room media from Backblaze B2 / Oracle S3 / Cloudflare R2 (Delete & Reuse)
+   * Uses 250ms wake tolerance & guaranteed re-arming so an early wake can NEVER kill the alarm chain!
    */
   async alarm() {
     const now = Date.now();
     const lc = this.getLifecycle();
+    const TOLERANCE_MS = 250;
 
-    if (lc.phase === 'active' && now >= lc.warnAt) {
-      const nextLc: RoomLifecycleState = { ...lc, phase: 'warned' };
-      this.saveLifecycle(nextLc);
-      this.broadcastAdmitted({
-        type: 'ROOM_EXPIRY_WARNING',
-        autoEndAt: nextLc.autoEndAt,
-        remainingMs: Math.max(0, nextLc.autoEndAt - now),
-      });
-      await this.ctx.storage.setAlarm(nextLc.autoEndAt);
+    if (lc.phase === 'purged') return;
+
+    if (lc.phase === 'ended') {
+      if (lc.mediaExpiresAt && now + TOLERANCE_MS >= lc.mediaExpiresAt) {
+        await this.purgeRoomMedia();
+      } else if (lc.mediaExpiresAt) {
+        await this.ctx.storage.setAlarm(lc.mediaExpiresAt);
+      }
       return;
     }
 
-    if ((lc.phase === 'active' || lc.phase === 'warned') && now >= lc.autoEndAt) {
+    if (now + TOLERANCE_MS >= lc.autoEndAt) {
       await this.endRoomInternal('timeout');
       return;
     }
 
-    if (lc.phase === 'ended' && lc.mediaExpiresAt && now >= lc.mediaExpiresAt) {
-      await this.purgeRoomMedia();
+    if (lc.phase === 'active') {
+      if (now + TOLERANCE_MS >= lc.warnAt) {
+        const nextLc: RoomLifecycleState = { ...lc, phase: 'warned' };
+        this.saveLifecycle(nextLc);
+        this.broadcastAdmitted({
+          type: 'ROOM_EXPIRY_WARNING',
+          autoEndAt: nextLc.autoEndAt,
+          remainingMs: Math.max(0, nextLc.autoEndAt - now),
+        });
+        await this.ctx.storage.setAlarm(nextLc.autoEndAt);
+      } else {
+        await this.ctx.storage.setAlarm(lc.warnAt);
+      }
+      return;
     }
+
+    // phase === 'warned' and autoEndAt still in future
+    await this.ctx.storage.setAlarm(lc.autoEndAt);
   }
 
   async requestJoin(params: { participantId: string; displayName: string }) {
@@ -942,25 +1063,30 @@ export class RoomDO extends DurableObject<Env> {
     durationMs: number;
     mimeType?: string;
   }) {
+    if (this.getMeta('status') === 'ended') {
+      return { ok: false as const, error: 'Classroom has ended' };
+    }
     const allowed = await this.canParticipantScreenShare(params.participantId);
     if (!allowed) {
       return { ok: false as const, error: 'Screen share recording requires creator, editor, or approved student access' };
     }
     const seq = this.getCurrentSeq();
+    const mimeType = params.mimeType || 'video/webm;codecs=vp8,opus';
     // Server-monotonic chunk_index guarantees ZERO collisions when multiple users screen share & record simultaneously!
     const maxRow = this.sql
       .exec<{ max_idx: number | null }>('SELECT MAX(chunk_index) as max_idx FROM recording_chunks')
       .one();
     const assignedChunkIndex = (maxRow.max_idx ?? -1) + 1;
     this.sql.exec(
-      `INSERT INTO recording_chunks (chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO recording_chunks (chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id, mime_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       assignedChunkIndex,
       params.r2Key,
       seq,
       params.durationMs,
       Date.now(),
-      params.participantId
+      params.participantId,
+      mimeType
     );
     // Push chunk immediately over WebSocket so viewers' MSE DVR buffer updates with zero polling lag!
     this.broadcastAdmitted({
@@ -969,7 +1095,7 @@ export class RoomDO extends DurableObject<Env> {
         chunk_index: assignedChunkIndex,
         r2_key: params.r2Key,
         duration_ms: params.durationMs,
-        mime_type: params.mimeType || 'video/webm;codecs=vp8,opus',
+        mime_type: mimeType,
         presenter_id: params.participantId,
       },
     });
@@ -983,46 +1109,52 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     const row = this.sql
-      .exec<{ left_seq: number | null; left_chunk_index: number | null }>(
-        'SELECT left_seq, left_chunk_index FROM participants WHERE id = ?',
+      .exec<{ left_seq: number | null; left_chunk_index: number | null; left_at: number | null }>(
+        'SELECT left_seq, left_chunk_index, left_at FROM participants WHERE id = ?',
         participantId
       )
       .one();
 
     const maxSeq = row.left_seq ?? this.getCurrentSeq();
+    const maxTime = row.left_at ?? Number.MAX_SAFE_INTEGER;
 
     const docs = this.sql
       .exec(
-        'SELECT * FROM documents WHERE created_seq <= ? AND is_active = 1 ORDER BY created_at ASC',
-        maxSeq
+        'SELECT * FROM documents WHERE created_seq <= ? AND created_at <= ? AND is_active = 1 ORDER BY created_at ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
     const ops = this.sql
       .exec(
-        'SELECT seq, op_id, doc_id, doc_version, page, kind, payload_json, undone, created_at FROM operations WHERE seq <= ? AND undone = 0 ORDER BY seq ASC',
-        maxSeq
+        'SELECT seq, op_id, doc_id, doc_version, page, kind, payload_json, undone, created_at FROM operations WHERE seq <= ? AND created_at <= ? AND undone = 0 ORDER BY seq ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
     const replayEvents = this.sql
       .exec(
-        'SELECT id, seq, kind, doc_id, page, actor_name, payload_json, created_at FROM replay_events WHERE seq <= ? ORDER BY id ASC LIMIT 2500',
-        maxSeq
+        'SELECT id, seq, kind, doc_id, page, actor_name, payload_json, created_at FROM replay_events WHERE seq <= ? AND created_at <= ? ORDER BY id ASC LIMIT 10000',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
     const rawQuestions = this.sql
       .exec(
-        'SELECT id, seq, author_id, author_display, is_anonymous, doc_id, doc_version, page, anchor_x, anchor_y, video_timestamp, body, attachment_r2_key, resolution_status, supporter_count, created_at FROM questions WHERE seq <= ? ORDER BY seq ASC',
-        maxSeq
+        'SELECT id, seq, author_id, author_display, is_anonymous, doc_id, doc_version, page, anchor_x, anchor_y, video_timestamp, body, attachment_r2_key, resolution_status, supporter_count, created_at FROM questions WHERE seq <= ? AND created_at <= ? ORDER BY seq ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
     const rawReplies = this.sql
       .exec(
-        'SELECT id, question_id, parent_reply_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at FROM question_replies WHERE seq <= ? ORDER BY seq ASC',
-        maxSeq
+        'SELECT id, question_id, parent_reply_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at FROM question_replies WHERE seq <= ? AND created_at <= ? ORDER BY seq ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
@@ -1030,18 +1162,20 @@ export class RoomDO extends DurableObject<Env> {
       row.left_chunk_index !== null
         ? this.sql
             .exec(
-              'SELECT chunk_index, r2_key, duration_ms FROM recording_chunks WHERE chunk_index <= ? ORDER BY chunk_index ASC',
-              row.left_chunk_index
+              'SELECT chunk_index, r2_key, duration_ms, created_at, presenter_id, mime_type FROM recording_chunks WHERE chunk_index <= ? AND created_at <= ? ORDER BY chunk_index ASC',
+              row.left_chunk_index,
+              maxTime
             )
             .toArray()
         : this.sql
-            .exec('SELECT chunk_index, r2_key, duration_ms FROM recording_chunks ORDER BY chunk_index ASC')
+            .exec('SELECT chunk_index, r2_key, duration_ms, created_at, presenter_id, mime_type FROM recording_chunks ORDER BY chunk_index ASC')
             .toArray();
 
     const captions = this.sql
       .exec(
-        'SELECT seq, doc_id, page, text, created_at FROM captions WHERE seq <= ? ORDER BY id ASC',
-        maxSeq
+        'SELECT seq, doc_id, page, text, created_at FROM captions WHERE seq <= ? AND created_at <= ? ORDER BY id ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
@@ -1049,8 +1183,9 @@ export class RoomDO extends DurableObject<Env> {
       row.left_seq !== null
         ? this.sql
             .exec(
-              'SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips WHERE recorded_up_to_seq <= ? ORDER BY started_at ASC',
-              maxSeq
+              'SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips WHERE recorded_up_to_seq <= ? AND started_at <= ? ORDER BY started_at ASC',
+              maxSeq,
+              maxTime
             )
             .toArray()
         : this.sql
@@ -1067,7 +1202,7 @@ export class RoomDO extends DurableObject<Env> {
       mediaPurgedAt: lc.mediaPurgedAt,
       snapshotSeq: maxSeq,
       documents: docs,
-      docEdits: this.buildScopedDocEdits(row.left_seq, replayEvents as any),
+      docEdits: this.buildScopedDocEdits(row.left_seq, maxTime, replayEvents as any),
       operations: ops,
       replayEvents,
       questions: rawQuestions.map((q) => ({
@@ -1086,28 +1221,57 @@ export class RoomDO extends DurableObject<Env> {
 
   private buildScopedDocEdits(
     leftSeq: number | null,
+    maxTime: number,
     replayEvents: Array<{ kind: string; doc_id: string; payload_json: string; created_at: number }>
   ): Record<string, Record<string, unknown>> {
     if (leftSeq === null) {
       return this.docEditsMap;
     }
     const scoped: Record<string, Record<string, unknown>> = {};
-    for (const ev of replayEvents) {
-      if (ev.kind !== 'doc_edit' && ev.kind !== 'code_run') continue;
-      try {
-        const parsed = JSON.parse(ev.payload_json);
-        if (parsed && typeof parsed === 'object') {
-          scoped[ev.doc_id] = {
-            ...(scoped[ev.doc_id] ?? {}),
-            ...parsed,
-            updatedAt: ev.created_at,
-          };
+    // Query latest doc_edit / code_run per doc_id directly so truncation can never drop edits
+    try {
+      const latestEdits = this.sql
+        .exec<{ kind: string; doc_id: string; payload_json: string; created_at: number }>(
+          `SELECT kind, doc_id, payload_json, created_at FROM replay_events
+           WHERE kind IN ('doc_edit', 'code_run') AND seq <= ? AND created_at <= ?
+           ORDER BY id ASC`,
+          leftSeq,
+          maxTime
+        )
+        .toArray();
+      for (const ev of latestEdits) {
+        try {
+          const parsed = JSON.parse(ev.payload_json);
+          if (parsed && typeof parsed === 'object') {
+            scoped[ev.doc_id] = {
+              ...(scoped[ev.doc_id] ?? {}),
+              ...parsed,
+              updatedAt: ev.created_at,
+            };
+          }
+        } catch {
+          // ignore malformed replay payload
         }
-      } catch {
-        // ignore malformed replay payload
       }
+      return scoped;
+    } catch {
+      for (const ev of replayEvents) {
+        if (ev.kind !== 'doc_edit' && ev.kind !== 'code_run') continue;
+        try {
+          const parsed = JSON.parse(ev.payload_json);
+          if (parsed && typeof parsed === 'object') {
+            scoped[ev.doc_id] = {
+              ...(scoped[ev.doc_id] ?? {}),
+              ...parsed,
+              updatedAt: ev.created_at,
+            };
+          }
+        } catch {
+          // ignore malformed replay payload
+        }
+      }
+      return scoped;
     }
-    return scoped;
   }
 
   private flushUnrecordedDocEditsForDeparture(actorName: string) {
@@ -1170,39 +1334,44 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     const row = this.sql
-      .exec<{ left_seq: number | null; left_chunk_index: number | null }>(
-        'SELECT left_seq, left_chunk_index FROM participants WHERE id = ?',
+      .exec<{ left_seq: number | null; left_chunk_index: number | null; left_at: number | null }>(
+        'SELECT left_seq, left_chunk_index, left_at FROM participants WHERE id = ?',
         participantId
       )
       .one();
 
     const maxSeq = row.left_seq ?? this.getCurrentSeq();
+    const maxTime = row.left_at ?? Number.MAX_SAFE_INTEGER;
 
     const docs = this.sql
       .exec(
-        'SELECT id, kind, slot_index, version, title, r2_key, page_count, created_at FROM documents WHERE created_seq <= ? AND is_active = 1 ORDER BY created_at ASC',
-        maxSeq
+        'SELECT id, kind, slot_index, version, title, r2_key, page_count, created_at FROM documents WHERE created_seq <= ? AND created_at <= ? AND is_active = 1 ORDER BY created_at ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
     const ops = this.sql
       .exec(
-        'SELECT seq, op_id, author_id, doc_id, doc_version, page, kind, payload_json, undone, created_at FROM operations WHERE seq <= ? AND undone = 0 ORDER BY seq ASC',
-        maxSeq
+        'SELECT seq, op_id, author_id, doc_id, doc_version, page, kind, payload_json, undone, created_at FROM operations WHERE seq <= ? AND created_at <= ? AND undone = 0 ORDER BY seq ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
     const replayEvents = this.sql
       .exec(
-        'SELECT id, seq, kind, doc_id, page, actor_name, payload_json, created_at FROM replay_events WHERE seq <= ? ORDER BY id ASC LIMIT 2500',
-        maxSeq
+        'SELECT id, seq, kind, doc_id, page, actor_name, payload_json, created_at FROM replay_events WHERE seq <= ? AND created_at <= ? ORDER BY id ASC LIMIT 10000',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
     const rawQuestions = this.sql
       .exec(
-        'SELECT id, seq, author_display, is_anonymous, doc_id, page, video_timestamp, body, created_at FROM questions WHERE seq <= ? ORDER BY seq ASC',
-        maxSeq
+        'SELECT id, seq, author_display, is_anonymous, doc_id, page, video_timestamp, body, created_at FROM questions WHERE seq <= ? AND created_at <= ? ORDER BY seq ASC',
+        maxSeq,
+        maxTime
       )
       .toArray();
 
@@ -1210,8 +1379,9 @@ export class RoomDO extends DurableObject<Env> {
       row.left_seq !== null
         ? this.sql
             .exec(
-              'SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips WHERE recorded_up_to_seq <= ? ORDER BY started_at ASC',
-              maxSeq
+              'SELECT id, r2_key, started_at, duration_ms FROM voice_audio_clips WHERE recorded_up_to_seq <= ? AND started_at <= ? ORDER BY started_at ASC',
+              maxSeq,
+              maxTime
             )
             .toArray()
         : this.sql
@@ -1222,13 +1392,14 @@ export class RoomDO extends DurableObject<Env> {
       row.left_chunk_index !== null
         ? this.sql
             .exec(
-              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id FROM recording_chunks WHERE chunk_index <= ? ORDER BY chunk_index ASC',
-              row.left_chunk_index
+              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id, mime_type FROM recording_chunks WHERE chunk_index <= ? AND created_at <= ? ORDER BY chunk_index ASC',
+              row.left_chunk_index,
+              maxTime
             )
             .toArray()
         : this.sql
             .exec(
-              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id FROM recording_chunks ORDER BY chunk_index ASC'
+              'SELECT chunk_index, r2_key, recorded_up_to_seq, duration_ms, created_at, presenter_id, mime_type FROM recording_chunks ORDER BY chunk_index ASC'
             )
             .toArray();
 
@@ -1242,7 +1413,7 @@ export class RoomDO extends DurableObject<Env> {
       mediaPurgedAt: lc.mediaPurgedAt,
       snapshotSeq: maxSeq,
       documents: docs,
-      docEdits: this.buildScopedDocEdits(row.left_seq, replayEvents as any),
+      docEdits: this.buildScopedDocEdits(row.left_seq, maxTime, replayEvents as any),
       operations: ops,
       replayEvents,
       audioClips,
@@ -1260,10 +1431,18 @@ export class RoomDO extends DurableObject<Env> {
       return { ok: false as const, error: 'Re-entry not permitted' };
     }
     if (p.status === 'left') {
+      if (p.role !== 'creator') {
+        const admittedCount = this.sql
+          .exec<{ cnt: number }>("SELECT COUNT(*) as cnt FROM participants WHERE status = 'admitted'")
+          .one().cnt;
+        if (admittedCount >= ROOM_LIMITS.MAX_PARTICIPANTS) {
+          return { ok: false as const, error: 'Classroom is currently full' };
+        }
+      }
       const restoredCanEdit =
         p.role === 'creator' || p.role === 'editor' ? 1 : p.can_edit;
       this.sql.exec(
-        "UPDATE participants SET status = 'admitted', can_edit = ?, left_seq = NULL, left_chunk_index = NULL WHERE id = ?",
+        "UPDATE participants SET status = 'admitted', can_edit = ?, left_seq = NULL, left_chunk_index = NULL, left_at = NULL WHERE id = ?",
         restoredCanEdit,
         participantId
       );
@@ -1324,12 +1503,39 @@ export class RoomDO extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
 
     if (participant.status === 'admitted') {
-      server.send(JSON.stringify({ type: 'ROOM_STATE', state: this.buildRoomState(participantId) }));
+      this.sendRoomStateSafely(server, participantId);
     } else {
       server.send(JSON.stringify({ type: 'WAITING_ROOM', status: participant.status }));
     }
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Sends ROOM_STATE safely within Cloudflare's 1 MiB WebSocket frame limit.
+   * If heavy docEdits push the serialized JSON over 750 KB, streams each docEdit separately right after ROOM_STATE.
+   */
+  private sendRoomStateSafely(sock: WebSocket, viewerId: string) {
+    const state = this.buildRoomState(viewerId);
+    const full = JSON.stringify({ type: 'ROOM_STATE', state });
+    if (full.length <= 750_000) {
+      try {
+        sock.send(full);
+      } catch {
+        // ignore closed socket
+      }
+      return;
+    }
+    const deferredEdits = state.docEdits ?? {};
+    const slimState = { ...state, docEdits: {} };
+    try {
+      sock.send(JSON.stringify({ type: 'ROOM_STATE', state: slimState }));
+      for (const [docId, edit] of Object.entries(deferredEdits)) {
+        sock.send(JSON.stringify({ type: 'DOC_CONTENT_UPDATED', docId, edit }));
+      }
+    } catch {
+      // ignore closed socket
+    }
   }
 
   private buildRoomState(viewerId: string) {
@@ -1359,6 +1565,7 @@ export class RoomDO extends DurableObject<Env> {
       roomId: this.getMeta('roomId'),
       title: this.getMeta('title'),
       status: this.getMeta('status'),
+      lifecycle: this.getLifecycle(),
       ...(isCreatorViewer ? { passcode: this.getMeta('passcode') ?? '' } : {}),
       me: participants.find((p) => p.id === viewerId) ?? null,
       participants,
@@ -1423,19 +1630,33 @@ export class RoomDO extends DurableObject<Env> {
       return;
     }
 
+    // Defense-in-depth: never accept or broadcast any client-local Private File (`private:*`) over room WS
+    if ('docId' in msg && typeof msg.docId === 'string' && msg.docId.startsWith('private:')) {
+      return;
+    }
+
     switch (msg.type) {
       case 'ADMIT_PARTICIPANT': {
         if (sender.role !== 'creator') return;
+        const admittedCount = this.sql
+          .exec<{ cnt: number }>("SELECT COUNT(*) as cnt FROM participants WHERE status = 'admitted'")
+          .one().cnt;
+        if (admittedCount >= ROOM_LIMITS.MAX_PARTICIPANTS) {
+          ws.send(JSON.stringify({ type: 'ERROR', message: `Classroom is full (max ${ROOM_LIMITS.MAX_PARTICIPANTS} participants).` }));
+          return;
+        }
         this.sql.exec(
           "UPDATE participants SET status = 'admitted' WHERE id = ? AND status = 'waiting'",
           msg.participantId
         );
         this.invalidateParticipantsCache();
         this.releaseTurnsHeldBy(msg.participantId);
-        this.sendToParticipant(msg.participantId, {
-          type: 'ROOM_STATE',
-          state: this.buildRoomState(msg.participantId),
-        });
+        for (const s of this.ctx.getWebSockets()) {
+          const att = s.deserializeAttachment() as WsAttachment | null;
+          if (att?.participantId === msg.participantId) {
+            this.sendRoomStateSafely(s, msg.participantId);
+          }
+        }
         this.broadcastAdmitted({
           type: 'PARTICIPANTS_UPDATED',
           participants: this.sql
@@ -1473,6 +1694,9 @@ export class RoomDO extends DurableObject<Env> {
         }
         if (!msg.canEdit) {
           this.releaseTurnsHeldBy(msg.participantId);
+          if (!this.getApprovedScreenSharers().includes(msg.participantId)) {
+            this.removeActiveScreenShare(msg.participantId);
+          }
         }
         const vPeer = this.voicePeers.get(msg.participantId);
         if (vPeer && vPeer.role !== 'creator') {
@@ -1513,10 +1737,11 @@ export class RoomDO extends DurableObject<Env> {
           msg.participantId
         );
         this.sql.exec(
-          "UPDATE participants SET status = 'removed', can_edit = 0, removed_reason = ?, left_seq = ?, left_chunk_index = ? WHERE id = ? AND status != 'waiting' AND role != 'creator'",
+          "UPDATE participants SET status = 'removed', can_edit = 0, removed_reason = ?, left_seq = ?, left_chunk_index = ?, left_at = ? WHERE id = ? AND status != 'waiting' AND role != 'creator'",
           msg.reason,
           seq,
           maxChunk,
+          Date.now(),
           msg.participantId
         );
         this.invalidateParticipantsCache();
@@ -1525,6 +1750,16 @@ export class RoomDO extends DurableObject<Env> {
           reason: msg.reason,
         });
         this.cleanupDepartedParticipant(msg.participantId, true);
+        const kickRoomId = this.getMeta('roomId');
+        if (kickRoomId) {
+          void removeLiveKitParticipantFromRoom({
+            livekitUrl: this.env.LIVEKIT_URL,
+            apiKey: this.env.LIVEKIT_API_KEY,
+            apiSecret: this.env.LIVEKIT_API_SECRET,
+            roomId: kickRoomId,
+            identity: msg.participantId,
+          });
+        }
         this.broadcastAdmitted({
           type: 'PARTICIPANTS_UPDATED',
           participants: this.sql
@@ -2402,6 +2637,9 @@ export class RoomDO extends DurableObject<Env> {
         }
         const nextList = Array.from(current);
         this.setMeta('approvedScreenSharers', JSON.stringify(nextList));
+        if (!msg.approve) {
+          this.removeActiveScreenShare(msg.participantId);
+        }
         this.broadcastAdmitted({
           type: 'SCREEN_SHARE_PERMISSIONS_UPDATED',
           approvedScreenSharers: nextList,
@@ -2411,6 +2649,7 @@ export class RoomDO extends DurableObject<Env> {
         break;
       }
       case 'RTC_SIGNAL': {
+        if (!this.getAdmittedIdsSet().has(msg.targetParticipantId)) return;
         this.sendToParticipant(msg.targetParticipantId, {
           type: 'RTC_SIGNALED',
           fromParticipantId: sender.id,
@@ -2439,6 +2678,11 @@ export class RoomDO extends DurableObject<Env> {
         const qId = crypto.randomUUID();
         const seq = this.getCurrentSeq();
         const authorDisplay = msg.isAnonymous ? 'Anonymous' : attachment.displayName;
+        const roomIdForQ = this.getMeta('roomId') ?? '';
+        const safeQAttachment =
+          msg.attachmentR2Key && roomIdForQ && isValidRoomMediaKey(roomIdForQ, msg.attachmentR2Key)
+            ? msg.attachmentR2Key
+            : null;
         this.sql.exec(
           `INSERT INTO questions (id, seq, author_id, author_display, is_anonymous, doc_id, doc_version, page, anchor_x, anchor_y, video_timestamp, body, attachment_r2_key, resolution_status, supporter_count, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?)`,
@@ -2454,7 +2698,7 @@ export class RoomDO extends DurableObject<Env> {
           msg.anchorY,
           msg.videoTimestamp,
           msg.body,
-          msg.attachmentR2Key,
+          safeQAttachment,
           now
         );
         this.broadcastAdmitted({
@@ -2473,7 +2717,7 @@ export class RoomDO extends DurableObject<Env> {
             anchor_y: msg.anchorY,
             video_timestamp: msg.videoTimestamp,
             body: msg.body,
-            attachment_r2_key: msg.attachmentR2Key,
+            attachment_r2_key: safeQAttachment,
             resolution_status: 'open',
             supporter_count: 1,
             created_at: now,
@@ -2482,11 +2726,24 @@ export class RoomDO extends DurableObject<Env> {
         break;
       }
       case 'QUESTION_REPLY': {
+        if (this.mutedSenders.has(sender.id)) {
+          ws.send(JSON.stringify({ type: 'ERROR', message: 'Posting temporarily muted by host.' }));
+          return;
+        }
+        const existsQ = this.sql
+          .exec<{ id: string }>('SELECT id FROM questions WHERE id = ?', msg.questionId)
+          .toArray();
+        if (existsQ.length === 0) return;
         const rId = crypto.randomUUID();
         const seq = this.getCurrentSeq();
         const now = Date.now();
         const authorDisplay = msg.isAnonymous ? 'Anonymous' : attachment.displayName;
         const parentReplyId = msg.parentReplyId ?? null;
+        const roomIdForR = this.getMeta('roomId') ?? '';
+        const safeRAttachment =
+          msg.attachmentR2Key && roomIdForR && isValidRoomMediaKey(roomIdForR, msg.attachmentR2Key)
+            ? msg.attachmentR2Key
+            : null;
         this.sql.exec(
           `INSERT INTO question_replies (id, question_id, parent_reply_id, seq, author_id, author_display, is_anonymous, body, attachment_r2_key, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2498,7 +2755,7 @@ export class RoomDO extends DurableObject<Env> {
           authorDisplay,
           msg.isAnonymous ? 1 : 0,
           msg.body,
-          msg.attachmentR2Key,
+          safeRAttachment,
           now
         );
         this.broadcastAdmitted({
@@ -2512,7 +2769,7 @@ export class RoomDO extends DurableObject<Env> {
             author_display: authorDisplay,
             is_anonymous: msg.isAnonymous ? 1 : 0,
             body: msg.body,
-            attachment_r2_key: msg.attachmentR2Key,
+            attachment_r2_key: safeRAttachment,
             created_at: now,
           },
         });
@@ -2585,9 +2842,10 @@ export class RoomDO extends DurableObject<Env> {
             .one().idx ?? -1;
         // Preserve can_edit for Creator & Editors so seamless re-entry keeps their exact role!
         this.sql.exec(
-          "UPDATE participants SET status = 'left', left_seq = ?, left_chunk_index = ? WHERE id = ?",
+          "UPDATE participants SET status = 'left', left_seq = ?, left_chunk_index = ?, left_at = ? WHERE id = ?",
           seq,
           maxChunk,
+          Date.now(),
           sender.id
         );
         this.invalidateParticipantsCache();
@@ -2929,6 +3187,7 @@ export class RoomDO extends DurableObject<Env> {
             voiceRoom: this.serializeVoiceRoom(),
           });
         }
+        this.removeActiveScreenShare(closingAtt.participantId);
         this.broadcastAdmitted({
           type: 'LINE_FOCUS_BROADCAST',
           participantId: closingAtt.participantId,
@@ -3138,10 +3397,19 @@ export class RoomDO extends DurableObject<Env> {
     r2Key: string,
     partOffsetBytes: number,
     data: ArrayBuffer
-  ): Promise<{ written: number }> {
+  ): Promise<{ ok: boolean; written: number; error?: string }> {
     this.ensureMediaTables();
+    const existingMeta = this.sql
+      .exec<{ r2_key: string }>('SELECT r2_key FROM media_meta WHERE r2_key = ?', r2Key)
+      .toArray();
+    if (existingMeta.length > 0) {
+      return { ok: false, written: 0, error: 'Media key already finalized' };
+    }
     const bytes = new Uint8Array(data);
     const CHUNK_SIZE = 512 * 1024;
+    if (partOffsetBytes % CHUNK_SIZE !== 0) {
+      return { ok: false, written: 0, error: 'Unaligned chunk offset' };
+    }
     if (partOffsetBytes === 0) {
       this.sql.exec('DELETE FROM media_chunks WHERE r2_key = ?', r2Key);
     }
@@ -3158,7 +3426,7 @@ export class RoomDO extends DurableObject<Env> {
         slice
       );
     }
-    return { written: bytes.byteLength };
+    return { ok: true, written: bytes.byteLength };
   }
 
   async finalizeMedia(

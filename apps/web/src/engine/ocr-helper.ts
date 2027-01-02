@@ -11,7 +11,12 @@ export async function extractTextFromImageUrl(
     },
   });
   try {
-    const res = await fetch(url, { credentials: 'include' });
+    const res = await fetch(url, {
+      credentials: url.startsWith('blob:') ? 'omit' : 'same-origin',
+    });
+    if (!res.ok) {
+      throw new Error(`Could not load image for OCR (HTTP ${res.status})`);
+    }
     const blob = await res.blob();
     const { data } = await worker.recognize(blob);
     return data.text.trim();

@@ -26,10 +26,68 @@ import {
 } from './lib/crypto.js';
 import { createLiveKitAccessToken } from './lib/livekit.js';
 import {
-  createPresignedGetUrl,
   createPresignedPutUrl,
+  getOracleObjectStream,
   isOracleS3Enabled,
+  isValidRoomMediaKey,
+  putOracleObject,
 } from './lib/media-store.js';
+
+function parseByteRange(
+  rangeHeader: string,
+  totalSize: number,
+  maxWindow?: number
+): { ok: true; start: number; end: number } | { ok: false } {
+  const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+  if (!match) return { ok: false };
+  const rawStart = match[1];
+  const rawEnd = match[2];
+  if (!rawStart && !rawEnd) return { ok: false };
+
+  let start = 0;
+  let end = totalSize - 1;
+  if (!rawStart && rawEnd) {
+    // RFC 9110 suffix-byte-range-spec: bytes=-500 means last 500 bytes
+    const suffixLen = parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) return { ok: false };
+    start = Math.max(0, totalSize - suffixLen);
+    end = totalSize - 1;
+  } else {
+    start = parseInt(rawStart, 10);
+    if (!Number.isFinite(start) || start < 0 || start >= totalSize) return { ok: false };
+    if (rawEnd) {
+      const parsedEnd = parseInt(rawEnd, 10);
+      if (!Number.isFinite(parsedEnd) || parsedEnd < start) return { ok: false };
+      end = Math.min(totalSize - 1, parsedEnd);
+    } else if (maxWindow) {
+      end = Math.min(totalSize - 1, start + maxWindow - 1);
+    }
+  }
+  if (maxWindow && end - start + 1 > maxWindow) {
+    end = Math.min(totalSize - 1, start + maxWindow - 1);
+  }
+  if (start >= totalSize || end < start) return { ok: false };
+  return { ok: true, start, end };
+}
+
+async function putBufferToDoMedia(
+  stub: DurableObjectStub<RoomDO>,
+  r2Key: string,
+  contentType: string,
+  buf: ArrayBuffer
+): Promise<number> {
+  const SLICE_SIZE = 2 * 1024 * 1024;
+  if (buf.byteLength <= SLICE_SIZE) {
+    const res = await stub.putMedia(r2Key, contentType, buf);
+    return res.size;
+  }
+  for (let offset = 0; offset < buf.byteLength; offset += SLICE_SIZE) {
+    const slice = buf.slice(offset, Math.min(buf.byteLength, offset + SLICE_SIZE));
+    await stub.putMediaPart(r2Key, offset, slice);
+  }
+  await stub.finalizeMedia(r2Key, contentType, buf.byteLength);
+  return buf.byteLength;
+}
 
 export { RoomDO };
 
@@ -171,15 +229,18 @@ app.use(
   cors({
     origin: (origin, c) => resolveAllowedOrigin(origin, c.env, c.req.url),
     credentials: true,
+    exposeHeaders: ['Accept-Ranges', 'Content-Range', 'Content-Length', 'Content-Disposition'],
   })
 );
 
 app.onError((err, c) => {
   console.error('[collab-worker]', err);
-  return c.json(
-    { error: err instanceof Error ? err.message : 'Internal Server Error' },
-    500
-  );
+  const message = isLocalUrl(c.req.url)
+    ? err instanceof Error
+      ? err.message
+      : 'Internal Server Error'
+    : 'Internal Server Error';
+  return c.json({ error: message }, 500);
 });
 
 app.use('*', async (c, next) => {
@@ -228,11 +289,16 @@ const routes = app
 
   // --- Creator Auth ---
   .post('/api/auth/register', zValidator('json', CreatorRegisterSchema), async (c) => {
+    const ip = c.req.header('CF-Connecting-IP') ?? 'local';
+    if (isJoinRateLimited(`reg:${ip}`)) {
+      return c.json({ error: 'Too many sign-up attempts. Please wait 1 minute.' }, 429);
+    }
     const { email, displayName, password } = c.req.valid('json');
     await ensureD1Schema(c.env.DB);
     const db = drizzle(c.env.DB);
     const existing = await db.select().from(creators).where(eq(creators.email, email.toLowerCase()));
     if (existing.length > 0) {
+      recordFailedJoinAttempt(`reg:${ip}`);
       return c.json({ error: 'Email already registered' }, 409);
     }
 
@@ -262,16 +328,23 @@ const routes = app
   })
 
   .post('/api/auth/login', zValidator('json', CreatorLoginSchema), async (c) => {
+    const ip = c.req.header('CF-Connecting-IP') ?? 'local';
+    const loginKey = `login:${ip}`;
+    if (isJoinRateLimited(loginKey)) {
+      return c.json({ error: 'Too many failed login attempts. Please wait 1 minute.' }, 429);
+    }
     const { email, password } = c.req.valid('json');
     await ensureD1Schema(c.env.DB);
     const db = drizzle(c.env.DB);
     const rows = await db.select().from(creators).where(eq(creators.email, email.toLowerCase()));
     if (rows.length === 0) {
+      recordFailedJoinAttempt(loginKey);
       return c.json({ error: 'Invalid credentials' }, 401);
     }
     const creator = rows[0];
     const valid = await verifySecret(password, creator.passwordHash, creator.passwordSalt);
     if (!valid) {
+      recordFailedJoinAttempt(loginKey);
       return c.json({ error: 'Invalid credentials' }, 401);
     }
 
@@ -426,6 +499,9 @@ const routes = app
     const rows = await db.select().from(rooms).where(eq(rooms.id, roomId));
     if (rows.length === 0) return c.json({ error: 'Room not found' }, 404);
     const room = rows[0];
+    if (room.status === 'ended') {
+      return c.json({ error: 'This classroom has already ended.' }, 410);
+    }
 
     const { displayName, passcode } = c.req.valid('json');
     const valid = await verifySecret(passcode, room.passcodeHash, room.passcodeSalt);
@@ -579,6 +655,7 @@ const routes = app
       return c.json({ error: 'Forbidden' }, 403);
     }
 
+    await ensureD1Schema(c.env.DB);
     const db = drizzle(c.env.DB);
     const rows = await db.select().from(rooms).where(eq(rooms.id, roomId));
     if (rows.length === 0) return c.json({ error: 'Room not found' }, 404);
@@ -615,6 +692,10 @@ const routes = app
     if (!statusRow || statusRow.status !== 'admitted') {
       return c.json({ error: 'Forbidden' }, 403);
     }
+    const lifecycle = await stub.getRoomLifecycleInfo();
+    if (lifecycle.roomStatus === 'ended' || lifecycle.phase === 'purged') {
+      return c.json({ error: 'Classroom has ended; uploads are closed.' }, 409);
+    }
     if (kind === 'recording_chunk') {
       const canShare = await stub.canParticipantScreenShare(participant.sub);
       if (!canShare) {
@@ -640,15 +721,26 @@ const routes = app
       );
     }
 
-    const maxGlobalBytes = c.env.MEDIA_BUCKET
-      ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
-      : 4.5 * 1024 * 1024 * 1024;
+    const maxGlobalBytes =
+      isOracleS3Enabled(c.env) || Boolean(c.env.MEDIA_BUCKET)
+        ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
+        : 4.5 * 1024 * 1024 * 1024;
+
+    const buf = await c.req.arrayBuffer();
+    const actualSize = buf.byteLength;
+    if (actualSize > maxFileBytes) {
+      return c.json(
+        { error: `File exceeds ${Math.round(maxFileBytes / (1024 * 1024))} MB limit.` },
+        413
+      );
+    }
+
     try {
       const quotaRow = await c.env.DB.prepare(
         "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
       ).first<{ total_bytes: number }>();
       const currentBytes = quotaRow?.total_bytes ?? 0;
-      if (currentBytes + contentLength > maxGlobalBytes) {
+      if (currentBytes + actualSize > maxGlobalBytes) {
         return c.json(
           { error: 'Free-tier storage limit reached. Download existing classes first.' },
           507
@@ -663,18 +755,29 @@ const routes = app
     const r2Key = `rooms/${roomId}/${kind}/${crypto.randomUUID()}-${safeName}`;
     const contentType = c.req.header('Content-Type') ?? 'application/octet-stream';
 
-    let written = contentLength;
-    if (c.env.MEDIA_BUCKET) {
-      const putRes = await c.env.MEDIA_BUCKET.put(r2Key, c.req.raw.body, {
+    let written = actualSize;
+    if (isOracleS3Enabled(c.env)) {
+      const uploadedToS3 = await putOracleObject(c.env, r2Key, buf, contentType);
+      if (!uploadedToS3) {
+        if (c.env.MEDIA_BUCKET) {
+          const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
+            httpMetadata: { contentType },
+          });
+          written = putRes?.size ?? actualSize;
+        } else {
+          written = await putBufferToDoMedia(stub, r2Key, contentType, buf);
+        }
+      }
+    } else if (c.env.MEDIA_BUCKET) {
+      const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
         httpMetadata: { contentType },
       });
-      written = putRes?.size ?? contentLength;
+      written = putRes?.size ?? actualSize;
     } else {
-      const buf = await c.req.arrayBuffer();
-      const putRes = await stub.putMedia(r2Key, contentType, buf);
-      written = putRes.size;
+      written = await putBufferToDoMedia(stub, r2Key, contentType, buf);
     }
 
+    await stub.recordMediaBytes(written).catch(() => {});
     try {
       await c.env.DB.prepare(
         "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
@@ -694,15 +797,25 @@ const routes = app
     const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
 
-    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
-    const statusRow = await stub.getParticipantStatus(auth.participant.sub);
-    if (!statusRow || statusRow.status !== 'admitted' || !statusRow.can_edit) {
-      return c.json({ error: 'Editing permission required to upload files' }, 403);
-    }
-
     const kind = c.req.query('kind') ?? 'other';
     if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
       return c.json({ error: 'Unsupported upload kind' }, 400);
+    }
+
+    const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
+    const statusRow = await stub.getParticipantStatus(auth.participant.sub);
+    if (!statusRow || statusRow.status !== 'admitted') {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    const lifecycle = await stub.getRoomLifecycleInfo();
+    if (lifecycle.roomStatus === 'ended' || lifecycle.phase === 'purged') {
+      return c.json({ error: 'Classroom has ended; uploads are closed.' }, 409);
+    }
+    if (kind === 'recording_chunk') {
+      const canShare = await stub.canParticipantScreenShare(auth.participant.sub);
+      if (!canShare) return c.json({ error: 'Screen share permission required' }, 403);
+    } else if (kind !== 'attachment' && !statusRow.can_edit) {
+      return c.json({ error: 'Editing permission required to upload files' }, 403);
     }
 
     const offset = Number(c.req.query('offset') ?? '0');
@@ -719,7 +832,7 @@ const routes = app
         ? ROOM_LIMITS.MAX_PDF_BYTES
         : kind === 'image'
         ? ROOM_LIMITS.MAX_IMAGE_BYTES
-        : kind === 'video'
+        : kind === 'video' || kind === 'recording_chunk'
         ? ROOM_LIMITS.MAX_VIDEO_BYTES
         : ROOM_LIMITS.MAX_OTHER_BYTES;
     if (totalSize > maxBytes) {
@@ -728,9 +841,10 @@ const routes = app
 
     let r2Key = c.req.query('key') ?? '';
     if (offset === 0) {
-      const maxGlobalBytes = c.env.MEDIA_BUCKET
-        ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
-        : 4.5 * 1024 * 1024 * 1024;
+      const maxGlobalBytes =
+        isOracleS3Enabled(c.env) || Boolean(c.env.MEDIA_BUCKET)
+          ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
+          : 4.5 * 1024 * 1024 * 1024;
       try {
         const quotaRow = await c.env.DB.prepare(
           "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
@@ -748,7 +862,7 @@ const routes = app
       const filename = c.req.query('filename') ?? 'file';
       const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
       r2Key = `rooms/${roomId}/${kind}/${crypto.randomUUID()}-${safeName}`;
-    } else if (!r2Key || r2Key.includes('..') || r2Key.includes('\\') || !r2Key.startsWith(`rooms/${roomId}/`)) {
+    } else if (!isValidRoomMediaKey(roomId, r2Key)) {
       return c.json({ error: 'Invalid upload key' }, 400);
     }
 
@@ -757,10 +871,14 @@ const routes = app
       return c.json({ error: 'Chunk too large (max 4 MB per chunk)' }, 413);
     }
 
-    await stub.putMediaPart(r2Key, offset, buf);
+    const partRes = await stub.putMediaPart(r2Key, offset, buf);
+    if (!partRes.ok) {
+      return c.json({ error: partRes.error ?? 'Could not write media chunk' }, 409);
+    }
 
     if (isLast) {
       await stub.finalizeMedia(r2Key, contentType, totalSize);
+      await stub.recordMediaBytes(totalSize).catch(() => {});
       try {
         await c.env.DB.prepare(
           "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
@@ -783,6 +901,9 @@ const routes = app
       const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
       if (!auth.ok) return auth.res;
       const body = c.req.valid('json');
+      if (body.r2Key && !isValidRoomMediaKey(roomId, body.r2Key)) {
+        return c.json({ error: 'Invalid document media key' }, 400);
+      }
       const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
       const res = await stub.registerDocument({
         participantId: auth.participant.sub,
@@ -797,25 +918,41 @@ const routes = app
     const roomId = c.req.param('roomId');
     const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
     if (!auth.ok) return auth.res;
-    const body = (await c.req.json()) as {
-      chunkIndex: number;
-      r2Key: string;
-      durationMs: number;
-      mimeType?: string;
-    };
+    const body = (await c.req.json().catch(() => null)) as {
+      chunkIndex?: unknown;
+      r2Key?: unknown;
+      durationMs?: unknown;
+      mimeType?: unknown;
+    } | null;
+    const rawKey = typeof body?.r2Key === 'string' ? body.r2Key : null;
+    if (
+      !body ||
+      typeof body.chunkIndex !== 'number' ||
+      !Number.isInteger(body.chunkIndex) ||
+      body.chunkIndex < 0 ||
+      !isValidRoomMediaKey(roomId, rawKey)
+    ) {
+      return c.json({ error: 'Invalid recording chunk payload' }, 400);
+    }
+    const durationMs =
+      typeof body.durationMs === 'number' && Number.isFinite(body.durationMs)
+        ? Math.max(200, Math.min(600_000, Math.round(body.durationMs)))
+        : 2500;
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType.slice(0, 120) : undefined;
+
     const stub = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(roomId));
     const res = await stub.registerRecordingChunk({
       participantId: auth.participant.sub,
       chunkIndex: body.chunkIndex,
-      r2Key: body.r2Key,
-      durationMs: body.durationMs,
-      mimeType: body.mimeType,
+      r2Key: rawKey,
+      durationMs,
+      mimeType,
     });
     if (!res.ok) return c.json({ error: res.error }, 403);
     return c.json(res, 201);
   })
 
-  // --- Presigned Direct-to-Oracle S3 Upload (Bypasses 100MB Worker limit & saves ~95% Worker requests!) ---
+  // --- Presigned Direct-to-S3/Backblaze B2 Upload (Bypasses 100MB Worker limit & saves ~95% Worker requests!) ---
   .post('/api/rooms/:roomId/media/presign', async (c) => {
     const roomId = c.req.param('roomId');
     const auth = await verifyRoomParticipant(getCookie(c, `st_room_${roomId}`), roomId, c.env, c.req.url);
@@ -829,6 +966,7 @@ const routes = app
       kind?: string;
       filename?: string;
       contentType?: string;
+      sizeBytes?: number;
     };
     const kind = body.kind ?? 'other';
     if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
@@ -840,11 +978,50 @@ const routes = app
     if (!statusRow || statusRow.status !== 'admitted') {
       return c.json({ error: 'Forbidden' }, 403);
     }
+    const lifecycle = await stub.getRoomLifecycleInfo();
+    if (lifecycle.roomStatus === 'ended' || lifecycle.phase === 'purged') {
+      return c.json({ error: 'Classroom has ended; uploads are closed.' }, 409);
+    }
     if (kind === 'recording_chunk') {
       const canShare = await stub.canParticipantScreenShare(auth.participant.sub);
       if (!canShare) return c.json({ error: 'Screen share permission required' }, 403);
     } else if (kind !== 'attachment' && !statusRow.can_edit) {
       return c.json({ error: 'Editing permission required' }, 403);
+    }
+
+    const sizeBytes =
+      typeof body.sizeBytes === 'number' && Number.isFinite(body.sizeBytes) && body.sizeBytes > 0
+        ? Math.round(body.sizeBytes)
+        : 0;
+    const maxFileBytes =
+      kind === 'pdf'
+        ? ROOM_LIMITS.MAX_PDF_BYTES
+        : kind === 'image'
+        ? ROOM_LIMITS.MAX_IMAGE_BYTES
+        : kind === 'video' || kind === 'recording_chunk'
+        ? ROOM_LIMITS.MAX_VIDEO_BYTES
+        : ROOM_LIMITS.MAX_OTHER_BYTES;
+    if (sizeBytes > maxFileBytes) {
+      return c.json(
+        { error: `File exceeds ${Math.round(maxFileBytes / (1024 * 1024))} MB limit.` },
+        413
+      );
+    }
+    if (sizeBytes > 0) {
+      try {
+        const quotaRow = await c.env.DB.prepare(
+          "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
+        ).first<{ total_bytes: number }>();
+        const currentBytes = quotaRow?.total_bytes ?? 0;
+        if (currentBytes + sizeBytes > ROOM_LIMITS.MAX_GLOBAL_R2_BYTES) {
+          return c.json(
+            { error: 'Free-tier storage limit reached. Download existing classes first.' },
+            507
+          );
+        }
+      } catch {
+        // ignore if table absent
+      }
     }
 
     const rawName = (body.filename || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
@@ -853,6 +1030,18 @@ const routes = app
     const uploadUrl = await createPresignedPutUrl(c.env, r2Key, contentType, 900);
     if (!uploadUrl) {
       return c.json({ mode: 'proxy' as const });
+    }
+    if (sizeBytes > 0) {
+      await stub.recordMediaBytes(sizeBytes).catch(() => {});
+      try {
+        await c.env.DB.prepare(
+          "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
+        )
+          .bind(sizeBytes, Date.now())
+          .run();
+      } catch {
+        // ignore
+      }
     }
     return c.json({ mode: 'presigned' as const, uploadUrl, r2Key, contentType });
   })
@@ -885,22 +1074,8 @@ const routes = app
     }
 
     const key = c.req.query('key');
-    if (
-      !key ||
-      key.includes('..') ||
-      key.includes('\\') ||
-      !key.startsWith(`rooms/${roomId}/`)
-    ) {
+    if (!isValidRoomMediaKey(roomId, key)) {
       return c.json({ error: 'Forbidden' }, 403);
-    }
-
-    // When Oracle Cloud Garage S3 is configured, 302 redirect directly to a 1-hour presigned URL
-    // so browsers stream HTTP 206 byte-ranges directly from Oracle's 4 Gbps NIC (0 bytes proxied through Worker!)
-    if (isOracleS3Enabled(c.env)) {
-      const signedGetUrl = await createPresignedGetUrl(c.env, key, 3600);
-      if (signedGetUrl) {
-        return c.redirect(signedGetUrl, 302);
-      }
     }
 
     const rangeHeader = c.req.header('Range');
@@ -922,42 +1097,66 @@ const routes = app
       }
     };
 
+    // Tier 1: Same-Origin Zero-Copy Stream Passthrough from Backblaze B2 / S3
+    // (0 V8 RAM, full HTTP 206 Range support, $0 Bandwidth Alliance egress, ZERO cross-origin CORS bugs!)
+    if (isOracleS3Enabled(c.env)) {
+      const s3Res = await getOracleObjectStream(c.env, key, rangeHeader);
+      if (s3Res) {
+        if (s3Res.status === 416) {
+          const cr = s3Res.headers.get('Content-Range');
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: cr ? { 'Content-Range': cr } : undefined,
+          });
+        }
+        const ct = s3Res.headers.get('Content-Type') || 'application/octet-stream';
+        headers.set('Content-Type', ct);
+        applyDisposition(ct);
+        const cl = s3Res.headers.get('Content-Length');
+        if (cl) headers.set('Content-Length', cl);
+        const cr = s3Res.headers.get('Content-Range');
+        if (cr) headers.set('Content-Range', cr);
+        const etag = s3Res.headers.get('ETag');
+        if (etag) headers.set('ETag', etag);
+        return new Response(s3Res.body, { status: s3Res.status, headers });
+      }
+    }
+
+    // Tier 2: Cloudflare R2 fallback (if bound)
     if (c.env.MEDIA_BUCKET) {
       const head = await c.env.MEDIA_BUCKET.head(key);
-      if (!head) return c.json({ error: 'Not found' }, 404);
-      const totalSize = head.size;
-      const ct = head.httpMetadata?.contentType ?? 'application/octet-stream';
-      headers.set('Content-Type', ct);
-      applyDisposition(ct);
+      if (head) {
+        const totalSize = head.size;
+        const ct = head.httpMetadata?.contentType ?? 'application/octet-stream';
+        headers.set('Content-Type', ct);
+        applyDisposition(ct);
 
-      if (rangeHeader) {
-        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
-        if (match) {
-          const start = match[1] ? parseInt(match[1], 10) : 0;
-          const requestedEnd = match[2] ? parseInt(match[2], 10) : Math.min(totalSize - 1, start + 2 * 1024 * 1024 - 1);
-          const end = Math.min(totalSize - 1, requestedEnd);
-          if (start >= totalSize || end < start) {
+        if (rangeHeader && totalSize > 0) {
+          const parsed = parseByteRange(rangeHeader, totalSize, 2 * 1024 * 1024);
+          if (!parsed.ok) {
             return new Response('Range Not Satisfiable', {
               status: 416,
               headers: { 'Content-Range': `bytes */${totalSize}` },
             });
           }
-          const len = end - start + 1;
-          const obj = await c.env.MEDIA_BUCKET.get(key, { range: { offset: start, length: len } });
+          const len = parsed.end - parsed.start + 1;
+          const obj = await c.env.MEDIA_BUCKET.get(key, {
+            range: { offset: parsed.start, length: len },
+          });
           if (!obj) return c.json({ error: 'Not found' }, 404);
-          headers.set('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+          headers.set('Content-Range', `bytes ${parsed.start}-${parsed.end}/${totalSize}`);
           headers.set('Content-Length', String(len));
           return new Response(obj.body, { status: 206, headers });
         }
-      }
 
-      const obj = await c.env.MEDIA_BUCKET.get(key);
-      if (!obj) return c.json({ error: 'Not found' }, 404);
-      headers.set('Content-Length', String(totalSize));
-      return new Response(obj.body, { status: 200, headers });
+        const obj = await c.env.MEDIA_BUCKET.get(key);
+        if (!obj) return c.json({ error: 'Not found' }, 404);
+        headers.set('Content-Length', String(totalSize));
+        return new Response(obj.body, { status: 200, headers });
+      }
     }
 
-    // Zero-Card Durable Object SQLite Streaming + HTTP 206 Partial Content Range Engine
+    // Tier 3: Zero-Card Durable Object SQLite Streaming + HTTP 206 Partial Content Range Engine
     const meta = await stub.getMediaMeta(key);
     if (!meta) return c.json({ error: 'Not found' }, 404);
     const totalSize = meta.size;
@@ -965,26 +1164,18 @@ const routes = app
     applyDisposition(meta.contentType);
 
     if (rangeHeader && totalSize > 0) {
-      const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
-      if (match) {
-        const MAX_RANGE_WINDOW = 2 * 1024 * 1024; // 2 MB streaming window keeps Worker RAM flat!
-        const start = match[1] ? parseInt(match[1], 10) : 0;
-        const requestedEnd = match[2]
-          ? Math.min(parseInt(match[2], 10), start + MAX_RANGE_WINDOW - 1)
-          : Math.min(totalSize - 1, start + MAX_RANGE_WINDOW - 1);
-        const end = Math.min(totalSize - 1, requestedEnd);
-        if (start >= totalSize || end < start) {
-          return new Response('Range Not Satisfiable', {
-            status: 416,
-            headers: { 'Content-Range': `bytes */${totalSize}` },
-          });
-        }
-        const slice = await stub.getMediaRange(key, start, end);
-        if (!slice) return c.json({ error: 'Not found' }, 404);
-        headers.set('Content-Range', `bytes ${start}-${end}/${totalSize}`);
-        headers.set('Content-Length', String(slice.byteLength));
-        return new Response(slice, { status: 206, headers });
+      const parsed = parseByteRange(rangeHeader, totalSize, 2 * 1024 * 1024);
+      if (!parsed.ok) {
+        return new Response('Range Not Satisfiable', {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${totalSize}` },
+        });
       }
+      const slice = await stub.getMediaRange(key, parsed.start, parsed.end);
+      if (!slice) return c.json({ error: 'Not found' }, 404);
+      headers.set('Content-Range', `bytes ${parsed.start}-${parsed.end}/${totalSize}`);
+      headers.set('Content-Length', String(slice.byteLength));
+      return new Response(slice, { status: 206, headers });
     }
 
     // Full 200 OK download: stream 512 KB chunks one-by-one (zero OOM even on 150 MB files!)
@@ -1039,6 +1230,10 @@ const routes = app
     if (!statusRow || (statusRow.status !== 'admitted' && statusRow.status !== 'left')) {
       return c.json({ error: 'Forbidden' }, 403);
     }
+    const lifecycle = await stub.getRoomLifecycleInfo();
+    if (lifecycle.phase === 'purged') {
+      return c.json({ error: 'Classroom media has already been cleared.' }, 409);
+    }
     const formData = await c.req.formData();
     const file = formData.get('audio');
     if (!(file instanceof File) || file.size === 0) {
@@ -1047,9 +1242,10 @@ const routes = app
     if (file.size > ROOM_LIMITS.MAX_VIDEO_BYTES) {
       return c.json({ error: 'Audio clip exceeds limit' }, 413);
     }
-    const maxGlobalBytes = c.env.MEDIA_BUCKET
-      ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
-      : 4.5 * 1024 * 1024 * 1024;
+    const maxGlobalBytes =
+      isOracleS3Enabled(c.env) || Boolean(c.env.MEDIA_BUCKET)
+        ? ROOM_LIMITS.MAX_GLOBAL_R2_BYTES
+        : 4.5 * 1024 * 1024 * 1024;
     try {
       const quotaRow = await c.env.DB.prepare(
         "SELECT total_bytes FROM storage_quota WHERE id = 'global'"
@@ -1066,18 +1262,32 @@ const routes = app
     }
     const startedAt = Number(formData.get('startedAt') ?? Date.now()) || Date.now();
     const durationMs = Math.max(500, Number(formData.get('durationMs') ?? 1000) || 1000);
-    const r2Key = `rooms/${roomId}/audio/${crypto.randomUUID()}.webm`;
+    const mime = file.type || 'audio/webm';
+    const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+    const r2Key = `rooms/${roomId}/audio/${crypto.randomUUID()}.${ext}`;
     const buf = await file.arrayBuffer();
     let written = buf.byteLength;
-    if (c.env.MEDIA_BUCKET) {
+    if (isOracleS3Enabled(c.env)) {
+      const ok = await putOracleObject(c.env, r2Key, buf, mime);
+      if (!ok) {
+        if (c.env.MEDIA_BUCKET) {
+          const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
+            httpMetadata: { contentType: mime },
+          });
+          written = putRes?.size ?? buf.byteLength;
+        } else {
+          written = await putBufferToDoMedia(stub, r2Key, mime, buf);
+        }
+      }
+    } else if (c.env.MEDIA_BUCKET) {
       const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
-        httpMetadata: { contentType: file.type || 'audio/webm' },
+        httpMetadata: { contentType: mime },
       });
       written = putRes?.size ?? buf.byteLength;
     } else {
-      const putRes = await stub.putMedia(r2Key, file.type || 'audio/webm', buf);
-      written = putRes.size;
+      written = await putBufferToDoMedia(stub, r2Key, mime, buf);
     }
+    await stub.recordMediaBytes(written).catch(() => {});
     try {
       await c.env.DB.prepare(
         "INSERT INTO storage_quota (id, total_bytes, updated_at) VALUES ('global', ?, ?) ON CONFLICT(id) DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes, updated_at = excluded.updated_at"
@@ -1128,6 +1338,8 @@ const routes = app
       metadata: JSON.stringify({ role: statusRow.role }),
       canPublish,
       canSubscribe: true,
+      canPublishSources:
+        scope === 'screen' ? ['screen_share', 'screen_share_audio'] : ['microphone'],
     });
 
     return c.json({
@@ -1178,7 +1390,13 @@ async function purgeExpiredRooms(env: Env): Promise<void> {
   }
 
   for (const room of expiredRows) {
-    let freedBytes = 0;
+    try {
+      const stub = env.ROOM_DO.get(env.ROOM_DO.idFromName(room.id));
+      await stub.purgeRoomMedia();
+    } catch {
+      // Ignore if DO already evicted
+    }
+
     if (env.MEDIA_BUCKET) {
       let cursor: string | undefined;
       do {
@@ -1187,34 +1405,10 @@ async function purgeExpiredRooms(env: Env): Promise<void> {
           cursor,
         });
         if (listed.objects.length > 0) {
-          const keys = listed.objects.map((o) => {
-            freedBytes += o.size ?? 0;
-            return o.key;
-          });
-          await env.MEDIA_BUCKET.delete(keys);
+          await env.MEDIA_BUCKET.delete(listed.objects.map((o) => o.key));
         }
         cursor = listed.truncated ? listed.cursor : undefined;
       } while (cursor);
-    } else {
-      try {
-        const stub = env.ROOM_DO.get(env.ROOM_DO.idFromName(room.id));
-        const res = await stub.purgeAllMedia();
-        freedBytes = res.freedBytes;
-      } catch {
-        // Ignore if DO already evicted
-      }
-    }
-
-    if (freedBytes > 0) {
-      try {
-        await env.DB.prepare(
-          "UPDATE storage_quota SET total_bytes = MAX(0, total_bytes - ?), updated_at = ? WHERE id = 'global'"
-        )
-          .bind(freedBytes, now)
-          .run();
-      } catch {
-        // ignore if quota table absent
-      }
     }
 
     await env.DB.prepare('DELETE FROM rooms WHERE id = ?').bind(room.id).run();

@@ -27,8 +27,8 @@
 }
 
 html {
-  /* Utopia-style fluid scale: 14px on 320px iPhone SE -> 16px on desktop -> 24px on 3840px 4K TV (ISO 9241 10-foot UI) */
-  font-size: clamp(14px, 0.32vw + 12.9px, 24px);
+  /* Utopia-style fluid scale using relative % so user browser font-size accessibility zoom works (WCAG 1.4.4) */
+  font-size: clamp(87.5%, 0.32vw + 80.625%, 150%);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }

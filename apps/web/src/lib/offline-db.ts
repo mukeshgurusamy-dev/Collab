@@ -40,6 +40,7 @@ export interface PrivateFileRecord {
   blob: Blob;
   editedText?: string;
   editedTableRows?: string[][];
+  operationsJson?: string;
   updatedAt?: number;
   createdAt: number;
 }
@@ -114,6 +115,12 @@ function getDb() {
           fc.createIndex('by-due', 'dueAt');
         }
       },
+      terminated() {
+        dbPromise = null;
+      },
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;

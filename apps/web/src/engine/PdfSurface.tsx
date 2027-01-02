@@ -39,13 +39,19 @@ export default function PdfSurface({
     inFlightPreRenderRef.current.clear();
 
     // On-demand HTTP 206 Range loading: opens 50 MB PDFs in <300ms without downloading unused pages!
-    const loadingTask = pdfjsLib.getDocument({
-      url,
-      withCredentials: true,
-      disableAutoFetch: true,
-      disableStream: true,
-      rangeChunkSize: 256 * 1024,
-    });
+    // For local private `blob:` PDFs, skip range/credentials flags; if range load ever fails, auto-fallback to full ArrayBuffer.
+    const isBlob = url.startsWith('blob:');
+    const loadingTask = pdfjsLib.getDocument(
+      isBlob
+        ? { url }
+        : {
+            url,
+            withCredentials: false,
+            disableAutoFetch: true,
+            disableStream: true,
+            rangeChunkSize: 256 * 1024,
+          }
+    );
     loadingTask.promise
       .then((doc) => {
         if (cancelled) {
@@ -54,10 +60,39 @@ export default function PdfSurface({
         }
         loadedDoc = doc;
         setPdfDoc(doc);
+        setError(null);
         onPageCountRef.current?.(doc.numPages);
       })
-      .catch((err) => {
-        if (!cancelled) setError(err?.message ?? 'Failed to load PDF');
+      .catch(async (err) => {
+        if (cancelled) return;
+        if (!isBlob) {
+          try {
+            const res = await fetch(url, { credentials: 'same-origin' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.arrayBuffer();
+            if (cancelled) return;
+            const fallbackDoc = await pdfjsLib.getDocument({ data }).promise;
+            if (cancelled) {
+              fallbackDoc.destroy();
+              return;
+            }
+            loadedDoc = fallbackDoc;
+            setPdfDoc(fallbackDoc);
+            setError(null);
+            onPageCountRef.current?.(fallbackDoc.numPages);
+            return;
+          } catch (fallbackErr) {
+            if (!cancelled) {
+              setError(
+                fallbackErr instanceof Error
+                  ? fallbackErr.message
+                  : err?.message ?? 'Failed to load PDF'
+              );
+            }
+            return;
+          }
+        }
+        setError(err?.message ?? 'Failed to load PDF');
       });
 
     return () => {

@@ -412,13 +412,16 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
   syncRoomState(peers: VoicePeerSnapshot[], allowStudentsAll: boolean): void {
     this.peers = peers;
     this.allowStudentsAll = allowStudentsAll;
-    // Live-sync myRole when Creator promotes/demotes me between Editor and Student mid-call!
+    // Live-sync myRole & myTargetMode when Creator promotes/demotes me or I switch whisper target!
     const myPeer = peers.find((p) => p.participantId === this.myId);
-    if (myPeer && myPeer.role !== this.myRole) {
-      this.myRole = myPeer.role;
+    if (myPeer) {
+      if (myPeer.role !== this.myRole) this.myRole = myPeer.role;
+      this.targetMode = myPeer.targetMode;
     }
     this.applySelectiveVolumesAndDucking();
   }
+
+  private targetMode: string = 'all';
 
   setAudioPreferences(prefs: {
     spatialEnabled?: boolean;
@@ -443,13 +446,21 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     }
   }
 
+  private ancToggleSeq = 0;
+
   async setNeuralAnc(enabled: boolean): Promise<boolean> {
     if (!this.localTrack) return false;
+    const seq = ++this.ancToggleSeq;
     try {
       if (enabled) {
         const { AiNoiseCancelProcessor } = await import('./ai-noise-processor');
+        if (seq !== this.ancToggleSeq || !this.localTrack) return false;
         const processor = new AiNoiseCancelProcessor();
         await this.localTrack.setProcessor(processor);
+        if (seq !== this.ancToggleSeq) {
+          await this.localTrack?.stopProcessor().catch(() => {});
+          return false;
+        }
         return true;
       }
       await this.localTrack.stopProcessor();
@@ -476,12 +487,18 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
         p.targetMode === 'all'
     );
 
+    // Keep public replay audio recording strictly muted during private whispers!
+    if (this.audioRecCloneTrack) {
+      this.audioRecCloneTrack.enabled = !this.isMuted && this.targetMode === 'all';
+    }
+
     for (const [uid, entry] of this.remoteTracks.entries()) {
       const peer = this.peers.find((p) => p.participantId === uid);
       if (!peer) {
-        entry.track.setVolume(1.0);
-        entry.el.muted = false;
-        entry.el.volume = 1.0;
+        // Privacy-first: keep unknown peers muted until VOICE_ROOM_STATE confirms target permissions
+        entry.track.setVolume(0.0);
+        entry.el.muted = true;
+        entry.el.volume = 0.0;
         continue;
       }
       const targetingMe = isPeerTargetingMe(peer, this.myId, this.myRole, this.allowStudentsAll);
@@ -510,6 +527,7 @@ export class LiveKitVoiceEngine implements VoiceEngineHandle {
     if (typeof MediaRecorder === 'undefined') return false;
     try {
       const cloned = mst.clone();
+      cloned.enabled = !this.isMuted && this.targetMode === 'all';
       this.audioRecCloneTrack = cloned;
       const recordStream = new MediaStream([cloned]);
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')

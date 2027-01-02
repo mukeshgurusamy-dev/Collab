@@ -240,9 +240,10 @@ export default function JoinRoomPage() {
 
             <button
               type="submit"
-              className="w-full rounded-md bg-[#2563EB] py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+              disabled={submitting}
+              className="w-full cursor-pointer rounded-md bg-[#2563EB] py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Request to join
+              {submitting ? 'Requesting to join...' : 'Request to join'}
             </button>
           </form>
         )}

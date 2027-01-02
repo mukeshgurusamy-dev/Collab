@@ -20,6 +20,8 @@ import {
   VolumeX,
 } from 'lucide-react';
 import PdfSurface from '../engine/PdfSurface';
+import { resolveRoomMediaUrl } from '../lib/local-media-cache';
+import { getBookmarksForRoom, type BookmarkRecord } from '../lib/offline-db';
 import {
   compileReplayTimeline,
   renderReplayInkToCanvas,
@@ -124,6 +126,7 @@ const SPEEDS = [0.5, 1, 1.5, 2, 4] as const;
 export default function ReplayPage() {
   const { roomId = '' } = useParams();
   const [snapshot, setSnapshot] = useState<ReplaySnapshot | null>(null);
+  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isDark, setIsDark] = useState(false);
 
@@ -140,49 +143,15 @@ export default function ReplayPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const screenVideoRef = useRef<HTMLVideoElement>(null);
   const codeScrollRef = useRef<HTMLDivElement>(null);
-  const [screenChunkIdx, setScreenChunkIdx] = useState(0);
   const [audioMuted, setAudioMuted] = useState(false);
-  const [audioClipIdx, setAudioClipIdx] = useState(0);
-  const [decodedAudioMs, setDecodedAudioMs] = useState(0);
+  const [mergedScreenUrls, setMergedScreenUrls] = useState<Record<string, string>>({});
+  const [loadingScreenId, setLoadingScreenId] = useState<string | null>(null);
+  const mergedUrlsRef = useRef<Record<string, string>>({});
   const audioClips = snapshot?.audioClips ?? [];
   const recordingChunks = snapshot?.recordingChunks ?? [];
-  const audioClipRanges = useMemo(() => {
-    let cursor = 0;
-    return audioClips.map((clip, idx) => {
-      const dur = Math.max(500, clip.duration_ms || 1000);
-      const range = { idx, clip, startMs: cursor, endMs: cursor + dur };
-      cursor += dur;
-      return range;
-    });
-  }, [audioClips]);
-  const totalClipsMs =
-    audioClipRanges.length > 0 ? audioClipRanges[audioClipRanges.length - 1].endMs : 0;
-  const activeClipRange = audioClipRanges[audioClipIdx] ?? audioClipRanges[0] ?? null;
-  const primaryAudioClip = activeClipRange?.clip ?? null;
-
-  const seekAudioToMs = (targetMs: number) => {
-    if (audioClipRanges.length === 0) return;
-    const matched =
-      audioClipRanges.find((r) => targetMs >= r.startMs && targetMs < r.endMs) ??
-      (targetMs >= totalClipsMs
-        ? audioClipRanges[audioClipRanges.length - 1]
-        : audioClipRanges[0]);
-    if (!matched) return;
-    if (matched.idx !== audioClipIdx) {
-      pendingAudioSeekSecRef.current = Math.max(0, (targetMs - matched.startMs) / 1000);
-      setAudioClipIdx(matched.idx);
-      return;
-    }
-    const audio = audioRef.current;
-    if (audio && Number.isFinite(audio.duration)) {
-      const localSec = Math.max(0, (targetMs - matched.startMs) / 1000);
-      audio.currentTime = Math.min(localSec, Math.max(0, audio.duration - 0.05));
-    }
-  };
-  const pendingAudioSeekSecRef = useRef<number | null>(null);
 
   useEffect(() => {
-    fetch(`/api/rooms/${roomId}/replay`, { credentials: 'include' })
+    fetch(`/api/rooms/${roomId}/replay`, { credentials: 'same-origin' })
       .then(async (res) => {
         if (!res.ok) {
           setError('You do not have access to this session replay.');
@@ -192,56 +161,83 @@ export default function ReplayPage() {
         setSnapshot(data);
       })
       .catch(() => setError('Could not load session replay.'));
-
+    void getBookmarksForRoom(roomId)
+      .then((bms) => setBookmarks(bms))
+      .catch(() => {});
+    return () => {
+      for (const u of Object.values(mergedUrlsRef.current)) {
+        URL.revokeObjectURL(u);
+      }
+      mergedUrlsRef.current = {};
+    };
   }, [roomId]);
 
   const timeline = useMemo(() => {
     if (!snapshot) return null;
-    return compileReplayTimeline(snapshot, [], {
+    return compileReplayTimeline(snapshot, bookmarks, {
       skipPauses,
       filterDocId: filterDocId === 'all' ? null : filterDocId,
     });
-  }, [snapshot, skipPauses, filterDocId]);
+  }, [snapshot, bookmarks, skipPauses, filterDocId]);
+
+  const audioRanges = timeline?.audioRanges ?? [];
+  const screenSessions = timeline?.screenSessions ?? [];
+
+  // Match the exact voice audio clip active at currentMs (based on true wall-clock started_at!)
+  const activeAudioRange = useMemo(() => {
+    if (audioRanges.length === 0) return null;
+    return (
+      audioRanges.find((r) => currentMs >= r.startVirtualMs && currentMs < r.endVirtualMs) ??
+      null
+    );
+  }, [audioRanges, currentMs]);
+  const primaryAudioClip = activeAudioRange ?? audioRanges[0] ?? null;
+
+  const seekAudioToMs = (targetMs: number) => {
+    const audio = audioRef.current;
+    if (!audio || audioRanges.length === 0) return;
+    const matched = audioRanges.find(
+      (r) => targetMs >= r.startVirtualMs && targetMs < r.endVirtualMs
+    );
+    if (!matched) {
+      audio.pause();
+      return;
+    }
+    const localSec = Math.max(0, (targetMs - matched.startVirtualMs) / 1000);
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      audio.currentTime = Math.min(localSec, Math.max(0, audio.duration - 0.05));
+    }
+  };
 
   // Reset playhead cleanly if filter changes
   useEffect(() => {
     setPlaying(false);
     setCurrentMs(0);
-    setAudioClipIdx(0);
-    setScreenChunkIdx(0);
   }, [filterDocId]);
 
-  // Sync optional recorded class audio track with Play / Pause / Speed / Scrub
+  // Sync optional recorded class audio track cleanly with currentMs (single source of truth!)
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !primaryAudioClip) return;
+    if (!audio) return;
     audio.playbackRate = Math.min(4, Math.max(0.5, speed));
-  }, [speed, primaryAudioClip]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || !primaryAudioClip || !activeClipRange) return;
-    if (playing) {
-      if (currentMs >= activeClipRange.endMs && audioClipIdx + 1 >= audioClipRanges.length) {
-        audio.pause();
-        return;
-      }
-      const targetSec = Math.max(0, (currentMs - activeClipRange.startMs) / 1000);
-      if (Math.abs(audio.currentTime - targetSec) > 0.45 && Number.isFinite(audio.duration)) {
+    if (!playing || !activeAudioRange) {
+      if (!audio.paused) audio.pause();
+      return;
+    }
+    const targetSec = Math.max(0, (currentMs - activeAudioRange.startVirtualMs) / 1000);
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      if (Math.abs(audio.currentTime - targetSec) > 0.45) {
         audio.currentTime = Math.min(targetSec, Math.max(0, audio.duration - 0.05));
       }
-      void audio.play().catch(() => {});
-    } else {
-      audio.pause();
     }
-  }, [playing, primaryAudioClip, activeClipRange, audioClipIdx, audioClipRanges.length]);
+    if (audio.paused) {
+      void audio.play().catch(() => {});
+    }
+  }, [playing, speed, activeAudioRange, currentMs]);
 
-  const effectiveTotalMs = useMemo(() => {
-    const base = timeline?.totalDurationMs ?? 0;
-    return Math.max(base, totalClipsMs, decodedAudioMs);
-  }, [timeline, totalClipsMs, decodedAudioMs]);
+  const effectiveTotalMs = timeline?.totalDurationMs ?? 0;
 
-  // 60fps requestAnimationFrame playback loop (with gentle audio drift correction)
+  // Clean 60fps requestAnimationFrame playback loop (single source of truth — zero audio jump fights!)
   useEffect(() => {
     if (!playing || !timeline || effectiveTotalMs <= 0) return;
     let rafId = 0;
@@ -251,20 +247,7 @@ export default function ReplayPage() {
       const dt = Math.min(80, Math.max(0, now - lastTs));
       lastTs = now;
       setCurrentMs((prev) => {
-        let next = prev + dt * speed;
-        const audio = audioRef.current;
-        if (
-          audio &&
-          activeClipRange &&
-          !audio.paused &&
-          !audio.ended &&
-          Number.isFinite(audio.currentTime)
-        ) {
-          const audioGlobalMs = activeClipRange.startMs + audio.currentTime * 1000;
-          if (Math.abs(audioGlobalMs - next) > 650 && next < totalClipsMs) {
-            next = audioGlobalMs;
-          }
-        }
+        const next = prev + dt * speed;
         if (next >= effectiveTotalMs) {
           setPlaying(false);
           return effectiveTotalMs;
@@ -275,7 +258,7 @@ export default function ReplayPage() {
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, speed, timeline, effectiveTotalMs, activeClipRange, totalClipsMs]);
+  }, [playing, speed, timeline, effectiveTotalMs]);
 
   const frame = useMemo(() => {
     if (!timeline || !snapshot) return null;
@@ -307,7 +290,6 @@ export default function ReplayPage() {
         const { currentMs: cur, effectiveTotalMs: total } = keyStateRef.current;
         if (total > 0 && cur >= total) {
           setCurrentMs(0);
-          setAudioClipIdx(0);
           if (audioRef.current) audioRef.current.currentTime = 0;
         }
         setPlaying((p) => !p);
@@ -329,8 +311,67 @@ export default function ReplayPage() {
     return snapshot.documents.find((d) => d.id === frame.activeDocId) ?? snapshot.documents[0] ?? null;
   }, [snapshot, frame]);
 
-  const showScreenRecording = Boolean(frame?.screenShareActive && recordingChunks.length > 0);
-  const activeScreenChunk = recordingChunks[screenChunkIdx] ?? recordingChunks[0] ?? null;
+  const activeScreenSession = useMemo(() => {
+    if (!frame?.screenShareActive || screenSessions.length === 0) return null;
+    return (
+      screenSessions.find((s) => s.id === frame.screenShareSessionId) ??
+      screenSessions[0] ??
+      null
+    );
+  }, [frame?.screenShareActive, frame?.screenShareSessionId, screenSessions]);
+
+  const showScreenRecording = Boolean(activeScreenSession);
+  const activeMergedScreenUrl = activeScreenSession
+    ? mergedScreenUrls[activeScreenSession.id] ?? null
+    : null;
+
+  // Merge all chunks of the active screen-share session into ONE continuous playable Blob URL!
+  // (Chunks 2..N are headerless fragments — merging with Chunk 0 plays 100% smoothly from 0:00 to end!)
+  useEffect(() => {
+    if (!activeScreenSession) return;
+    if (mergedUrlsRef.current[activeScreenSession.id]) return;
+    let cancelled = false;
+    setLoadingScreenId(activeScreenSession.id);
+
+    (async () => {
+      try {
+        const parts: Uint8Array[] = [];
+        // Fetch chunks in parallel batches of 6 for ultra-fast assembly from Cloudflare Edge Cache!
+        const chunks = activeScreenSession.chunks;
+        for (let i = 0; i < chunks.length; i += 6) {
+          if (cancelled) return;
+          const batch = chunks.slice(i, i + 6);
+          const fetched = await Promise.all(
+            batch.map(async (ch) => {
+              const url = resolveRoomMediaUrl(roomId, ch.r2_key);
+              const res = await fetch(url, {
+                credentials: url.startsWith('blob:') ? 'omit' : 'same-origin',
+              });
+              if (!res.ok) return null;
+              return new Uint8Array(await res.arrayBuffer());
+            })
+          );
+          for (const buf of fetched) {
+            if (buf && buf.byteLength > 0) parts.push(buf);
+          }
+        }
+        if (cancelled || parts.length === 0) return;
+        const mime = activeScreenSession.mimeType || 'video/mp4';
+        const blob = new Blob(parts as unknown as BlobPart[], { type: mime });
+        const objUrl = URL.createObjectURL(blob);
+        mergedUrlsRef.current[activeScreenSession.id] = objUrl;
+        setMergedScreenUrls((prev) => ({ ...prev, [activeScreenSession.id]: objUrl }));
+      } finally {
+        if (!cancelled) {
+          setLoadingScreenId((cur) => (cur === activeScreenSession.id ? null : cur));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeScreenSession, roomId]);
 
   // Sync class Video stage (<video>) with Replay playhead, speed & recorded VIDEO_SYNC state
   useEffect(() => {
@@ -355,32 +396,16 @@ export default function ReplayPage() {
     }
   }, [playing, speed, activeDoc, frame?.videoState]);
 
-  // Sync Screen Share Recording player (Play / Pause / Speed / Exact Scrub Seek across multi-part chunks!)
+  // Sync Merged Screen Share Recording player cleanly with currentMs (0:00 to end, zero part glitches!)
   useEffect(() => {
     const vid = screenVideoRef.current;
-    if (!vid || !showScreenRecording || !activeScreenChunk) return;
+    if (!vid || !showScreenRecording || !activeScreenSession || !activeMergedScreenUrl) return;
     vid.playbackRate = Math.min(4, Math.max(0.5, speed));
 
-    const recElapsedMs = Math.max(0, currentMs - (frame?.screenShareStartVirtualMs ?? 0));
-    let accMs = 0;
-    let targetIdx = 0;
-    let localSec = 0;
-    for (let i = 0; i < recordingChunks.length; i++) {
-      const dur = Math.max(1000, recordingChunks[i].duration_ms || 30000);
-      if (recElapsedMs < accMs + dur || i === recordingChunks.length - 1) {
-        targetIdx = i;
-        localSec = Math.max(0, (recElapsedMs - accMs) / 1000);
-        break;
-      }
-      accMs += dur;
-    }
-    if (targetIdx !== screenChunkIdx) {
-      setScreenChunkIdx(targetIdx);
-      return;
-    }
+    const recElapsedSec = Math.max(0, (currentMs - activeScreenSession.startVirtualMs) / 1000);
     if (Number.isFinite(vid.duration) && vid.duration > 0) {
-      const clamped = Math.min(localSec, Math.max(0, vid.duration - 0.1));
-      if (Math.abs(vid.currentTime - clamped) > 1.1) {
+      const clamped = Math.min(recElapsedSec, Math.max(0, vid.duration - 0.1));
+      if (Math.abs(vid.currentTime - clamped) > 0.75) {
         vid.currentTime = clamped;
       }
     }
@@ -389,7 +414,7 @@ export default function ReplayPage() {
     } else if (!playing && !vid.paused) {
       vid.pause();
     }
-  }, [playing, speed, showScreenRecording, activeScreenChunk, currentMs, frame?.screenShareStartVirtualMs, recordingChunks, screenChunkIdx]);
+  }, [playing, speed, showScreenRecording, activeScreenSession, activeMergedScreenUrl, currentMs]);
 
   // Smoothly mirror recorded presenter scroll position on long Code/CSV/DOCX stages
   useEffect(() => {
@@ -530,7 +555,7 @@ export default function ReplayPage() {
               }`}
             >
               {showScreenRecording
-                ? `Screen Recording · Part ${screenChunkIdx + 1}/${recordingChunks.length}`
+                ? `Screen Recording (${formatClock(activeScreenSession?.durationMs ?? 0)})`
                 : activeDoc?.kind === 'whiteboard'
                 ? 'Whiteboard'
                 : activeDoc?.title}
@@ -607,8 +632,8 @@ export default function ReplayPage() {
 
         {!error && snapshot && timeline && hasReplayableContent && frame && (showScreenRecording || activeDoc) && (
           <div className="relative flex h-full w-full max-w-5xl flex-col items-center justify-center">
-            {/* Screen Share Recording Stage */}
-            {showScreenRecording && activeScreenChunk && (
+            {/* Continuous Merged Screen Share Recording Stage (0:00 to end, zero part glitches!) */}
+            {showScreenRecording && activeScreenSession && (
               <div
                 className={`flex h-full w-full flex-col overflow-hidden rounded-2xl border shadow-sm ${
                   isDark ? 'border-zinc-800 bg-[#141417]' : 'border-[#E2DFD7] bg-white'
@@ -622,45 +647,49 @@ export default function ReplayPage() {
                   <span className="inline-flex items-center gap-1.5 font-semibold">
                     <Monitor className="h-3.5 w-3.5 text-[#2563EB]" />
                     Class Screen Recording
-                    {recordingChunks.length > 1
-                      ? ` · Part ${screenChunkIdx + 1} of ${recordingChunks.length}`
-                      : ''}
+                    {screenSessions.length > 1 ? ` · ${activeScreenSession.id.replace('screen-', 'Session ')}` : ''}
                   </span>
-                  {recordingChunks.length > 1 && (
+                  {screenSessions.length > 1 && (
                     <div className="flex items-center gap-1 overflow-x-auto">
-                      {recordingChunks.map((ch, idx) => (
+                      {screenSessions.map((sess, idx) => (
                         <button
-                          key={ch.chunk_index}
+                          key={sess.id}
                           type="button"
-                          onClick={() => setScreenChunkIdx(idx)}
+                          onClick={() => {
+                            setCurrentMs(sess.startVirtualMs);
+                            seekAudioToMs(sess.startVirtualMs);
+                          }}
                           className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                            idx === screenChunkIdx
+                            sess.id === activeScreenSession.id
                               ? 'bg-[#2563EB] text-white'
                               : isDark
                               ? 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
                               : 'bg-[#E2DFD7]/60 text-[#52525B] hover:bg-[#E2DFD7]'
                           }`}
                         >
-                          Part {idx + 1}
+                          Session {idx + 1}
                         </button>
                       ))}
                     </div>
                   )}
                 </div>
                 <div className="flex min-h-0 flex-1 items-center justify-center bg-black p-2">
-                  <video
-                    ref={screenVideoRef}
-                    key={activeScreenChunk.r2_key}
-                    src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(activeScreenChunk.r2_key)}`}
-                    controls
-                    playsInline
-                    onEnded={() => {
-                      if (screenChunkIdx + 1 < recordingChunks.length) {
-                        setScreenChunkIdx((i) => i + 1);
-                      }
-                    }}
-                    className="max-h-full max-w-full rounded-lg bg-black"
-                  />
+                  {activeMergedScreenUrl ? (
+                    <video
+                      ref={screenVideoRef}
+                      key={activeMergedScreenUrl}
+                      src={activeMergedScreenUrl}
+                      controls
+                      playsInline
+                      className="max-h-full max-w-full rounded-lg bg-black"
+                    />
+                  ) : (
+                    <div className="text-xs text-zinc-400">
+                      {loadingScreenId === activeScreenSession.id
+                        ? 'Assembling smooth HD screen recording...'
+                        : 'Preparing screen recording...'}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -931,34 +960,26 @@ export default function ReplayPage() {
             </div>
           )}
 
-          {/* Optional Recorded Class Audio Track (synced with Play / Pause / Scrub / Speed) */}
+          {/* Optional Recorded Class Audio Track (aligned to true wall-clock started_at!) */}
           {primaryAudioClip && (
             <audio
               ref={audioRef}
-              src={`/api/rooms/${roomId}/media?key=${encodeURIComponent(primaryAudioClip.r2_key)}`}
+              src={resolveRoomMediaUrl(roomId, primaryAudioClip.r2_key)}
               muted={audioMuted}
               preload="auto"
               onLoadedMetadata={(e) => {
-                const dur = e.currentTarget.duration;
                 e.currentTarget.playbackRate = speed;
-                if (Number.isFinite(dur) && dur > 0) {
-                  const startOffset = activeClipRange?.startMs ?? 0;
-                  setDecodedAudioMs((prev) => Math.max(prev, startOffset + Math.round(dur * 1000)));
-                  if (pendingAudioSeekSecRef.current !== null) {
+                if (activeAudioRange) {
+                  const localSec = Math.max(0, (currentMs - activeAudioRange.startVirtualMs) / 1000);
+                  if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
                     e.currentTarget.currentTime = Math.min(
-                      pendingAudioSeekSecRef.current,
-                      Math.max(0, dur - 0.05)
+                      localSec,
+                      Math.max(0, e.currentTarget.duration - 0.05)
                     );
-                    pendingAudioSeekSecRef.current = null;
                   }
-                }
-                if (playing) {
-                  void e.currentTarget.play().catch(() => {});
-                }
-              }}
-              onEnded={() => {
-                if (audioClipIdx + 1 < audioClips.length) {
-                  setAudioClipIdx((i) => i + 1);
+                  if (playing) {
+                    void e.currentTarget.play().catch(() => {});
+                  }
                 }
               }}
               className="hidden"
@@ -1003,7 +1024,6 @@ export default function ReplayPage() {
                 onClick={() => {
                   if (!playing && currentMs >= effectiveTotalMs) {
                     setCurrentMs(0);
-                    setAudioClipIdx(0);
                     if (audioRef.current) audioRef.current.currentTime = 0;
                   }
                   setPlaying((p) => !p);

@@ -83,8 +83,38 @@ export interface ReplaySnapshot {
     recorded_up_to_seq: number;
     duration_ms: number;
     created_at: number;
+    presenter_id?: string;
+    mime_type?: string;
   }>;
   questions: ReplayQuestionRow[];
+}
+
+export interface ReplayScreenSession {
+  id: string;
+  presenterId: string;
+  startRawMs: number;
+  endRawMs: number;
+  startVirtualMs: number;
+  endVirtualMs: number;
+  durationMs: number;
+  mimeType: string;
+  chunks: Array<{
+    chunk_index: number;
+    r2_key: string;
+    duration_ms: number;
+    created_at: number;
+    mime_type?: string;
+  }>;
+}
+
+export interface ReplayAudioRange {
+  id: number;
+  r2_key: string;
+  startRawMs: number;
+  endRawMs: number;
+  startVirtualMs: number;
+  endVirtualMs: number;
+  durationMs: number;
 }
 
 export interface TimelineEvent {
@@ -151,6 +181,8 @@ export interface ReplayChapter {
 export interface CompiledReplayTimeline {
   events: TimelineEvent[];
   chapters: ReplayChapter[];
+  screenSessions: ReplayScreenSession[];
+  audioRanges: ReplayAudioRange[];
   totalDurationMs: number;
   initialDocId: string;
   initialPage: number;
@@ -182,6 +214,7 @@ export interface ResolvedReplayFrame {
     eventVirtualMs: number;
   } | null;
   screenShareActive: boolean;
+  screenShareSessionId: string | null;
   screenShareStartVirtualMs: number | null;
   scrollState: {
     scrollRatioY: number;
@@ -391,60 +424,142 @@ export function compileReplayTimeline(
     }
   }
 
-  // Ensure recorded screen-share chunks ALWAYS appear as a playable chapter on the timeline
-  const recChunks = snapshot.recordingChunks ?? [];
-  if (recChunks.length > 0 && (!filterDocId || filterDocId === '__screen_share__')) {
-    const hasScreenShareEvent = raw.some(
-      (r) => r.type === 'screen_share' && r.screenShare?.active
-    );
-    if (!hasScreenShareEvent) {
-      const firstChunk = recChunks[0];
-      const totalRecMs = recChunks.reduce((acc, c) => acc + Math.max(1000, c.duration_ms || 1000), 0);
-      raw.push({
-        id: `rec-intro:${firstChunk.chunk_index}`,
-        type: 'screen_share',
-        docId: '__screen_share__',
-        page: 1,
-        seq: firstChunk.recorded_up_to_seq || 0,
-        rawCreatedAt: firstChunk.created_at || Date.now(),
-        durationMs: Math.max(3000, totalRecMs),
-        screenShare: { active: true },
-      });
+  // Group recorded screen-share chunks into contiguous playable sessions (by presenter_id + >20s gap boundary)
+  const rawRecChunks = [...(snapshot.recordingChunks ?? [])].sort(
+    (a, b) => a.chunk_index - b.chunk_index
+  );
+  const rawScreenSessions: Array<{
+    id: string;
+    presenterId: string;
+    startRawMs: number;
+    endRawMs: number;
+    durationMs: number;
+    mimeType: string;
+    chunks: typeof rawRecChunks;
+  }> = [];
+
+  if (rawRecChunks.length > 0 && (!filterDocId || filterDocId === '__screen_share__')) {
+    for (const ch of rawRecChunks) {
+      const pid = String(ch.presenter_id || 'presenter');
+      const chDur = Math.max(500, ch.duration_ms || 2500);
+      const chEnd = ch.created_at || Date.now();
+      const chStart = Math.max(0, chEnd - chDur);
+      const last = rawScreenSessions[rawScreenSessions.length - 1];
+      if (
+        last &&
+        last.presenterId === pid &&
+        chStart - last.endRawMs < 20_000
+      ) {
+        last.chunks.push(ch);
+        last.endRawMs = Math.max(last.endRawMs, chEnd);
+        last.durationMs += chDur;
+      } else {
+        const mime =
+          ch.mime_type ||
+          (ch.r2_key.toLowerCase().endsWith('.mp4') ? 'video/mp4' : 'video/webm');
+        rawScreenSessions.push({
+          id: `screen-${rawScreenSessions.length + 1}`,
+          presenterId: pid,
+          startRawMs: chStart,
+          endRawMs: chEnd,
+          durationMs: chDur,
+          mimeType: mime,
+          chunks: [ch],
+        });
+      }
+    }
+
+    // Ensure every real screen recording session has explicit start & end markers on the timeline!
+    for (const sess of rawScreenSessions) {
+      const hasStartNear = raw.some(
+        (r) =>
+          r.type === 'screen_share' &&
+          r.screenShare?.active &&
+          Math.abs(r.rawCreatedAt - sess.startRawMs) < 15_000
+      );
+      if (!hasStartNear) {
+        raw.push({
+          id: `rec-start:${sess.id}`,
+          type: 'screen_share',
+          docId: '__screen_share__',
+          page: 1,
+          seq: sess.chunks[0]?.recorded_up_to_seq || 0,
+          rawCreatedAt: sess.startRawMs,
+          durationMs: 0,
+          screenShare: { active: true },
+        });
+      }
+      const hasStopNear = raw.some(
+        (r) =>
+          r.type === 'screen_share' &&
+          !r.screenShare?.active &&
+          r.rawCreatedAt >= sess.startRawMs &&
+          r.rawCreatedAt <= sess.endRawMs + 15_000
+      );
+      if (!hasStopNear) {
+        raw.push({
+          id: `rec-end:${sess.id}`,
+          type: 'screen_share',
+          docId: '__screen_share__',
+          page: 1,
+          seq: sess.chunks[sess.chunks.length - 1]?.recorded_up_to_seq || 0,
+          rawCreatedAt: sess.endRawMs,
+          durationMs: 0,
+          screenShare: { active: false },
+        });
+      }
     }
   }
 
   raw.sort((a, b) => a.rawCreatedAt - b.rawCreatedAt || a.seq - b.seq);
 
-  // Natural Class Pace by default (stays locked 1:1 with real voice audio & screen recordings);
-  // optional Skip Pauses compresses long dead-air gaps smoothly without strobe-speed racing.
-  const MAX_IDLE_GAP_MS = skipPauses ? 3500 : 45000;
-  const COMPRESSED_GAP_MS = skipPauses ? 1400 : 45000;
-  const MIN_STEP_GAP_MS = skipPauses ? 420 : 500;
+  // Establish a unified wall-clock origin across ALL events, voice clips, and screen recordings
+  const allStartCandidates: number[] = [];
+  if (raw.length > 0 && raw[0].rawCreatedAt > 0) allStartCandidates.push(raw[0].rawCreatedAt);
+  for (const clip of snapshot.audioClips ?? []) {
+    if (clip.started_at > 0) allStartCandidates.push(clip.started_at);
+  }
+  for (const sess of rawScreenSessions) {
+    if (sess.startRawMs > 0) allStartCandidates.push(sess.startRawMs);
+  }
+  const classOriginMs = allStartCandidates.length > 0 ? Math.min(...allStartCandidates) : 0;
+
+  const isInsideMediaWindow = (rawMs: number): boolean => {
+    for (const sess of rawScreenSessions) {
+      if (rawMs >= sess.startRawMs && rawMs <= sess.endRawMs) return true;
+    }
+    for (const clip of snapshot.audioClips ?? []) {
+      const s = clip.started_at || 0;
+      const e = s + Math.max(500, clip.duration_ms || 1000);
+      if (rawMs >= s && rawMs <= e) return true;
+    }
+    return false;
+  };
+
+  // True 1:1 sequential wall-clock timing by default (keeps strokes, files, voice audio & screen recordings
+  // 100% locked together in exact real order!); optional Skip Pauses compresses ONLY silent idle gaps > 2.5s!
+  const MAX_IDLE_GAP_MS = skipPauses ? 2500 : 60_000;
+  const COMPRESSED_GAP_MS = skipPauses ? 900 : 60_000;
 
   const events: TimelineEvent[] = [];
   const chapters: ReplayChapter[] = [];
-  let virtualMs = 300;
+  const rawToVirtualAnchors: Array<{ rawMs: number; virtualMs: number }> = [
+    { rawMs: classOriginMs, virtualMs: 0 },
+  ];
+
+  let virtualMs = 0;
+  let lastRawMs = classOriginMs;
   let lastDocKey = '';
-  let inScreenShare = false;
 
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i];
-    if (i > 0) {
-      const prev = raw[i - 1];
-      const delta = Math.max(0, item.rawCreatedAt - prev.rawCreatedAt);
-      const minGap = Math.max(MIN_STEP_GAP_MS, prev.durationMs);
-      const clampedDelta = inScreenShare
-        ? Math.max(minGap, delta)
-        : delta > MAX_IDLE_GAP_MS
-        ? Math.max(COMPRESSED_GAP_MS, prev.durationMs)
-        : Math.max(minGap, delta);
-      virtualMs += clampedDelta;
-    }
-    if (item.type === 'screen_share' && item.screenShare) {
-      inScreenShare = item.screenShare.active;
-    } else if (item.docId !== '__screen_share__' && item.type === 'navigate') {
-      inScreenShare = false;
-    }
+    const delta = Math.max(0, item.rawCreatedAt - lastRawMs);
+    const mediaActive = isInsideMediaWindow(lastRawMs + delta / 2);
+    const stepDelta =
+      !mediaActive && delta > MAX_IDLE_GAP_MS ? COMPRESSED_GAP_MS : delta;
+    virtualMs += stepDelta;
+    lastRawMs = Math.max(lastRawMs, item.rawCreatedAt);
+    rawToVirtualAnchors.push({ rawMs: lastRawMs, virtualMs });
 
     const ev: TimelineEvent = {
       index: i,
@@ -465,7 +580,7 @@ export function compileReplayTimeline(
     };
     events.push(ev);
 
-    // Semantic Chapter Marker extraction (Sweller CLT chunking)
+    // Semantic Chapter Marker extraction
     if (item.type === 'screen_share' && item.screenShare?.active) {
       lastDocKey = '__screen_share__:1';
       chapters.push({
@@ -477,11 +592,31 @@ export function compileReplayTimeline(
         docId: '__screen_share__',
         page: 1,
       });
-    } else if (item.type !== 'screen_share') {
+    } else if (item.type !== 'screen_share' && item.type !== 'scroll') {
       const doc = docMap.get(item.docId);
       const docTitle = doc ? (doc.kind === 'whiteboard' ? 'Whiteboard' : doc.title) : 'Board';
       const docKey = `${item.docId}:${item.page}`;
-      if (docKey !== lastDocKey) {
+      if (item.type === 'comment' && item.comment) {
+        chapters.push({
+          id: `ch-q-${i}`,
+          label: `${item.comment.author}: ${item.comment.body.slice(0, 26)}`,
+          kind: 'comment',
+          virtualMs,
+          eventIndex: i,
+          docId: item.docId,
+          page: item.page,
+        });
+      } else if (item.type === 'bookmark') {
+        chapters.push({
+          id: `ch-bm-${i}`,
+          label: item.bookmarkLabel ?? `Bookmark (${docTitle})`,
+          kind: 'bookmark',
+          virtualMs,
+          eventIndex: i,
+          docId: item.docId,
+          page: item.page,
+        });
+      } else if (docKey !== lastDocKey) {
         lastDocKey = docKey;
         const pageSuffix = doc?.kind === 'pdf' ? ` p.${item.page}` : '';
         chapters.push({
@@ -503,54 +638,65 @@ export function compileReplayTimeline(
           docId: item.docId,
           page: item.page,
         });
-      } else if (item.type === 'comment' && item.comment) {
-        chapters.push({
-          id: `ch-q-${i}`,
-          label: `${item.comment.author}: ${item.comment.body.slice(0, 26)}`,
-          kind: 'comment',
-          virtualMs,
-          eventIndex: i,
-          docId: item.docId,
-          page: item.page,
-        });
-      } else if (item.type === 'bookmark') {
-        chapters.push({
-          id: `ch-bm-${i}`,
-          label: item.bookmarkLabel ?? `Bookmark (${docTitle})`,
-          kind: 'bookmark',
-          virtualMs,
-          eventIndex: i,
-          docId: item.docId,
-          page: item.page,
-        });
       }
     }
   }
 
+  // Helper to project any wall-clock timestamp (audio clip or screen session) cleanly onto virtualMs
+  const mapRawToVirtual = (rawTs: number): number => {
+    if (rawToVirtualAnchors.length === 0) return Math.max(0, rawTs - classOriginMs);
+    let anchor = rawToVirtualAnchors[0];
+    for (let i = 1; i < rawToVirtualAnchors.length; i++) {
+      if (rawToVirtualAnchors[i].rawMs <= rawTs) {
+        anchor = rawToVirtualAnchors[i];
+      } else {
+        break;
+      }
+    }
+    return anchor.virtualMs + Math.max(0, rawTs - anchor.rawMs);
+  };
+
+  const screenSessions: ReplayScreenSession[] = rawScreenSessions.map((sess) => {
+    const startVirtualMs = mapRawToVirtual(sess.startRawMs);
+    const endVirtualMs = startVirtualMs + Math.max(1000, sess.durationMs);
+    return {
+      ...sess,
+      startVirtualMs,
+      endVirtualMs,
+    };
+  });
+
+  const audioRanges: ReplayAudioRange[] = (snapshot.audioClips ?? [])
+    .slice()
+    .sort((a, b) => (a.started_at || 0) - (b.started_at || 0))
+    .map((clip) => {
+      const dur = Math.max(500, clip.duration_ms || 1000);
+      const startRawMs = clip.started_at || classOriginMs;
+      const startVirtualMs = mapRawToVirtual(startRawMs);
+      return {
+        id: clip.id,
+        r2_key: clip.r2_key,
+        startRawMs,
+        endRawMs: startRawMs + dur,
+        startVirtualMs,
+        endVirtualMs: startVirtualMs + dur,
+        durationMs: dur,
+      };
+    });
+
   const lastEv = events[events.length - 1];
   const eventsDurationMs = lastEv ? lastEv.virtualMs + lastEv.durationMs + 500 : 0;
-  const totalAudioDurationMs = (snapshot.audioClips ?? []).reduce(
-    (acc, clip) => acc + Math.max(0, clip.duration_ms || 0),
-    0
-  );
-  const totalRecordingDurationMs =
-    !filterDocId || filterDocId === '__screen_share__'
-      ? (snapshot.recordingChunks ?? []).reduce(
-          (acc, ch) => acc + Math.max(0, ch.duration_ms || 0),
-          0
-        )
-      : 0;
-  const totalDurationMs = Math.max(
-    eventsDurationMs,
-    totalAudioDurationMs,
-    totalRecordingDurationMs
-  );
+  const maxAudioEndMs = audioRanges.reduce((m, r) => Math.max(m, r.endVirtualMs), 0);
+  const maxScreenEndMs = screenSessions.reduce((m, s) => Math.max(m, s.endVirtualMs), 0);
+  const totalDurationMs = Math.max(eventsDurationMs, maxAudioEndMs, maxScreenEndMs);
   const fallbackDoc =
     (filterDocId ? docMap.get(filterDocId) : undefined) ?? snapshot.documents[0];
 
   return {
     events,
     chapters,
+    screenSessions,
+    audioRanges,
     totalDurationMs,
     initialDocId: events[0]?.docId ?? fallbackDoc?.id ?? 'wb-default',
     initialPage: events[0]?.page ?? 1,
@@ -565,18 +711,25 @@ export function resolveReplayFrame(
   snapshot: ReplaySnapshot,
   virtualMs: number
 ): ResolvedReplayFrame {
-  const { events } = timeline;
+  const { events, screenSessions } = timeline;
+
+  // Check if playhead is currently inside a recorded Screen Share session window
+  const activeScreenSess =
+    screenSessions.find((s) => virtualMs >= s.startVirtualMs && virtualMs <= s.endVirtualMs) ??
+    null;
+
   if (events.length === 0) {
     return {
       cursorIndex: -1,
-      activeDocId: timeline.initialDocId,
+      activeDocId: activeScreenSess ? '__screen_share__' : timeline.initialDocId,
       activePage: timeline.initialPage,
       completedOps: [],
       animatingOp: null,
       codeState: snapshot.docEdits?.[timeline.initialDocId] ?? null,
       videoState: null,
-      screenShareActive: timeline.initialDocId === '__screen_share__',
-      screenShareStartVirtualMs: timeline.initialDocId === '__screen_share__' ? 0 : null,
+      screenShareActive: Boolean(activeScreenSess),
+      screenShareSessionId: activeScreenSess?.id ?? null,
+      screenShareStartVirtualMs: activeScreenSess?.startVirtualMs ?? null,
       scrollState: null,
       activeComment: null,
     };
@@ -599,40 +752,62 @@ export function resolveReplayFrame(
   if (cursor < 0) {
     return {
       cursorIndex: -1,
-      activeDocId: timeline.initialDocId,
+      activeDocId: activeScreenSess ? '__screen_share__' : timeline.initialDocId,
       activePage: timeline.initialPage,
       completedOps: [],
       animatingOp: null,
       codeState: null,
       videoState: null,
-      screenShareActive: timeline.initialDocId === '__screen_share__',
-      screenShareStartVirtualMs: timeline.initialDocId === '__screen_share__' ? 0 : null,
+      screenShareActive: Boolean(activeScreenSess),
+      screenShareSessionId: activeScreenSess?.id ?? null,
+      screenShareStartVirtualMs: activeScreenSess?.startVirtualMs ?? null,
       scrollState: null,
       activeComment: null,
     };
   }
 
-  const currentEv = events[cursor];
-  const activeDocId = currentEv.docId;
-  const activePage = currentEv.page;
+  // Walk sequentially 0..cursor so comments & bookmarks NEVER hijack the active stage!
+  let activeDocId = timeline.initialDocId;
+  let activePage = timeline.initialPage;
+  let screenShareFlag = false;
+  let screenShareStartVirtualMs: number | null = null;
+  let activeComment: ResolvedReplayFrame['activeComment'] = null;
+
+  for (let i = 0; i <= cursor; i++) {
+    const ev = events[i];
+    if (ev.type === 'comment' && ev.comment) {
+      if (virtualMs - ev.virtualMs <= 4000) {
+        activeComment = ev.comment;
+      }
+      continue;
+    }
+    if (ev.type === 'bookmark') continue;
+    if (ev.type === 'screen_share' && ev.screenShare) {
+      screenShareFlag = ev.screenShare.active;
+      if (ev.screenShare.active) {
+        screenShareStartVirtualMs = ev.virtualMs;
+        activeDocId = '__screen_share__';
+        activePage = 1;
+      }
+      continue;
+    }
+    if (ev.docId && ev.docId !== '__screen_share__') {
+      if (ev.type === 'navigate' || ev.type === 'op' || ev.type === 'doc_edit' || ev.type === 'code_run' || ev.type === 'video_sync') {
+        activeDocId = ev.docId;
+        activePage = ev.page || 1;
+        if (ev.type === 'navigate') screenShareFlag = false;
+      }
+    }
+  }
 
   const rawOpsForView: DrawableOp[] = [];
   let animatingOp: { op: DrawableOp; progress: number } | null = null;
   let latestCodeState: ResolvedReplayFrame['codeState'] = null;
   let latestVideoState: ResolvedReplayFrame['videoState'] = null;
   let latestScrollState: ResolvedReplayFrame['scrollState'] = null;
-  let screenShareActive = false;
-  let screenShareStartVirtualMs: number | null = null;
-  let activeComment: ResolvedReplayFrame['activeComment'] = null;
 
   for (let i = 0; i <= cursor; i++) {
     const ev = events[i];
-    if (ev.type === 'screen_share' && ev.screenShare) {
-      screenShareActive = ev.screenShare.active;
-      screenShareStartVirtualMs = ev.screenShare.active ? ev.virtualMs : null;
-    } else if (ev.docId !== '__screen_share__' && ev.type === 'navigate') {
-      screenShareActive = false;
-    }
     if (ev.docId === activeDocId && (ev.type === 'doc_edit' || ev.type === 'code_run') && ev.editPayload) {
       latestCodeState = {
         ...(latestCodeState ?? {}),
@@ -654,9 +829,6 @@ export function resolveReplayFrame(
     if (ev.docId === activeDocId && ev.type === 'scroll' && ev.scrollState) {
       latestScrollState = ev.scrollState;
     }
-    if (ev.type === 'comment' && ev.comment && virtualMs - ev.virtualMs <= 3600) {
-      activeComment = ev.comment;
-    }
     if (ev.type === 'op' && ev.op && ev.docId === activeDocId && ev.page === activePage) {
       const endMs = ev.virtualMs + ev.durationMs;
       if (i === cursor && ev.durationMs > 0 && virtualMs < endMs) {
@@ -673,6 +845,9 @@ export function resolveReplayFrame(
     latestCodeState = snapshot.docEdits[activeDocId];
   }
 
+  const showScreen = Boolean(activeScreenSess) || (screenShareFlag && screenSessions.length > 0);
+  const resolvedScreenSess = activeScreenSess ?? (showScreen ? screenSessions[0] ?? null : null);
+
   return {
     cursorIndex: cursor,
     activeDocId,
@@ -681,8 +856,9 @@ export function resolveReplayFrame(
     animatingOp,
     codeState: latestCodeState,
     videoState: latestVideoState,
-    screenShareActive: activeDocId === '__screen_share__' || screenShareActive,
-    screenShareStartVirtualMs,
+    screenShareActive: showScreen,
+    screenShareSessionId: resolvedScreenSess?.id ?? null,
+    screenShareStartVirtualMs: resolvedScreenSess?.startVirtualMs ?? screenShareStartVirtualMs,
     scrollState: latestScrollState,
     activeComment,
   };

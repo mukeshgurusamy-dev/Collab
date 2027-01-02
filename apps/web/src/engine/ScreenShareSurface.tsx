@@ -953,10 +953,11 @@ export default function ScreenShareSurface({
           playsInline
           onTimeUpdate={(e) => {
             if (isLiveMode || isScrubbing) return;
-            // Never bounce back to LIVE while a seek is still settling (< 850ms after seekDvrInstant)!
-            if (e.currentTarget.seeking || Date.now() - lastSeekAtRef.current < 850) return;
+            if (e.currentTarget.seeking) return;
             const t = e.currentTarget.currentTime;
             setDvrCurrentSec(t);
+            // Never bounce back to LIVE while a seek is still settling (< 850ms after seekDvrInstant)!
+            if (Date.now() - lastSeekAtRef.current < 850) return;
             const liveEdge =
               e.currentTarget.buffered.length > 0
                 ? e.currentTarget.buffered.end(e.currentTarget.buffered.length - 1)
@@ -1190,7 +1191,11 @@ export default function ScreenShareSurface({
               // MSE seeking is 0ms local RAM -> preview frame smoothly while dragging without snapping back to LIVE!
               seekDvrInstant(val, false);
             }}
-            onPointerUp={() => {
+            onPointerUp={(e) => {
+              const finalVal = Number((e.currentTarget as HTMLInputElement).value);
+              if (Number.isFinite(finalVal)) {
+                scrubPreviewRef.current = finalVal;
+              }
               setIsScrubbing(false);
               seekDvrInstant(scrubPreviewRef.current, true);
               scheduleHideControls(2800);

@@ -169,7 +169,54 @@ export class SessionRecorder {
   private async startWebCodecsFmp4(stream: MediaStream): Promise<boolean> {
     const videoTrack = stream.getVideoTracks()[0];
     if (!videoTrack) return false;
-    const audioTrack = stream.getAudioTracks()[0] ?? null;
+    const rawAudioTrack = stream.getAudioTracks()[0] ?? null;
+
+    // Continuous 48kHz WebAudio Clock Normalizer:
+    // Windows/Chromium WASAPI system/tab audio stops emitting packets during silence or paused video,
+    // which deadlocks fMP4 audio+video interleaving after ~4 seconds! Mixing through a MediaStreamDestination
+    // with an inaudible -120dB keepalive guarantees uninterrupted 48kHz audio frames 100% of the time!
+    let keepaliveCtx: AudioContext | null = null;
+    let keepaliveTrack: MediaStreamTrack | null = null;
+    let keepaliveSink: HTMLAudioElement | null = null;
+    let audioTrack: MediaStreamTrack | null = rawAudioTrack;
+    if (rawAudioTrack && rawAudioTrack.readyState === 'live' && typeof AudioContext !== 'undefined') {
+      try {
+        // Pull frames actively on Chromium (crbug.com/933677)
+        const sink = new Audio();
+        sink.muted = true;
+        sink.srcObject = new MediaStream([rawAudioTrack]);
+        void sink.play().catch(() => {});
+        keepaliveSink = sink;
+
+        const ac = new AudioContext({ sampleRate: 48_000 });
+        keepaliveCtx = ac;
+        ac.onstatechange = () => {
+          if (this.active && ac.state === 'suspended') {
+            void ac.resume().catch(() => {});
+          }
+        };
+        if (ac.state === 'suspended') {
+          await ac.resume().catch(() => {});
+        }
+        const dest = ac.createMediaStreamDestination();
+        const src = ac.createMediaStreamSource(new MediaStream([rawAudioTrack]));
+        src.connect(dest);
+
+        const osc = ac.createOscillator();
+        const silentGain = ac.createGain();
+        silentGain.gain.value = 0.000001; // -120 dB (completely inaudible, keeps PCM clock ticking!)
+        osc.connect(silentGain);
+        silentGain.connect(dest);
+        osc.start();
+
+        keepaliveTrack = dest.stream.getAudioTracks()[0] ?? null;
+        if (keepaliveTrack) {
+          audioTrack = keepaliveTrack;
+        }
+      } catch {
+        audioTrack = rawAudioTrack;
+      }
+    }
 
     try {
       const mb = await import('mediabunny');
@@ -296,7 +343,7 @@ export class SessionRecorder {
 
       let aSource: InstanceType<typeof mb.MediaStreamAudioTrackSource> | null = null;
       if (hasAudio && audioTrack) {
-        aSource = new mb.MediaStreamAudioTrackSource(audioTrack, {
+        aSource = new mb.MediaStreamAudioTrackSource(audioTrack as MediaStreamAudioTrack, {
           codec: 'aac',
           bitrate: 128_000,
         });
@@ -327,9 +374,32 @@ export class SessionRecorder {
         mimeReadyResolve?.();
       }
 
+      const cleanupKeepalive = () => {
+        try {
+          if (keepaliveSink) {
+            keepaliveSink.pause();
+            keepaliveSink.srcObject = null;
+          }
+        } catch {
+          // ignore
+        }
+        try {
+          keepaliveTrack?.stop();
+        } catch {
+          // ignore
+        }
+        if (keepaliveCtx && keepaliveCtx.state !== 'closed') {
+          void keepaliveCtx.close().catch(() => {});
+        }
+        keepaliveSink = null;
+        keepaliveTrack = null;
+        keepaliveCtx = null;
+      };
+
       if (!this.active) {
         vSource.close();
         aSource?.close();
+        cleanupKeepalive();
         void output.finalize().catch(() => {});
         return true;
       }
@@ -345,11 +415,28 @@ export class SessionRecorder {
         } catch {
           // ignore
         }
+        cleanupKeepalive();
         void output.finalize().catch(() => {});
       };
 
       return true;
     } catch {
+      try {
+        if (keepaliveSink) {
+          keepaliveSink.pause();
+          keepaliveSink.srcObject = null;
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        keepaliveTrack?.stop();
+      } catch {
+        // ignore
+      }
+      if (keepaliveCtx && keepaliveCtx.state !== 'closed') {
+        void keepaliveCtx.close().catch(() => {});
+      }
       return false;
     }
   }

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { PanelConfig } from '@studytogether/shared';
 import AnnotationCanvas from '../engine/AnnotationCanvas';
+import { resolveRoomMediaUrl } from '../lib/local-media-cache';
 import CursorOverlay, { type RemoteCursorState } from '../engine/CursorOverlay';
 import ImageSurface from '../engine/ImageSurface';
 import { extractTextFromImageUrl } from '../engine/ocr-helper';
@@ -1010,17 +1011,17 @@ function PanelGrid({
                       }));
                     return (
                       <UniversalFileSurface
-                        url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`}
+                        url={resolveRoomMediaUrl(roomId, doc.r2_key)}
                         filename={doc.title}
                         pageNumber={panel.page}
                         zoom={effectiveZoom}
                         darkMode={isDark}
                         isCreator={isCreator}
-                        followPresenter={followPresenter}
+                        followPresenter={shouldFollowScroll}
                         syncScrollSend={isScrollLeader}
                         syncScrollReceive={shouldFollowScroll}
                         isConcurrentMode={isConcurrentMode}
-                        isSharedBoard={true}
+                        isSharedBoard={isPrimaryLiveGrid}
                         canLiveEdit={canLiveEditOnPanel}
                         hasEditRole={canEdit}
                         onRequestFollow={onRequestFollow}
@@ -1059,7 +1060,7 @@ function PanelGrid({
                   if (doc.kind === 'image' && doc.r2_key) {
                     return (
                       <ImageSurface
-                        url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`}
+                        url={resolveRoomMediaUrl(roomId, doc.r2_key)}
                         alt={doc.title}
                         darkMode={isDark}
                         zoom={effectiveZoom}
@@ -1081,7 +1082,7 @@ function PanelGrid({
                           style={{ width: `${Math.round(effectiveZoom * 100)}%` }}
                         >
                           <PdfSurface
-                            url={`/api/rooms/${roomId}/media?key=${encodeURIComponent(doc.r2_key)}`}
+                            url={resolveRoomMediaUrl(roomId, doc.r2_key)}
                             pageNumber={panel.page}
                             darkMode={isDark}
                             onPageCount={getPageCountHandler(doc.id)}

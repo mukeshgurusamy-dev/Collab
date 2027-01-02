@@ -47,9 +47,7 @@ export default function PdfSurface({
         : {
             url,
             withCredentials: false,
-            disableAutoFetch: true,
-            disableStream: true,
-            rangeChunkSize: 256 * 1024,
+            rangeChunkSize: 1024 * 1024,
           }
     );
     loadingTask.promise

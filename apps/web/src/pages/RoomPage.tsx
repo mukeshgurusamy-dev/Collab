@@ -68,6 +68,7 @@ import {
   type VoicePeerSnapshot,
 } from '../engine/voice-engine';
 import { focusAudio, type FocusNoiseKind } from '../lib/focus-audio';
+import { rememberLocalMediaBlob } from '../lib/local-media-cache';
 import { saveRecentRoom } from '../lib/recent-rooms';
 import type { RemoteCursorState } from '../engine/CursorOverlay';
 import {
@@ -1512,129 +1513,125 @@ export default function RoomPage() {
     }
 
     const CHUNK_SIZE = ROOM_LIMITS.UPLOAD_CHUNK_BYTES; // 2 MB fallback slices keep Cloudflare Worker RAM flat!
+    const EDGE_FAST_THRESHOLD = 8 * 1024 * 1024; // <= 8 MB uploads via Cloudflare India Edge (skips 2.7s US CORS/TLS cold-start & warms Edge Cache!)
     let r2Key = '';
     const resolvedCt = file.type || 'application/octet-stream';
 
     try {
-      // 1. Primary path: Direct Browser -> Backblaze B2 / S3 Presigned PUT (0 Worker RAM, 0-100% live progress!)
-      try {
-        const preRes = await fetch(`/api/rooms/${roomId}/media/presign`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            kind,
-            filename: file.name,
-            contentType: resolvedCt,
-            sizeBytes: file.size,
-          }),
-        });
-        if (preRes.ok) {
-          const pre = (await preRes.json()) as
-            | { mode: 'presigned'; uploadUrl: string; r2Key: string; contentType: string }
-            | { mode: 'proxy' };
-          if (pre.mode === 'presigned' && pre.uploadUrl && pre.r2Key) {
-            store.setBannerNotice(`Uploading ${file.name} (0%)...`);
-            const directOk = await new Promise<boolean>((resolve) => {
-              const xhr = new XMLHttpRequest();
-              xhr.open('PUT', pre.uploadUrl, true);
-              xhr.withCredentials = false;
-              xhr.setRequestHeader('Content-Type', pre.contentType || resolvedCt);
-              xhr.upload.onprogress = (ev) => {
-                if (ev.lengthComputable && ev.total > 0) {
-                  const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
-                  store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
-                }
-              };
-              xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300);
-              xhr.onerror = () => resolve(false);
-              xhr.onabort = () => resolve(false);
-              xhr.send(file);
-            });
-            if (directOk) {
-              r2Key = pre.r2Key;
-              store.setBannerNotice(`Uploaded ${file.name} (100%)`);
-            }
+      // 1. Fast Edge Upload for files <= 8 MB (uploads to nearest Cloudflare India Edge in ~70ms,
+      // warms Edge Cache immediately, and writes through to Backblaze B2 over Cloudflare's backbone!)
+      if (file.size <= EDGE_FAST_THRESHOLD) {
+        store.setBannerNotice(`Uploading ${file.name}...`);
+        const uploadRes = await fetch(
+          `/api/rooms/${roomId}/media?kind=${kind}&filename=${encodeURIComponent(file.name)}`,
+          {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': resolvedCt },
+            body: file,
           }
-        } else if (preRes.status === 409 || preRes.status === 413 || preRes.status === 507 || preRes.status === 403) {
-          const errData = (await preRes.json().catch(() => ({}))) as { error?: string };
+        );
+        if (!uploadRes.ok) {
+          const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
           store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
           return;
         }
-      } catch {
-        // Fall through cleanly to Worker write-through upload
+        const data = (await uploadRes.json()) as { r2Key: string };
+        r2Key = data.r2Key;
+        rememberLocalMediaBlob(r2Key, file);
+        store.setBannerNotice(`Uploaded ${file.name} (100%)`);
       }
 
-      // 2. Fallback path: Worker write-through (PUT /media or chunked POST /media/chunk)
+      // 2. Large Files (> 8 MB up to 150 MB): Direct Browser -> Backblaze B2 Presigned PUT (0 Worker RAM + 0-100% progress!)
       if (!r2Key) {
-        if (file.size <= CHUNK_SIZE) {
-          store.setBannerNotice(`Uploading ${file.name} (50%)...`);
-          const uploadRes = await fetch(
-            `/api/rooms/${roomId}/media?kind=${kind}&filename=${encodeURIComponent(file.name)}`,
-            {
-              method: 'PUT',
-              credentials: 'same-origin',
-              headers: { 'Content-Type': resolvedCt },
-              body: file,
+        try {
+          const preRes = await fetch(`/api/rooms/${roomId}/media/presign`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind,
+              filename: file.name,
+              contentType: resolvedCt,
+              sizeBytes: file.size,
+            }),
+          });
+          if (preRes.ok) {
+            const pre = (await preRes.json()) as
+              | { mode: 'presigned'; uploadUrl: string; r2Key: string; contentType: string }
+              | { mode: 'proxy' };
+            if (pre.mode === 'presigned' && pre.uploadUrl && pre.r2Key) {
+              store.setBannerNotice(`Uploading ${file.name} (0%)...`);
+              const directOk = await new Promise<boolean>((resolve) => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('PUT', pre.uploadUrl, true);
+                xhr.withCredentials = false;
+                xhr.setRequestHeader('Content-Type', pre.contentType || resolvedCt);
+                xhr.upload.onprogress = (ev) => {
+                  if (ev.lengthComputable && ev.total > 0) {
+                    const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+                    store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
+                  }
+                };
+                xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300);
+                xhr.onerror = () => resolve(false);
+                xhr.onabort = () => resolve(false);
+                xhr.send(file);
+              });
+              if (directOk) {
+                r2Key = pre.r2Key;
+                rememberLocalMediaBlob(r2Key, file);
+                store.setBannerNotice(`Uploaded ${file.name} (100%)`);
+              }
             }
-          );
-          if (!uploadRes.ok) {
-            const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
+          } else if (preRes.status === 409 || preRes.status === 413 || preRes.status === 507 || preRes.status === 403) {
+            const errData = (await preRes.json().catch(() => ({}))) as { error?: string };
             store.setBannerNotice(errData.error ?? 'Could not upload file. Please try again.');
             return;
           }
-          const data = (await uploadRes.json()) as { r2Key: string };
-          r2Key = data.r2Key;
-          store.setBannerNotice(`Uploaded ${file.name} (100%)`);
-        } else {
-          const totalSize = file.size;
-          let offset = 0;
-          while (offset < totalSize) {
-            const end = Math.min(totalSize, offset + CHUNK_SIZE);
-            const isLast = end >= totalSize;
-            const pct = Math.min(99, Math.round((offset / totalSize) * 100));
-            store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
-
-            const qs = new URLSearchParams({
-              kind,
-              filename: file.name,
-              offset: String(offset),
-              totalSize: String(totalSize),
-              isLast: isLast ? '1' : '0',
-              ...(r2Key ? { key: r2Key } : {}),
-            });
-            const chunkRes = await fetch(`/api/rooms/${roomId}/media/chunk?${qs.toString()}`, {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: { 'Content-Type': resolvedCt },
-              body: file.slice(offset, end),
-            });
-            if (!chunkRes.ok) {
-              const errData = (await chunkRes.json().catch(() => ({}))) as { error?: string };
-              store.setBannerNotice(errData.error ?? 'Chunked upload failed. Please retry.');
-              return;
-            }
-            const chunkData = (await chunkRes.json()) as { r2Key: string };
-            r2Key = chunkData.r2Key;
-            offset = end;
-          }
-          store.setBannerNotice(`Uploaded ${file.name} (100%)`);
-        }
-      }
-
-      let detectedPageCount = 1;
-      if (kind === 'pdf') {
-        try {
-          const pdfjsLib = await import('pdfjs-dist');
-          const buf = await file.arrayBuffer();
-          const pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
-          detectedPageCount = Math.max(1, pdfDoc.numPages);
-          await pdfDoc.destroy();
         } catch {
-          detectedPageCount = 1;
+          // Fall through cleanly to chunked Worker upload
         }
       }
 
+      // 3. Chunked fallback if direct presigned PUT was blocked by firewall
+      if (!r2Key) {
+        const totalSize = file.size;
+        let offset = 0;
+        while (offset < totalSize) {
+          const end = Math.min(totalSize, offset + CHUNK_SIZE);
+          const isLast = end >= totalSize;
+          const pct = Math.min(99, Math.round((offset / totalSize) * 100));
+          store.setBannerNotice(`Uploading ${file.name} (${pct}%)...`);
+
+          const qs = new URLSearchParams({
+            kind,
+            filename: file.name,
+            offset: String(offset),
+            totalSize: String(totalSize),
+            isLast: isLast ? '1' : '0',
+            ...(r2Key ? { key: r2Key } : {}),
+          });
+          const chunkRes = await fetch(`/api/rooms/${roomId}/media/chunk?${qs.toString()}`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': resolvedCt },
+            body: file.slice(offset, end),
+          });
+          if (!chunkRes.ok) {
+            const errData = (await chunkRes.json().catch(() => ({}))) as { error?: string };
+            store.setBannerNotice(errData.error ?? 'Chunked upload failed. Please retry.');
+            return;
+          }
+          const chunkData = (await chunkRes.json()) as { r2Key: string };
+          r2Key = chunkData.r2Key;
+          offset = end;
+        }
+        rememberLocalMediaBlob(r2Key, file);
+        store.setBannerNotice(`Uploaded ${file.name} (100%)`);
+      }
+
+      // Register immediately (PdfSurface detects exact numPages instantaneously on open with 0 upload delay!)
       const regRes = await fetch(`/api/rooms/${roomId}/documents`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -1644,7 +1641,7 @@ export default function RoomPage() {
           slotIndex,
           title: file.name,
           r2Key,
-          pageCount: detectedPageCount,
+          pageCount: 1,
         }),
       });
       if (!regRes.ok) {

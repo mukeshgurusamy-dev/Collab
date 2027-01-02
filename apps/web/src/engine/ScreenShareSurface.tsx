@@ -428,6 +428,12 @@ export default function ScreenShareSurface({
   };
 
   const drainKnownChunksInOrder = async () => {
+    // CRITICAL: If MSE is supported, NEVER drain Chunk 0 (the [ftyp+moov] / EBML init segment!)
+    // before MediaSource reaches 'open' — otherwise Chunk 0 falls into fallbackBlobsRef and
+    // Chunk 1 (headerless fragment) permanently corrupts SourceBuffer!
+    if (mseSupportedRef.current && (!mseRef.current || mseRef.current.readyState !== 'open')) {
+      return;
+    }
     if (fetchingChunksRef.current) return;
     fetchingChunksRef.current = true;
     try {
@@ -590,18 +596,18 @@ export default function ScreenShareSurface({
   const lastSeekTargetRef = useRef<number | null>(null);
 
   // Instant 0ms Seek into Continuous MSE Buffer!
-  const seekDvrInstant = (targetSec: number) => {
+  const seekDvrInstant = (targetSec: number, allowSnapToLive = true) => {
     const vid = dvrVideoRef.current;
     if (!vid) return;
 
     if (mseSupportedRef.current && vid.buffered.length > 0) {
       const start = vid.buffered.start(0);
       const end = vid.buffered.end(vid.buffered.length - 1);
-      if (targetSec >= end - 0.8) {
+      if (allowSnapToLive && targetSec >= end - 0.6) {
         jumpToLive();
         return;
       }
-      const clamped = Math.max(start + 0.02, Math.min(end - 0.35, targetSec));
+      const clamped = Math.max(start + 0.02, Math.min(end - 0.25, targetSec));
       lastSeekAtRef.current = Date.now();
       lastSeekTargetRef.current = clamped;
       userPausedRef.current = false;
@@ -613,9 +619,17 @@ export default function ScreenShareSurface({
       vid.volume = volume;
       vid.playbackRate = playbackRate;
       try {
-        vid.currentTime = clamped;
+        if (typeof vid.fastSeek === 'function' && isScrubbing) {
+          vid.fastSeek(clamped);
+        } else {
+          vid.currentTime = clamped;
+        }
       } catch {
-        // ignore
+        try {
+          vid.currentTime = clamped;
+        } catch {
+          // ignore
+        }
       }
       void vid.play().catch(() => {
         vid.muted = true;
@@ -1173,12 +1187,12 @@ export default function ScreenShareSurface({
               const val = Number(e.target.value);
               scrubPreviewRef.current = val;
               setScrubPreviewSec(val);
-              // MSE seeking is 0ms local RAM -> update live frame while scrubbing OR on single click!
-              seekDvrInstant(val);
+              // MSE seeking is 0ms local RAM -> preview frame smoothly while dragging without snapping back to LIVE!
+              seekDvrInstant(val, false);
             }}
             onPointerUp={() => {
               setIsScrubbing(false);
-              seekDvrInstant(scrubPreviewRef.current);
+              seekDvrInstant(scrubPreviewRef.current, true);
               scheduleHideControls(2800);
             }}
             onPointerCancel={() => setIsScrubbing(false)}

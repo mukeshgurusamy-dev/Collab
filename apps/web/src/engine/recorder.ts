@@ -199,16 +199,22 @@ export class SessionRecorder {
         return out;
       };
 
+      let mimeReadyResolve: () => void = () => {};
+      const mimeReadyPromise = new Promise<void>((res) => {
+        mimeReadyResolve = res;
+      });
+
       const enqueueChunk = (bytes: Uint8Array) => {
         if (bytes.byteLength === 0) return;
         const now = Date.now();
         const durationMs = Math.max(500, now - this.lastChunkTime);
         this.lastChunkTime = now;
         const idx = this.chunkIndex++;
-        const blob = new Blob([bytes as unknown as BlobPart], { type: resolvedMime });
-        this.uploadChain = this.uploadChain.then(() =>
-          this.uploadSegment(idx, blob, durationMs, resolvedMime, 'mp4')
-        );
+        this.uploadChain = this.uploadChain.then(async () => {
+          await mimeReadyPromise;
+          const blob = new Blob([bytes as unknown as BlobPart], { type: resolvedMime });
+          await this.uploadSegment(idx, blob, durationMs, resolvedMime, 'mp4');
+        });
       };
 
       const drainCompleteBoxes = () => {
@@ -297,6 +303,17 @@ export class SessionRecorder {
         output.addAudioTrack(aSource);
       }
 
+      // Attach errorPromise handlers BEFORE start() so mediabunny never emits unhandled warnings
+      void vSource.errorPromise.catch(() => {
+        if (this.active && this.fmp4StopFn) {
+          this.fmp4StopFn();
+          this.fmp4StopFn = null;
+        }
+      });
+      if (aSource) {
+        void aSource.errorPromise.catch(() => {});
+      }
+
       await output.start();
       // Read the exact real codec string produced by WebCodecs (e.g. avc1.64001f / avc1.4d0028)
       try {
@@ -306,6 +323,8 @@ export class SessionRecorder {
         }
       } catch {
         // Keep safe default
+      } finally {
+        mimeReadyResolve?.();
       }
 
       if (!this.active) {
@@ -328,14 +347,6 @@ export class SessionRecorder {
         }
         void output.finalize().catch(() => {});
       };
-
-      // If WebCodecs encounters a runtime encoder error mid-stream, gracefully stop fMP4
-      void vSource.errorPromise.catch(() => {
-        if (this.active && this.fmp4StopFn) {
-          this.fmp4StopFn();
-          this.fmp4StopFn = null;
-        }
-      });
 
       return true;
     } catch {

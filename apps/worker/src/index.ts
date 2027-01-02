@@ -760,17 +760,50 @@ const routes = app
     const r2Key = `rooms/${roomId}/${kind}/${crypto.randomUUID()}-${safeName}`;
     const contentType = c.req.header('Content-Type') ?? 'application/octet-stream';
 
+    // Ultra-fast path for files <= 15 MB:
+    // 1) Warm Cloudflare's local India Edge Cache immediately (~5ms) so same-POP students get instant HITs
+    // 2) Mirror to Backblaze B2 in the background via waitUntil() so the uploader gets a ~100ms response instead of waiting 2s for US-East!
+    const edgeCachePut = getEdgeCache();
     let written = actualSize;
     if (isOracleS3Enabled(c.env)) {
-      const uploadedToS3 = await putOracleObject(c.env, r2Key, buf, contentType);
-      if (!uploadedToS3) {
-        if (c.env.MEDIA_BUCKET) {
-          const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
-            httpMetadata: { contentType },
+      if (actualSize <= 15 * 1024 * 1024 && edgeCachePut) {
+        try {
+          const edgeCacheUrl = new URL(`/edge-media-cache/${encodeURIComponent(r2Key)}`, c.req.url).toString();
+          const cacheResp = new Response(buf.slice(0), {
+            status: 200,
+            headers: {
+              'Content-Type': contentType,
+              'Content-Length': String(actualSize),
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'public, max-age=86400, immutable',
+            },
           });
-          written = putRes?.size ?? actualSize;
-        } else {
-          written = await putBufferToDoMedia(stub, r2Key, contentType, buf);
+          await edgeCachePut.put(new Request(edgeCacheUrl), cacheResp);
+        } catch {
+          // Non-fatal edge cache warm failure
+        }
+        c.executionCtx.waitUntil(
+          putOracleObject(c.env, r2Key, buf, contentType).then(async (ok) => {
+            if (!ok) {
+              if (c.env.MEDIA_BUCKET) {
+                await c.env.MEDIA_BUCKET.put(r2Key, buf, { httpMetadata: { contentType } }).catch(() => {});
+              } else {
+                await putBufferToDoMedia(stub, r2Key, contentType, buf).catch(() => {});
+              }
+            }
+          })
+        );
+      } else {
+        const uploadedToS3 = await putOracleObject(c.env, r2Key, buf, contentType);
+        if (!uploadedToS3) {
+          if (c.env.MEDIA_BUCKET) {
+            const putRes = await c.env.MEDIA_BUCKET.put(r2Key, buf, {
+              httpMetadata: { contentType },
+            });
+            written = putRes?.size ?? actualSize;
+          } else {
+            written = await putBufferToDoMedia(stub, r2Key, contentType, buf);
+          }
         }
       }
     } else if (c.env.MEDIA_BUCKET) {
@@ -780,26 +813,6 @@ const routes = app
       written = putRes?.size ?? actualSize;
     } else {
       written = await putBufferToDoMedia(stub, r2Key, contentType, buf);
-    }
-
-    // Warm Cloudflare's local India Edge Cache immediately for immutable files <= 15 MB so students load in ~50ms!
-    const edgeCachePut = getEdgeCache();
-    if (actualSize <= 15 * 1024 * 1024 && edgeCachePut) {
-      try {
-        const edgeCacheUrl = new URL(`/edge-media-cache/${encodeURIComponent(r2Key)}`, c.req.url).toString();
-        const cacheResp = new Response(buf, {
-          status: 200,
-          headers: {
-            'Content-Type': contentType,
-            'Content-Length': String(actualSize),
-            'Accept-Ranges': 'bytes',
-            'Cache-Control': 'public, max-age=86400, immutable',
-          },
-        });
-        c.executionCtx.waitUntil(edgeCachePut.put(new Request(edgeCacheUrl), cacheResp));
-      } catch {
-        // Non-fatal edge cache warm failure
-      }
     }
 
     await stub.recordMediaBytes(written).catch(() => {});
@@ -1151,7 +1164,12 @@ const routes = app
     // Tier 1: Same-Origin Zero-Copy Stream Passthrough from Backblaze B2 / S3
     // (0 V8 RAM, full HTTP 206 Range support, $0 Bandwidth Alliance egress, ZERO cross-origin CORS bugs!)
     if (isOracleS3Enabled(c.env)) {
-      const s3Res = await getOracleObjectStream(c.env, key, rangeHeader);
+      let s3Res = await getOracleObjectStream(c.env, key, rangeHeader);
+      // If a cross-city student hits a different POP <1s after upload while background B2 mirror is finishing, retry once
+      if (!s3Res) {
+        await new Promise((r) => setTimeout(r, 650));
+        s3Res = await getOracleObjectStream(c.env, key, rangeHeader);
+      }
       if (s3Res) {
         if (s3Res.status === 416) {
           const cr = s3Res.headers.get('Content-Range');

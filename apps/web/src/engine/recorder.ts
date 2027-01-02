@@ -1,4 +1,5 @@
 import { ROOM_LIMITS } from '@studytogether/shared';
+import { rememberLocalMediaBlob } from '../lib/local-media-cache';
 
 const TIMESLICE_MS = 2_500; // 2.5s continuous warm WebM clusters for MSE live DVR
 
@@ -175,50 +176,98 @@ export class SessionRecorder {
       if (!this.active) return true;
 
       const hasAudio = Boolean(audioTrack && typeof AudioEncoder !== 'undefined');
-      const resolvedMime = hasAudio
-        ? 'video/mp4; codecs="avc1.42001f, mp4a.40.2"'
-        : 'video/mp4; codecs="avc1.42001f"';
+      let resolvedMime = hasAudio
+        ? 'video/mp4; codecs="avc1.4d0028, mp4a.40.2"'
+        : 'video/mp4; codecs="avc1.4d0028"';
 
-      // Accumulate small writes until we have a meaningful fragment (~2s or >= 48 KB) or timer flushes
-      let pendingParts: Uint8Array[] = [];
-      let pendingBytes = 0;
-      const flushPending = () => {
-        if (pendingBytes === 0) return;
-        const merged = new Uint8Array(pendingBytes);
+      // Exact ISO-BMFF (MP4) box-boundary accumulator:
+      // NEVER slices mid-atom! Guarantees Chunk 0 = complete [ftyp + moov] init segment,
+      // and every subsequent chunk = complete [moof + mdat] 2s IDR-keyframe fragment!
+      let rawBuf = new Uint8Array(0);
+      let sawMoov = false;
+      let initPieces: Uint8Array[] = [];
+      let fragPieces: Uint8Array[] = [];
+
+      const concatBytes = (parts: Uint8Array[]): Uint8Array => {
+        const total = parts.reduce((s, p) => s + p.byteLength, 0);
+        const out = new Uint8Array(total);
         let off = 0;
-        for (const p of pendingParts) {
-          merged.set(p, off);
-          off += p.length;
+        for (const p of parts) {
+          out.set(p, off);
+          off += p.byteLength;
         }
-        pendingParts = [];
-        pendingBytes = 0;
+        return out;
+      };
+
+      const enqueueChunk = (bytes: Uint8Array) => {
+        if (bytes.byteLength === 0) return;
         const now = Date.now();
         const durationMs = Math.max(500, now - this.lastChunkTime);
         this.lastChunkTime = now;
         const idx = this.chunkIndex++;
-        const blob = new Blob([merged], { type: resolvedMime });
+        const blob = new Blob([bytes as unknown as BlobPart], { type: resolvedMime });
         this.uploadChain = this.uploadChain.then(() =>
           this.uploadSegment(idx, blob, durationMs, resolvedMime, 'mp4')
         );
       };
 
-      const flushTimer = window.setInterval(() => {
-        if (this.active) flushPending();
-      }, 2200);
+      const drainCompleteBoxes = () => {
+        let offset = 0;
+        while (offset + 8 <= rawBuf.byteLength) {
+          const view = new DataView(rawBuf.buffer, rawBuf.byteOffset + offset, 8);
+          let boxSize = view.getUint32(0, false);
+          const type = String.fromCharCode(
+            rawBuf[offset + 4],
+            rawBuf[offset + 5],
+            rawBuf[offset + 6],
+            rawBuf[offset + 7]
+          );
+          if (boxSize === 1 && offset + 16 <= rawBuf.byteLength) {
+            const hi = new DataView(rawBuf.buffer, rawBuf.byteOffset + offset + 8, 8).getUint32(0, false);
+            const lo = new DataView(rawBuf.buffer, rawBuf.byteOffset + offset + 12, 8).getUint32(0, false);
+            boxSize = hi * 2 ** 32 + lo;
+          }
+          if (boxSize < 8 || offset + boxSize > rawBuf.byteLength) {
+            break; // Wait for rest of this MP4 atom
+          }
+          const box = rawBuf.slice(offset, offset + boxSize);
+          offset += boxSize;
+
+          if (!sawMoov) {
+            initPieces.push(box);
+            if (type === 'moov') {
+              sawMoov = true;
+              enqueueChunk(concatBytes(initPieces));
+              initPieces = [];
+            }
+          } else {
+            fragPieces.push(box);
+            if (type === 'mdat') {
+              enqueueChunk(concatBytes(fragPieces));
+              fragPieces = [];
+            }
+          }
+        }
+        if (offset > 0) {
+          rawBuf = rawBuf.slice(offset);
+        }
+      };
 
       const writable = new WritableStream<Uint8Array>({
         write(chunk) {
-          if (chunk && chunk.byteLength > 0) {
-            pendingParts.push(new Uint8Array(chunk));
-            pendingBytes += chunk.byteLength;
-            // Flush immediately once a full fragment (~256 KB+) is buffered
-            if (pendingBytes >= 256 * 1024) {
-              flushPending();
-            }
-          }
+          if (!chunk || chunk.byteLength === 0) return;
+          const next = new Uint8Array(rawBuf.byteLength + chunk.byteLength);
+          next.set(rawBuf, 0);
+          next.set(chunk, rawBuf.byteLength);
+          rawBuf = next;
+          drainCompleteBoxes();
         },
         close() {
-          flushPending();
+          drainCompleteBoxes();
+          if (fragPieces.length > 0) {
+            enqueueChunk(concatBytes(fragPieces));
+            fragPieces = [];
+          }
         },
       });
 
@@ -249,8 +298,17 @@ export class SessionRecorder {
       }
 
       await output.start();
+      // Read the exact real codec string produced by WebCodecs (e.g. avc1.64001f / avc1.4d0028)
+      try {
+        const exactMime = await output.getMimeType();
+        if (exactMime && exactMime.includes('mp4')) {
+          resolvedMime = exactMime;
+        }
+      } catch {
+        // Keep safe default
+      }
+
       if (!this.active) {
-        window.clearInterval(flushTimer);
         vSource.close();
         aSource?.close();
         void output.finalize().catch(() => {});
@@ -258,7 +316,6 @@ export class SessionRecorder {
       }
 
       this.fmp4StopFn = () => {
-        window.clearInterval(flushTimer);
         try {
           vSource.close();
         } catch {
@@ -269,10 +326,7 @@ export class SessionRecorder {
         } catch {
           // ignore
         }
-        void output
-          .finalize()
-          .then(() => flushPending())
-          .catch(() => flushPending());
+        void output.finalize().catch(() => {});
       };
 
       // If WebCodecs encounters a runtime encoder error mid-stream, gracefully stop fMP4
@@ -335,57 +389,67 @@ export class SessionRecorder {
       const resolvedCt = mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm');
       let r2Key: string | null = null;
 
-      // Try Direct-to-Oracle S3 presigned upload first (bypasses Cloudflare Worker body & request limits!)
-      try {
-        const preRes = await fetch(`/api/rooms/${this.roomId}/media/presign`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            kind: 'recording_chunk',
-            filename: `part-${chunkIndex}.${ext}`,
-            contentType: resolvedCt,
-          }),
-        });
-        if (preRes.ok) {
-          const pre = (await preRes.json()) as
-            | { mode: 'presigned'; uploadUrl: string; r2Key: string; contentType: string }
-            | { mode: 'proxy' };
-          if (pre.mode === 'presigned' && pre.uploadUrl && pre.r2Key) {
-            const directPut = await fetch(pre.uploadUrl, {
-              method: 'PUT',
-              headers: { 'Content-Type': pre.contentType || resolvedCt },
-              body: blob,
-            });
-            if (directPut.ok) {
-              r2Key = pre.r2Key;
-            }
-          }
-        }
-      } catch {
-        // Fall through to Cloudflare R2 proxy upload
-      }
-
-      if (!r2Key) {
+      // Ultra-fast India Edge upload for 2s DVR chunks (<= 8 MB):
+      // Warms Cloudflare's local India Edge Cache immediately (~150ms) and mirrors to Backblaze B2 in background!
+      if (blob.size <= 8 * 1024 * 1024) {
         const upRes = await fetch(
           `/api/rooms/${this.roomId}/media?kind=recording_chunk&filename=part-${chunkIndex}.${ext}`,
           {
             method: 'PUT',
-            credentials: 'include',
+            credentials: 'same-origin',
             headers: { 'Content-Type': resolvedCt },
             body: blob,
           }
         );
-        if (!upRes.ok) return;
-        const upData = (await upRes.json()) as { r2Key: string };
-        r2Key = upData.r2Key;
+        if (upRes.ok) {
+          const upData = (await upRes.json()) as { r2Key: string };
+          r2Key = upData.r2Key;
+        }
       }
+
+      // Fallback to direct presigned PUT for huge chunks (> 8 MB)
+      if (!r2Key) {
+        try {
+          const preRes = await fetch(`/api/rooms/${this.roomId}/media/presign`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind: 'recording_chunk',
+              filename: `part-${chunkIndex}.${ext}`,
+              contentType: resolvedCt,
+              sizeBytes: blob.size,
+            }),
+          });
+          if (preRes.ok) {
+            const pre = (await preRes.json()) as
+              | { mode: 'presigned'; uploadUrl: string; r2Key: string; contentType: string }
+              | { mode: 'proxy' };
+            if (pre.mode === 'presigned' && pre.uploadUrl && pre.r2Key) {
+              const directPut = await fetch(pre.uploadUrl, {
+                method: 'PUT',
+                headers: { 'Content-Type': pre.contentType || resolvedCt },
+                body: blob,
+              });
+              if (directPut.ok) {
+                r2Key = pre.r2Key;
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!r2Key) return;
+      // Cache chunk in local RAM so the presenter's own -10s rewind is 0ms instant!
+      rememberLocalMediaBlob(r2Key, blob);
 
       await fetch(`/api/rooms/${this.roomId}/recording-chunks`, {
         method: 'POST',
-        credentials: 'include',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chunkIndex, r2Key, durationMs, mimeType }),
+        body: JSON.stringify({ chunkIndex, r2Key, durationMs, mimeType: resolvedCt }),
       });
     } catch {
       // Keep session running even if one chunk upload fails

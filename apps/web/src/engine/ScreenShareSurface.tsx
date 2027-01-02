@@ -13,6 +13,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { RemoteAudioTrack } from 'livekit-client';
+import { resolveRoomMediaUrl } from '../lib/local-media-cache';
 import type { LiveKitScreenTracks } from './livekit-screen-share';
 
 export interface PushedRecordingChunk {
@@ -380,8 +381,12 @@ export default function ScreenShareSurface({
     const candidates = isMp4Hint
       ? [
           mimeHint,
+          'video/mp4; codecs="avc1.640028, mp4a.40.2"',
+          'video/mp4; codecs="avc1.4d0028, mp4a.40.2"',
+          'video/mp4; codecs="avc1.42E01F, mp4a.40.2"',
           'video/mp4; codecs="avc1.42001f, mp4a.40.2"',
-          'video/mp4; codecs="avc1.64001f, mp4a.40.2"',
+          'video/mp4; codecs="avc1.640028"',
+          'video/mp4; codecs="avc1.4d0028"',
           'video/mp4; codecs="avc1.42001f"',
         ].filter((m): m is string => Boolean(m))
       : [
@@ -437,10 +442,10 @@ export default function ScreenShareSurface({
         const nextIdx = pendingKeys[0];
         const chunk = knownChunksRef.current.get(nextIdx)!;
         try {
-          const res = await fetch(
-            `/api/rooms/${roomId}/media?key=${encodeURIComponent(chunk.r2Key)}`,
-            { credentials: 'same-origin' }
-          );
+          const chunkUrl = resolveRoomMediaUrl(roomId, chunk.r2Key);
+          const res = await fetch(chunkUrl, {
+            credentials: chunkUrl.startsWith('blob:') ? 'omit' : 'same-origin',
+          });
           if (!res.ok) break;
           const buf = await res.arrayBuffer();
           appendedChunkIndicesRef.current.add(nextIdx);
@@ -579,6 +584,11 @@ export default function ScreenShareSurface({
     }
   }, [latestPushedChunk, pushedChunks, startChunkIndex, presenterId]);
 
+  // Guard against onTimeUpdate snapping back to LIVE while a seek is still settling,
+  // and track target time in a ref so rapid -10s clicks accumulate smoothly (-10s -> -20s -> -30s)!
+  const lastSeekAtRef = useRef(0);
+  const lastSeekTargetRef = useRef<number | null>(null);
+
   // Instant 0ms Seek into Continuous MSE Buffer!
   const seekDvrInstant = (targetSec: number) => {
     const vid = dvrVideoRef.current;
@@ -587,11 +597,13 @@ export default function ScreenShareSurface({
     if (mseSupportedRef.current && vid.buffered.length > 0) {
       const start = vid.buffered.start(0);
       const end = vid.buffered.end(vid.buffered.length - 1);
-      if (targetSec >= end - 1.2) {
+      if (targetSec >= end - 0.8) {
         jumpToLive();
         return;
       }
-      const clamped = Math.max(start, Math.min(end - 0.3, targetSec));
+      const clamped = Math.max(start + 0.02, Math.min(end - 0.35, targetSec));
+      lastSeekAtRef.current = Date.now();
+      lastSeekTargetRef.current = clamped;
       userPausedRef.current = false;
       setDvrNotice(null);
       setIsLiveMode(false);
@@ -676,19 +688,34 @@ export default function ScreenShareSurface({
   };
 
   const handleSeekRelative = (deltaSec: number) => {
-    if (dvrEndSec <= dvrStartSec + 0.5) {
-      setDvrNotice('Rewind unlocks after the first 3 seconds of screen share.');
-      window.setTimeout(() => setDvrNotice(null), 2500);
+    const vid = dvrVideoRef.current;
+    let bufStart = dvrStartSec;
+    let bufEnd = dvrEndSec;
+    if (vid && vid.buffered.length > 0) {
+      bufStart = vid.buffered.start(0);
+      bufEnd = vid.buffered.end(vid.buffered.length - 1);
+    }
+    if (bufEnd <= bufStart + 0.5) {
+      setDvrNotice('Rewind unlocks after the first 2 seconds of screen share.');
+      window.setTimeout(() => setDvrNotice(null), 2200);
       return;
     }
-    const base = isLiveMode ? dvrEndSec : dvrCurrentSec;
+    // Use latest seek target if user taps -10s rapidly before video finishes seeking!
+    const recentlySought = Date.now() - lastSeekAtRef.current < 900 && lastSeekTargetRef.current !== null;
+    const base = isLiveMode
+      ? bufEnd
+      : recentlySought
+      ? lastSeekTargetRef.current!
+      : vid && Number.isFinite(vid.currentTime) && vid.currentTime >= bufStart
+      ? vid.currentTime
+      : dvrCurrentSec;
     const next = base + deltaSec;
-    if (next >= dvrEndSec - 1.2) {
+    if (next >= bufEnd - 0.8) {
       flashSeekIndicator('LIVE', 'right');
       jumpToLive();
     } else {
       flashSeekIndicator(deltaSec > 0 ? `+${deltaSec}s` : `${deltaSec}s`, deltaSec > 0 ? 'right' : 'left');
-      seekDvrInstant(Math.max(dvrStartSec, next));
+      seekDvrInstant(Math.max(bufStart, next));
     }
   };
 
@@ -912,9 +939,15 @@ export default function ScreenShareSurface({
           playsInline
           onTimeUpdate={(e) => {
             if (isLiveMode || isScrubbing) return;
+            // Never bounce back to LIVE while a seek is still settling (< 850ms after seekDvrInstant)!
+            if (e.currentTarget.seeking || Date.now() - lastSeekAtRef.current < 850) return;
             const t = e.currentTarget.currentTime;
             setDvrCurrentSec(t);
-            if (dvrEndSec > 0 && t >= dvrEndSec - 0.5) {
+            const liveEdge =
+              e.currentTarget.buffered.length > 0
+                ? e.currentTarget.buffered.end(e.currentTarget.buffered.length - 1)
+                : dvrEndSec;
+            if (liveEdge > 0 && t >= liveEdge - 0.45) {
               jumpToLive();
             }
           }}
